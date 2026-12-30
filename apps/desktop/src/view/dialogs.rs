@@ -43,7 +43,7 @@ pub(super) fn dialog_of(s: &DesktopState) -> Option<El> {
             body: vec![downloads::list(s)],
             footer: vec![],
         }),
-        Panel::Servers => servers(s.reaching()?),
+        Panel::Servers => servers(s.unreached()?),
         Panel::ProfilePin { profile, pin } => profile_pin(s, profile, pin),
         Panel::JoinRoom(edit) => join_room(edit),
         Panel::AddToPlaylist {

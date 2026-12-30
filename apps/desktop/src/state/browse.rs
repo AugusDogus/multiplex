@@ -223,6 +223,11 @@ impl DesktopState {
     }
 
     fn load_grid(&mut self) {
+        self.library.grid = Listing::default();
+        self.request_grid();
+    }
+
+    fn request_grid(&mut self) {
         let Some(source) = self
             .library
             .index
@@ -231,10 +236,29 @@ impl DesktopState {
         else {
             return;
         };
-        self.library.grid = Listing::default();
-        let request = Arc::downgrade(&self.library.grid.request);
+        let grid = &mut self.library.grid;
+        grid.request = Arc::new(());
+        let (request, held) = (Arc::downgrade(&grid.request), grid.sent);
         let query = self.library.query.clone();
-        self.send_online(Command::Grid(request, source, query));
+        self.send_online(Command::Grid(request, source, query, held));
+    }
+
+    /// Reads the open library again. What is listed stays until that is here.
+    pub(super) fn reload_library(&mut self) {
+        self.reload_section();
+        self.request_grid();
+    }
+
+    /// Whether the view of the library on screen has nothing to show yet, or no more.
+    pub(super) fn library_lacks(&self) -> bool {
+        let view = &self.library;
+        match self.library_pivot {
+            LibraryPivot::Recommended => view.hubs.is_none(),
+            LibraryPivot::Library => !view.grid.is_whole,
+            LibraryPivot::Collections => view.collections.is_none(),
+            LibraryPivot::Playlists => view.playlists.is_none(),
+            LibraryPivot::Categories => view.categories.is_none(),
+        }
     }
 
     /// Applies a change to the grid's query, then reads the grid it asks for.
@@ -324,6 +348,11 @@ impl DesktopState {
                 None
             }
             Update::FilterValues(request, key, values) if request.upgrade().is_some() => {
+                // The menu asks again when it is opened next.
+                if values.as_ref().is_err_and(crate::net::Error::is_lost) {
+                    self.library.values.remove(&key);
+                    return;
+                }
                 settle(self.library.values.entry(key).or_default(), values)
             }
             Update::HomeHubs(request, hubs) => {
@@ -331,7 +360,7 @@ impl DesktopState {
                     match hubs {
                         Ok(hubs) => self.hubs = hubs,
                         // The rows that were read before stay.
-                        Err(error) if self.hubs.is_empty() => {
+                        Err(error) if self.hubs.is_empty() && !error.is_lost() => {
                             self.status = hubs_unread(&error.to_string());
                         }
                         Err(_) => {}

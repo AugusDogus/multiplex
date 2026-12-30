@@ -43,9 +43,11 @@ pub struct Listing {
     pub total: usize,
     pub load: Load,
     /// How many the server has sent, with those that cannot be shown.
-    sent: usize,
+    pub(super) sent: usize,
     /// Whether the last of them has arrived.
-    is_whole: bool,
+    pub(super) is_whole: bool,
+    /// What to read again when the server is back.
+    source: Option<ListSource>,
     pub(super) request: Arc<()>,
 }
 
@@ -61,9 +63,21 @@ impl Listing {
         }
     }
 
+    /// One that is still to be read.
+    fn of(source: ListSource) -> Self {
+        Self {
+            source: Some(source),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn extend(&mut self, page: crate::net::Result<Titles>) {
         // A page that fails keeps the titles before it.
         if let Some(page) = self.load.settle(page) {
+            if page.start == 0 {
+                self.items.clear();
+                self.sent = 0;
+            }
             self.sent += page.sent;
             self.items.extend(page.items);
             self.is_whole = page.sent == 0 || self.sent >= page.total;
@@ -251,7 +265,12 @@ impl DesktopState {
         if let Some(view) = self.open_item() {
             self.active_title = view.page.item.title.clone();
         }
-        self.reload_open_item();
+        // One that could not be read may be there by now.
+        if self.has_failed() && self.gone.is_none() {
+            self.read_again();
+        } else {
+            self.reload_open_item();
+        }
     }
 
     pub(crate) fn open_titles(&mut self, title: String, source: ListSource) {
@@ -259,8 +278,8 @@ impl DesktopState {
     }
 
     fn open_list(&mut self, title: String, collection: Option<Box<Metadata>>, source: ListSource) {
-        let list = Listing::default();
-        self.send_online(Command::List(Arc::downgrade(&list.request), source));
+        let list = Listing::of(source);
+        self.request_list(&list);
         self.show_page(Page::Titles {
             title,
             collection,
@@ -306,9 +325,8 @@ impl DesktopState {
     }
 
     pub(crate) fn open_playlist(&mut self, playlist: Playlist) {
-        let list = Listing::default();
-        let source = ListSource::Playlist(playlist.rating_key.clone());
-        self.send_online(Command::List(Arc::downgrade(&list.request), source));
+        let list = Listing::of(ListSource::Playlist(playlist.rating_key.clone()));
+        self.request_list(&list);
         self.show_page(Page::Playlist {
             playlist,
             rename: Box::default(),
@@ -316,16 +334,95 @@ impl DesktopState {
         });
     }
 
+    fn request_list(&mut self, list: &Listing) {
+        if let Some(source) = list.source.clone() {
+            let request = Arc::downgrade(&list.request);
+            self.send_online(Command::List(request, source, list.sent));
+        }
+    }
+
     pub(super) fn reload_playlist(&mut self) {
-        let Some(Page::Playlist { playlist, list, .. }) = self.pages.last_mut() else {
+        if matches!(self.pages.last(), Some(Page::Playlist { .. })) {
+            self.reload_list();
+        }
+    }
+
+    /// Reads the open list again. Its rows stay until their replacements arrive.
+    fn reload_list(&mut self) {
+        let Some(Page::Playlist { list, .. } | Page::Titles { list, .. }) = self.pages.last_mut()
+        else {
             return;
         };
-        // The rows stay until their replacements arrive.
         list.load = Load::Loading;
         list.request = Arc::new(());
-        let request = Arc::downgrade(&list.request);
-        let source = ListSource::Playlist(playlist.rating_key.clone());
-        self.send_online(Command::List(request, source));
+        let command = list
+            .source
+            .clone()
+            .map(|source| Command::List(Arc::downgrade(&list.request), source, list.sent));
+        if let Some(command) = command {
+            self.send_online(command);
+        }
+    }
+
+    /// The server answers again. What is on screen is read again, and stays until that is here.
+    pub(super) fn server_is_back(&mut self) {
+        self.art.ask_again();
+        // Home reads it when it is opened.
+        self.recent_unread = true;
+        if self.search_palette().is_some_and(|palette| palette.failed) {
+            self.search_changed();
+        }
+        self.read_again();
+    }
+
+    fn read_again(&mut self) {
+        match (self.pages.last(), self.screen) {
+            (Some(Page::Item(_)), _) => self.reload_open_item(),
+            (Some(Page::Titles { .. } | Page::Playlist { .. }), _) => self.reload_list(),
+            (Some(Page::Person { .. }), _) => self.reload_person(),
+            (Some(Page::Watchlist), _) => self.load_watchlist(),
+            (None, Screen::Home) => {
+                if self.player.is_none() {
+                    self.send_online(Command::Recent);
+                }
+                self.load_hubs();
+                self.load_watchlist();
+                if !self.in_room() {
+                    self.refresh_rooms();
+                }
+            }
+            (None, Screen::Library(LibraryTab::Catalog)) if self.is_guide() => self.reload_guide(),
+            (None, Screen::Library(LibraryTab::Catalog)) => self.reload_library(),
+            (None, _) => {}
+        }
+    }
+
+    fn has_failed(&self) -> bool {
+        let load = match self.pages.last() {
+            Some(Page::Item(key)) => self.item_views.get(key).map(|view| &view.load),
+            Some(Page::Titles { list, .. } | Page::Playlist { list, .. }) => Some(&list.load),
+            Some(Page::Person { load, .. }) => Some(load),
+            Some(Page::Watchlist) => None,
+            None => return self.library.failure(self.library_pivot).is_some(),
+        };
+        matches!(load, Some(Load::Failed(_)))
+    }
+
+    /// Whether something of the page on screen is missing, or `None` for one that is not the server's.
+    pub(crate) fn page_lacks(&self) -> Option<bool> {
+        let is_short = |list: &Listing| !list.is_whole;
+        Some(match (self.pages.last(), self.screen) {
+            (Some(Page::Item(key)), _) => {
+                let view = self.item_views.get(key);
+                view.is_none_or(|view| view.load != Load::Ready)
+            }
+            (Some(Page::Titles { list, .. } | Page::Playlist { list, .. }), _) => is_short(list),
+            (Some(Page::Person { load, .. }), _) => *load != Load::Ready,
+            (None, Screen::Library(LibraryTab::Catalog)) if self.is_guide() => self.live_unread,
+            (None, Screen::Library(LibraryTab::Catalog)) => self.library_lacks(),
+            (None, Screen::Home) => self.home_rows().is_empty(),
+            (Some(Page::Watchlist), _) | (None, _) => return None,
+        })
     }
 
     pub(super) fn list_arrived(
@@ -342,14 +439,13 @@ impl DesktopState {
             _ => None,
         });
         if let Some(list) = list {
-            // A reloaded playlist replaces its rows with the first page.
-            if list.load == Load::Loading {
-                match &page {
-                    Ok(_) => list.items.clear(),
-                    // The rows hide the list's own message.
-                    Err(error) if !list.items.is_empty() => self.status = error.to_string(),
-                    Err(_) => {}
-                }
+            // The rows hide the list's own message.
+            if let Err(error) = &page
+                && list.load == Load::Loading
+                && !list.items.is_empty()
+                && !error.is_lost()
+            {
+                self.status = error.to_string();
             }
             list.extend(page);
         }
@@ -430,16 +526,19 @@ impl DesktopState {
     }
 
     pub(crate) fn retry_person(&mut self) {
+        if let Some(Page::Person { load, .. }) = self.pages.last_mut() {
+            *load = Load::Loading;
+        }
+        self.reload_person();
+    }
+
+    fn reload_person(&mut self) {
         let Some(Page::Person {
-            number,
-            load,
-            request,
-            ..
+            number, request, ..
         }) = self.pages.last_mut()
         else {
             return;
         };
-        *load = Load::Loading;
         *request = Arc::new(());
         let command = Command::Person(Arc::downgrade(request), *number);
         self.send_online(command);
@@ -680,6 +779,7 @@ impl DesktopState {
                 let guide = self.guide.clone();
                 self.send_online(Command::Tuners(live.parts, live.tuners, guide));
             }
+            Err(error) if error.is_lost() => self.live_unread = self.guide.is_empty(),
             Err(error) => self.status = error.to_string(),
         }
     }
@@ -749,6 +849,7 @@ mod tests {
         let mut list = Listing::default();
         assert!(!list.is_empty());
         list.extend(Ok(Titles {
+            start: 0,
             items: vec![title()],
             sent: 1,
             total: 200,

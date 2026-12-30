@@ -9,10 +9,11 @@ use crate::{
     downloads::{Saved, Scope},
     in_window::Setting,
     metadata::Metadata,
-    net::{Account, Client, PinnedSource, Result, Room, Session},
+    net::{Account, Client, Error, PinnedSource, Result, Room, Session},
     places::Known,
     playback::{PlaybackTelemetry, SeekTarget},
     playback_defaults::{Pick, Picks, PlaybackDefaults},
+    reach::Reaching,
     servers::{Server, ServerLibrary},
     state::{SignIn, WatchTogetherState},
 };
@@ -112,15 +113,17 @@ pub(crate) enum Command {
     /// Searches every connected server.
     Search(Weak<()>, String),
     Section(Arc<PinnedSource>, MediaKind, Weak<()>),
-    /// A library's grid. Without a query, the server's own types and sorts decide it.
-    Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>),
+    /// A library's grid, in place of so many titles that show already. Without a query, the server's
+    /// own types and sorts decide it.
+    Grid(Weak<()>, Arc<PinnedSource>, Option<LibraryQuery>, usize),
     FilterValues(Weak<()>, String),
     HomeHubs(Weak<()>),
     /// Reads Continue Watching again.
     Recent,
     /// One title with its credits and what is inside it.
     Item(Weak<()>, String),
-    List(Weak<()>, ListSource),
+    /// The titles of a list, in place of so many that show already.
+    List(Weak<()>, ListSource, usize),
     /// The raw Plex XML of a title, for Get Info.
     Xml(Weak<()>, String),
     Guide(Weak<()>),
@@ -203,10 +206,17 @@ pub(crate) struct Installed {
     pub account: Account,
     /// What to open first, when it was chosen while another server was connected.
     pub open: Option<Opening>,
+    /// Whether it is what shows already, read again. The viewer stays where they are.
+    pub renews: bool,
 }
 
 impl Installed {
-    pub(super) fn new(session: &Session, catalog: Catalog, open: Option<Opening>) -> Self {
+    pub(super) fn new(
+        session: &Session,
+        catalog: Catalog,
+        open: Option<Opening>,
+        renews: bool,
+    ) -> Self {
         Self {
             catalog,
             // Views ask for the images they draw, so the library never waits for artwork.
@@ -219,12 +229,17 @@ impl Installed {
             active: session.server_index(&session.endpoint.machine_identifier),
             account: session.user.clone(),
             open,
+            renews,
         }
     }
 }
 
 pub(crate) enum Update {
     Status(String),
+    /// Something the viewer asked for did not work.
+    Failed(Error),
+    /// The server does not answer, and what is done about that. `None` once it does again.
+    Gone(Option<Box<Reaching>>),
     /// Whether the server has to convert the title that plays, whatever its subtitles are.
     Converted(bool),
     /// Tracks the viewer picked now play.

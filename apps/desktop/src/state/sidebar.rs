@@ -35,7 +35,7 @@ impl DesktopState {
     /// so they stay in place unless another profile signed in.
     pub(super) fn adopt_servers(
         &mut self,
-        mut servers: Vec<Server>,
+        servers: Vec<Server>,
         active: Option<usize>,
         account: Account,
         mut catalog: Catalog,
@@ -45,25 +45,56 @@ impl DesktopState {
         let same_account = self.account.as_ref().is_some_and(|a| a.id == account.id);
         if same_account {
             pending = self.pending_pin.take();
-            if self.pins_edited || catalog.pinned_sources.is_none() {
-                catalog.pinned_sources = Some(std::mem::take(&mut self.pinned_sources));
-            }
-            let mut known = self.known_libraries();
-            for server in &mut servers {
-                if let Some(libraries) = known.remove(&server.machine_id) {
-                    server.libraries = Libraries::Loaded(libraries);
-                }
-            }
+            self.keep_account(servers, active, &mut catalog);
+        } else {
+            self.servers = servers;
+            self.active_server = active;
         }
         self.account = Some(account);
-        self.servers = servers;
-        self.active_server = active;
         self.install(catalog, art);
         self.pending_pin = pending;
         if !same_account {
             self.profiles.clear();
             self.send_online(Command::Profiles);
         }
+        self.load_missing_libraries();
+    }
+
+    /// Takes in the open server's catalog, read again, for the page that shows.
+    pub(super) fn keep_libraries(
+        &mut self,
+        servers: Vec<Server>,
+        active: Option<usize>,
+        account: Account,
+        mut catalog: Catalog,
+    ) {
+        self.keep_account(servers, active, &mut catalog);
+        self.account = Some(account);
+        self.take_catalog(catalog);
+    }
+
+    /// Keeps what is known of the account's pins and its other servers.
+    fn keep_account(
+        &mut self,
+        mut servers: Vec<Server>,
+        active: Option<usize>,
+        catalog: &mut Catalog,
+    ) {
+        if self.pins_edited || catalog.pinned_sources.is_none() {
+            catalog.pinned_sources = Some(std::mem::take(&mut self.pinned_sources));
+        }
+        let mut known = self.known_libraries();
+        for server in &mut servers {
+            if let Some(libraries) = known.remove(&server.machine_id) {
+                server.libraries = Libraries::Loaded(libraries);
+            }
+        }
+        self.servers = servers;
+        self.active_server = active;
+    }
+
+    /// Asks the servers whose libraries are not listed yet for them.
+    pub(super) fn load_missing_libraries(&mut self) {
         self.servers_request = Arc::new(());
         let missing: Vec<_> = self
             .servers

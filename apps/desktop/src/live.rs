@@ -43,8 +43,8 @@ mod room;
 mod timeline;
 mod tracks;
 mod watch;
-use account::{Reached, reach};
-use browse::or_empty;
+use account::{Opened, Reached, reach};
+use browse::{or_empty, patiently};
 use chase::Chase;
 pub(crate) use flow::Flow;
 use flow::Lost;
@@ -178,7 +178,8 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 send(Update::SignedOut(client));
                 return Ok(());
             }
-            Reached::Closed => return Ok(()),
+            // Nothing was open before.
+            Reached::Same | Reached::Closed => return Ok(()),
         }
     };
     downloads(&session, &send);
@@ -186,6 +187,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         &session,
         catalog.clone(),
         None,
+        false,
     ))));
     let mut worker = Worker::new(session, catalog, send.clone(), persist_profile);
     worker.late = late;
@@ -248,8 +250,12 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                     rooms = Some((request.clone(), Instant::now()));
                 }
                 let plays = matches!(cmd, Command::Play(_) | Command::PlaySongs(..));
+                let is_press = cmd.is_press_for_server();
                 if let Err(err) = worker.handle(cmd) {
-                    send(Update::Status(err.to_string()));
+                    // The app looks for a server that is lost by itself, and says so.
+                    if is_press || !err.is_lost() {
+                        send(Update::Failed(err));
+                    }
                 }
                 if plays {
                     send(Update::PlayAnswered);
@@ -552,6 +558,40 @@ impl Worker {
 
     fn install(&mut self, session: Session, profile: bool, open: Option<Opening>) -> Result<()> {
         let catalog = session.launch_catalog()?;
+        self.adopt(session, catalog, profile, open)
+    }
+
+    /// The same server at another address, or one that the viewer chose in its place.
+    fn move_to(&mut self, (session, catalog, late): Opened) {
+        self.late = late;
+        if Scope::new(&session) != Scope::new(&self.session) {
+            if let Err(error) = self.adopt(session, catalog, false, None) {
+                (self.send)(Update::Status(error.to_string()));
+            }
+            return;
+        }
+        if self.direct.is_some()
+            && let Some(item) = &self.now
+        {
+            self.direct = session.playback_url(&catalog, item).ok();
+        }
+        self.session = session;
+        self.catalog = catalog;
+        self.show_library(None, true);
+    }
+
+    fn show_library(&self, open: Option<Opening>, renews: bool) {
+        let installed = Installed::new(&self.session, self.catalog.clone(), open, renews);
+        (self.send)(Update::Library(Box::new(installed)));
+    }
+
+    fn adopt(
+        &mut self,
+        session: Session,
+        catalog: Catalog,
+        profile: bool,
+        open: Option<Opening>,
+    ) -> Result<()> {
         self.queue.clear();
         self.stop();
         if profile && self.persist_profile {
@@ -559,14 +599,11 @@ impl Worker {
         }
         self.cancel_download();
         downloads(&session, &self.send);
-        (self.send)(Update::Library(Box::new(Installed::new(
-            &session,
-            catalog.clone(),
-            open,
-        ))));
         self.session = session;
         self.watch = Watch::default();
+        (self.send)(Update::Gone(None));
         self.catalog = catalog;
+        self.show_library(open, false);
         Ok(())
     }
 
@@ -739,7 +776,8 @@ impl Worker {
                     .map(|shelf| (shelf.shelf_id.clone(), shelf.kind))
                     .collect();
                 self.ask(request, move |session, request| {
-                    Update::Person(request, session.appearances(person, &libraries))
+                    let read = |session: &Session| session.appearances(person, &libraries);
+                    Update::Person(request, patiently(session, read))
                 })
             }
             Command::Previous => self.play_previous()?,
@@ -790,9 +828,9 @@ impl Worker {
                 });
             }
             Command::Art(request, wanted) => self.fetch_artwork(request, wanted),
-            Command::Grid(request, source, query) => {
+            Command::Grid(request, source, query, held) => {
                 if self.owns(&source) {
-                    self.grid(request, source, query);
+                    self.grid(request, source, query, held);
                 }
             }
             Command::FilterValues(request, key) => self.ask(request, move |session, request| {
@@ -801,10 +839,11 @@ impl Worker {
             }),
             Command::Recent => self.refresh_recent()?,
             Command::HomeHubs(request) => self.ask(request, |session, request| {
-                Update::HomeHubs(request, session.home_hubs())
+                Update::HomeHubs(request, patiently(session, Session::home_hubs))
             }),
             Command::Item(request, key) => self.ask(request, move |session, request| {
-                let page = session.item_page(&key).map(Box::new);
+                let page = patiently(session, |session| session.item_page(&key));
+                let page = page.map(Box::new);
                 Update::Item(request, key, page)
             }),
             // Get Info is complete without it, so a failure only leaves View XML out.
@@ -816,7 +855,7 @@ impl Worker {
                     }
                 });
             }
-            Command::List(request, source) => self.list(request, source),
+            Command::List(request, source, held) => self.list(request, source, held),
             Command::Guide(request) => self.ask(request, |session, request| {
                 Update::Guide(request, session.live_tv())
             }),
@@ -920,21 +959,22 @@ impl Worker {
                     let key = &source.directory_id;
                     let publish = |content| send(Update::Section(request.clone(), content));
                     if request.strong_count() > 0 {
-                        let hubs = or_empty(session.section_hubs(key, 12));
-                        publish(SectionContent::Hubs(hubs));
+                        let hubs = patiently(&session, |s| s.section_hubs(key, 12));
+                        publish(SectionContent::Hubs(or_empty(hubs)));
                     }
                     if request.strong_count() > 0 {
-                        let collections = or_empty(session.collections(key));
-                        publish(SectionContent::Collections(collections));
+                        let collections = patiently(&session, |s| s.collections(key));
+                        publish(SectionContent::Collections(or_empty(collections)));
                     }
                     if request.strong_count() > 0 {
-                        let playlists = PlaylistType::for_kind(kind)
-                            .map_or(Ok(vec![]), |kind| or_empty(session.playlists(kind)));
+                        let playlists = PlaylistType::for_kind(kind).map_or(Ok(vec![]), |kind| {
+                            or_empty(patiently(&session, |s| s.playlists(kind)))
+                        });
                         publish(SectionContent::Playlists(playlists));
                     }
                     if request.strong_count() > 0 {
-                        let categories = or_empty(session.categories(key));
-                        publish(SectionContent::Categories(categories));
+                        let categories = patiently(&session, |s| s.categories(key));
+                        publish(SectionContent::Categories(or_empty(categories)));
                     }
                 });
             }
@@ -1132,13 +1172,12 @@ impl Worker {
                 }
             }
             Command::Reopen => self.try_again(),
+            Command::TryAgain { .. } | Command::OpenServer(_) => self.reach_out(cmd),
             Command::Stop
             | Command::SignOut
             | Command::SignIn
             | Command::CancelSignIn
-            | Command::TryAgain { .. }
-            | Command::HoldReaching(_)
-            | Command::OpenServer(_) => {}
+            | Command::HoldReaching(_) => {}
         }
         Ok(())
     }

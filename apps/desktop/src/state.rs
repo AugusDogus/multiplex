@@ -306,6 +306,8 @@ pub struct DesktopState {
     network: Option<Arc<AtomicBool>>,
     /// Whether the window is in front, as the view last saw it.
     pub(crate) window_focused: std::cell::Cell<bool>,
+    /// The server does not answer any more, though its library is open.
+    pub(crate) gone: Option<Box<Reaching>>,
     /// Whether the tries to reach the server are held.
     holds_reaching: bool,
     /// Whether the network was down and the window in front, a moment ago.
@@ -422,6 +424,7 @@ impl DesktopState {
             theme_work: None,
             network: None,
             window_focused: std::cell::Cell::new(true),
+            gone: None,
             holds_reaching: false,
             seen_around: (false, true),
             shared_key: None,

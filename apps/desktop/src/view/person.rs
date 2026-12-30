@@ -83,6 +83,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
         Load::Failed(error) => {
             let why = format!("What {name} is in could not be shown. {error}");
             vec![inset(failure(
+                s,
                 &why,
                 "retry-person",
                 DesktopState::retry_person,
