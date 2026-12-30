@@ -396,7 +396,8 @@ mod tests {
         assert_eq!(kept.user.name(), "Viewer");
         assert_eq!(kept.item_page("7")?.item.title, "Heat");
         assert!(kept.item_page("8").is_err_and(|error| error.is_lost()));
-        // It asks nobody, and tells nobody anything.
+        // It asks nobody, and tells nobody anything. Nor is it taken for what the server has now.
+        assert!(kept.title_there("7").is_err_and(|error| error.is_lost()));
         assert!(kept.timeline("7", "stopped", 1, 2).is_err());
 
         // A page of it comes from there, and nothing else is said while the server is away.

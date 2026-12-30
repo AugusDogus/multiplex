@@ -1338,8 +1338,11 @@ impl Session {
         Ok(data)
     }
 
-    /// A title as the server has it.
+    /// A title as the server has it. What was kept of it says nothing about that.
     pub(crate) fn title_there(&self, key: &str) -> Result<Metadata> {
+        if self.is_on_disk() {
+            return Err(Error::Transport(metadata_path(key)?));
+        }
         let data = self.pms::<Response>(&metadata_path(key)?)?.data;
         let mut items = data.items().into_iter();
         items
