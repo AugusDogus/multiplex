@@ -3,7 +3,7 @@ import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { Format } from "./format";
 import type { Channel } from "./library";
-import { pms } from "./pms";
+import { pms, pmsVoid } from "./pms";
 
 /** The DVR guide: what each channel airs and when, for the Live TV grid. */
 const Airing = S.Struct({
@@ -107,6 +107,10 @@ export const Guide = {
       (_, index) => window.startMs + index * hourMs,
     ),
 
+  /** Whether nothing is known of any channel. */
+  isEmpty: (guides: readonly ChannelGuide[]) =>
+    guides.length > 0 && guides.every(({ programs }) => programs.length === 0),
+
   /** Where a program sits, as fractions of the window; `undefined` when none of it shows. */
   place: (window: GuideWindow, program: Pick<Program, "beginsAtMs" | "endsAtMs">) => {
     const from = Math.max(program.beginsAtMs, window.startMs);
@@ -149,6 +153,26 @@ export const Guide = {
       );
       return ended.length === 0 ? guide : { ...guide, programs: [...ended, ...guide.programs] };
     }),
+
+  /** The recorders whose guide these channels are in. A channel without a tuner names none. */
+  recorders: (channels: readonly Channel[]): readonly string[] => [
+    ...new Set(channels.flatMap(({ tuning }) => (tuning === undefined ? [] : [tuning.dvrKey]))),
+  ],
+
+  /** Asks the server to fetch its listings again, which goes on after it has answered. */
+  reload: (ctx: PlexContext, server: VerifiedServer, channels: readonly Channel[]) =>
+    Effect.forEach(
+      Guide.recorders(channels),
+      (dvr) =>
+        pmsVoid(
+          ctx,
+          server,
+          "Refresh the TV guide",
+          `/livetv/dvrs/${encodeURIComponent(dvr)}/reloadGuide`,
+          "POST",
+        ),
+      { discard: true },
+    ),
 
   /**
    * Each channel's programs in the window. Asked for by time: a guide's `date` is a day in UTC,

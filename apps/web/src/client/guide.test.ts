@@ -143,3 +143,45 @@ test("a refresh keeps programs that just ended, and takes corrections", () => {
   expect(titles(15, fresh)).toEqual(["A", "B2"]);
   expect(titles(15, [{ channel: one, programs: [program("A2", -5, 12)] }])).toEqual(["A2"]);
 });
+
+const on = (dvrKey: string) => ({ tuning: { dvrKey, channelIdentifier: "1" } });
+
+test("an empty guide is refreshed on every recorder it comes from, once each", async () => {
+  const asked: string[] = [];
+  const pms = Bun.serve({
+    port: 0,
+    fetch: (request) => {
+      asked.push(`${request.method} ${new URL(request.url).pathname}`);
+      return new Response(null);
+    },
+  });
+  const { origin } = pms.url;
+  const server = {
+    name: "Local",
+    machineIdentifier: "local",
+    uri: origin,
+    accessToken: "token",
+    local: true,
+    relay: false,
+  };
+  const channels = [channel("One", on("71")), channel("Two", on("71")), channel("Three", on("9"))];
+  const ctx = { endpoints: Endpoints.emulator(origin), identity: ClientIdentity.make("guide") };
+  await Effect.runPromise(Guide.reload(ctx, server, [...channels, channel("Four")]));
+  await pms.stop(true);
+  expect(asked).toEqual(["POST /livetv/dvrs/71/reloadGuide", "POST /livetv/dvrs/9/reloadGuide"]);
+});
+
+test("a guide is empty only when no channel has a program", () => {
+  const none = { channel: channel("One"), programs: [] };
+  const news = {
+    title: "News",
+    episode: undefined,
+    code: undefined,
+    summary: undefined,
+    beginsAtMs: start,
+    endsAtMs: start + hour,
+  };
+  expect(Guide.isEmpty([none, none])).toBe(true);
+  expect(Guide.isEmpty([none, { ...none, programs: [news] }])).toBe(false);
+  expect(Guide.isEmpty([])).toBe(false);
+});

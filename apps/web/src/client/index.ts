@@ -78,6 +78,9 @@ export function createWebClient(ctx: PlexContext) {
     /** What each channel airs in a window of time. */
     guide: (server: VerifiedServer, channels: readonly Channel[], window: GuideWindow) =>
       Guide.load(ctx, server, channels, window),
+    /** Has the server fetch the guide of these channels again. */
+    reloadGuide: (server: VerifiedServer, channels: readonly Channel[]) =>
+      Guide.reload(ctx, server, channels),
     item: (server: VerifiedServer, key: string) => Library.item(ctx, server, key),
     details: (server: VerifiedServer, ratingKey: string) => Library.details(ctx, server, ratingKey),
     children: (server: VerifiedServer, ratingKey: string) =>
