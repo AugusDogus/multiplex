@@ -10,7 +10,7 @@ import { LoadFailed } from "../components/ui/problem";
 import { Account } from "../components/v1/account";
 import { type Catalog, ItemTile } from "./Home";
 import { GridSkelly } from "./Loading";
-import { gridClass } from "./PagedGrid";
+import { gridClass } from "./gridClass";
 import { useProgressRevision } from "./posterActions";
 import type { Route } from "./router";
 import { runResult } from "./run";

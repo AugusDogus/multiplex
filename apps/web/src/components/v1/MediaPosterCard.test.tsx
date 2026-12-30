@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ServerImages } from "~/app/serverImages";
 import { MediaPosterCard } from "./MediaPosterCard";
 
 const original = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
@@ -40,4 +42,20 @@ test("a card is complete where nothing can say what is near", () => {
   expect(html).toContain("first-light.jpg");
   expect(html).toContain('aria-label="Options for First Light"');
   expect(html).toContain('aria-label="Play First Light"');
+});
+
+const onServer = (thumb: string | undefined) =>
+  renderToStaticMarkup(
+    <ServerImages
+      client={fromPartial({})}
+      server={fromPartial({ uri: "https://haus.example:32400", machineIdentifier: "haus" })}
+    >
+      <MediaPosterCard title="First Light" thumb={thumb} onOpen={() => {}} />
+    </ServerImages>,
+  );
+
+test("a picture on its way leaves its box empty; only a missing one has an icon", () => {
+  Reflect.deleteProperty(globalThis, "IntersectionObserver");
+  expect(onServer(undefined)).toContain("lucide-film");
+  expect(onServer("/library/metadata/101/thumb/1")).not.toContain("lucide-film");
 });

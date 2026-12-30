@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BrowsePage } from "../client/browse";
 import type { MediaItem } from "../client/library";
 import { Spinner as ButtonSpinner } from "../components/ui/spinner";
+import { gridClass } from "./gridClass";
 import { ItemTile } from "./Home";
 import { GridSkelly } from "./Loading";
 import { useProgressRevision } from "./posterActions";
@@ -15,10 +16,6 @@ const pageSize = 60;
 const pageAhead = { rootMargin: "800px", scrollMargin: "800px" };
 
 export type GridShape = "poster" | "square" | "photo";
-
-/** Every poster grid lines up on the same columns: three on a phone, as many as fit elsewhere. */
-export const gridClass =
-  "grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))] sm:gap-x-5 sm:gap-y-7 [&_.mpx-tile]:w-full";
 
 type Pages =
   | { readonly kind: "Loading" }

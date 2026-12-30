@@ -4,6 +4,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
+import { cn } from "../lib/utils";
 import { Route } from "./router";
 import { runResult } from "./run";
 
@@ -96,17 +97,28 @@ export function useServerHref(): (route: Route) => string {
   return (route) => Route.format(id === undefined ? route : Route.on(route, id));
 }
 
+/** Where a picture stands: a page draws an empty box while it loads, and an icon in its place. */
+export type ServerPicture =
+  /** There is no such picture, or it did not come. */
+  | { readonly kind: "None" }
+  | { readonly kind: "Loading" }
+  | { readonly kind: "Shown"; readonly url: string };
+
+const none: ServerPicture = { kind: "None" };
+const loading: ServerPicture = { kind: "Loading" };
+const shownAs = (url: string): ServerPicture => ({ kind: "Shown", url });
+
 /**
  * Resolves a Plex metadata path (`/library/metadata/.../thumb/...`) or external `https://` URL
  * into a displayable `blob:` or `https:` URL without ever exposing the PMS token in `<img src>`.
  */
-export function useServerImage(
+export function useServerPicture(
   path: string | undefined,
   width = 320,
   height = 480,
   /** Off, nothing is fetched from the server; artwork already loaded, or not on it, still shows. */
   enabled = true,
-): string | undefined {
+): ServerPicture {
   const server = useContext(ActiveServerContext);
   const source = useContext(ImageSourceContext);
 
@@ -121,36 +133,56 @@ export function useServerImage(
           ? Library.imageUrl(server, path, width, height)
           : undefined;
 
-  const [shown, setShown] = useState<{
-    readonly key: string | undefined;
-    readonly url: string | undefined;
-  }>(() => ({
-    key: resolved,
-    url: resolved === undefined ? undefined : isExternalHttps ? resolved : source.peek(resolved),
-  }));
+  /** What is known without asking the server. */
+  const held = (url: string): ServerPicture => {
+    const now = source.peek(url);
+    return now === undefined ? loading : shownAs(now);
+  };
+  const [answer, setAnswer] = useState<{ readonly of: string; readonly picture: ServerPicture }>();
 
   useEffect(() => {
-    if (resolved === undefined) {
-      setShown({ key: undefined, url: undefined });
-      return;
-    }
-    if (isExternalHttps) {
-      setShown({ key: resolved, url: resolved });
-      return;
-    }
-    if (!enabled) return;
+    if (resolved === undefined || isExternalHttps || !enabled) return;
     let live = true;
-    setShown({ key: resolved, url: source.peek(resolved) });
     void source.acquire(resolved).then((url) => {
-      if (live) setShown({ key: resolved, url });
+      if (live) setAnswer({ of: resolved, picture: url === undefined ? none : shownAs(url) });
     });
     return () => {
       live = false;
+      setAnswer(undefined);
       source.release(resolved);
     };
   }, [source, resolved, isExternalHttps, enabled]);
 
-  if (resolved === undefined) return undefined;
-  if (isExternalHttps) return resolved;
-  return shown.key === resolved ? shown.url : source.peek(resolved);
+  if (resolved === undefined) return none;
+  if (isExternalHttps) return shownAs(resolved);
+  return answer?.of === resolved ? answer.picture : held(resolved);
+}
+
+/** The address of a picture once it is there, for places that look the same without it. */
+export function useServerImage(...asked: Parameters<typeof useServerPicture>): string | undefined {
+  const picture = useServerPicture(...asked);
+  return picture.kind === "Shown" ? picture.url : undefined;
+}
+
+/** A picture in a box the page has drawn: empty while it loads, and `icon` when there is none. */
+export function Picture(props: {
+  readonly of: ServerPicture;
+  readonly alt: string;
+  readonly className?: string;
+  readonly icon: ReactNode;
+}) {
+  const [failed, setFailed] = useState<string>();
+  if (props.of.kind === "Loading") return null;
+  if (props.of.kind === "None" || props.of.url === failed)
+    return <div className="flex size-full items-center justify-center">{props.icon}</div>;
+  const { url } = props.of;
+  return (
+    <img
+      src={url}
+      alt={props.alt}
+      decoding="async"
+      className={cn("size-full object-cover", props.className)}
+      onError={() => setFailed(url)}
+    />
+  );
 }
