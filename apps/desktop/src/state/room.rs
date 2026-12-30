@@ -2,7 +2,7 @@
 use super::{DesktopState, Load, Menu, Panel, Screen};
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource},
-    live::Command,
+    live::{Command, Flow},
     metadata::Metadata,
 };
 use mpx_core_rs::{LobbyMachine, SyncplayEvent, SyncplayMachine, SyncplayOutcome};
@@ -387,8 +387,28 @@ impl DesktopState {
         };
     }
 
-    /// Watch Together on a title: pick friends, then wait in the room's lobby. A room that is
-    /// already open comes back to the front instead.
+    /// What plays, when it can become a room: a film or an episode that its server can give others.
+    pub(crate) fn playing_to_share(&self) -> Option<MediaItem> {
+        let (_, tel) = self.player.as_ref()?;
+        let has_stopped = matches!(self.cinema.flow, Flow::Stopped(_));
+        if self.in_room() || self.is_offline() || has_stopped || !self.video_settings_available() {
+            return None;
+        }
+        let item = self.cinema.details.item.as_deref()?;
+        let item = (item.rating_key == tel.media_key).then(|| item.clone())?;
+        item.playable(self.machine_id.as_deref()?)
+    }
+
+    /// What the keys for a new room are about: the title in the player, or the one on the page.
+    pub(super) fn room_target(&self) -> Option<MediaItem> {
+        if self.player_open() {
+            return self.playing_to_share();
+        }
+        self.featured_item().cloned()
+    }
+
+    /// Watch Together on a title: pick friends, then wait in the room's lobby. What plays already
+    /// goes on in its room instead. A room that is already open comes back to the front.
     pub(crate) fn watch_together(&mut self, item: Option<MediaItem>) {
         if self.in_room() {
             self.expand_player();

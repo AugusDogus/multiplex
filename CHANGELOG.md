@@ -28,6 +28,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Better
 
 - Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.
+- Desktop: the player has Watch Together too. The film goes on in the room from where it is.
 - Android phones and TV: the player has Watch Together too. On iPhone, iPad and Apple TV, where it had it, the film now goes on in the room from where it is, instead of starting over in the lobby.
 - Web: the player's settings say when a subtitle costs you HDR or surround sound, because the server has to draw it into the picture.
 - Android phones and TV, iPhone, iPad and Apple TV: the player's settings say so too, and name only what is lost on that device.

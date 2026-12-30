@@ -156,13 +156,13 @@ impl DesktopState {
             }
             Key::Text(t) => match t.to_ascii_lowercase().as_str() {
                 "d" if !self.player_open() => self.open_downloads(),
-                "n" if !self.in_room() => match self.featured_item().cloned() {
+                "n" if !self.in_room() => match self.room_target() {
                     Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
                         self.create_room(item, vec![])
                     }
                     _ => self.status = "Choose a movie or episode first.".into(),
                 },
-                "i" if !self.in_room() => self.watch_together(self.featured_item().cloned()),
+                "i" if !self.in_room() => self.watch_together(self.room_target()),
                 "i" if self.room.is_host() => self.invite_friends(),
                 "j" if !self.in_room() => self.panel = Panel::JoinRoom(TextEdit::default()),
                 "l" if self.in_room() => self.send(Command::Leave),

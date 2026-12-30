@@ -565,6 +565,17 @@ impl Syncplay {
     pub(crate) fn connected(&self) -> bool {
         self.ws.is_some() && matches!(self.state.phase, RoomPhase::Lobby | RoomPhase::Started)
     }
+    /// Waits until this seat is in the room and has heard where that is, as Start does in a lobby.
+    pub(crate) fn wait_for_seat(&mut self, patience: Duration) -> Result<()> {
+        let asked = Instant::now();
+        while !self.state.can_start() {
+            if asked.elapsed() >= patience {
+                return Err(self.disconnect());
+            }
+            self.next_frame(|| None)?;
+        }
+        Ok(())
+    }
     // Keep the last successful report per socket, independent of delayed roster echoes.
     pub(crate) fn needs_ready(&self, value: bool) -> bool {
         self.connected() && self.last_ready != Some(value)
