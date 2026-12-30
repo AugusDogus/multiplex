@@ -16,6 +16,7 @@ import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discovery.Discovery
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.KeptAnswers
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
@@ -25,6 +26,8 @@ import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.offline.OfflineConversions
+import gg.multiplex.core.reach.LastVisits
+import gg.multiplex.core.reach.Servers
 import gg.multiplex.core.syncplay.OkHttpSyncPlayTransport
 import gg.multiplex.core.together.TogetherClient
 import kotlinx.coroutines.CoroutineScope
@@ -164,7 +167,13 @@ class AppGraph(context: Context) {
     private val http = PlexHttp(okHttp, identity)
     val auth = PlexAuth(plex, http)
     val discovery = Discovery(plex, http)
-    val library = LibraryClient(http)
+    val servers = Servers()
+
+    /** Application-lifetime scope, so downloads keep going when the activity is recreated. */
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val answers = KeptAnswers(File(context.cacheDir, "library"), appScope)
+    val lastVisits = LastVisits(answers)
+    val library = LibraryClient(http, servers, answers)
     val conversions = OfflineConversions(http)
     val together = TogetherClient(plex, http)
     val plexHome = PlexHomeClient(plex, http)
@@ -172,9 +181,6 @@ class AppGraph(context: Context) {
     val watchlist = WatchlistClient(plex, http)
     val sidebarPins = PlexSidebarPinsClient(plex, http)
     val syncPlayTransport = OkHttpSyncPlayTransport(okHttp)
-
-    /** Application-lifetime scope, so downloads keep going when the activity is recreated. */
-    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val transcodes = TranscodeSessions(library, appScope)
     val network = NetworkMonitor(context)
     val progress = ProgressQueueStore(File(context.filesDir, "watch-progress.json"))

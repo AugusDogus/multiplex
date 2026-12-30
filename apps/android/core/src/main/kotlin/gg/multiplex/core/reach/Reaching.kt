@@ -103,9 +103,19 @@ data class Reaching(
     /** The words every Multiplex app uses. */
     val reason: String get() = reason(homeBlocked = false)
 
+    /** [reason] over a page that is open, and what there is to see of it: all from last time, or it [lacks] something. */
+    fun notice(homeBlocked: Boolean, lacks: Boolean): String =
+        "${why(homeBlocked)} ${if (lacks) "What is missing here comes as soon as it answers." else "You are seeing what was here last time."}"
+
     /** With [homeBlocked] Android keeps the app from the home network, which can be all that is wrong. */
-    fun reason(homeBlocked: Boolean): String {
-        val why = if (homeBlocked && mayBeAtHome) {
+    fun reason(homeBlocked: Boolean): String =
+        "${why(homeBlocked)} ${user?.let { "You are still signed in as $it." } ?: "You are still signed in."}"
+
+    /** Only what is wrong. */
+    val why: String get() = why(homeBlocked = false)
+
+    private fun why(homeBlocked: Boolean): String =
+        if (homeBlocked && mayBeAtHome) {
             "It does not answer. $HOME_BLOCKED"
         } else {
             when (failure?.why) {
@@ -118,8 +128,6 @@ data class Reaching(
                 ReachWhy.NoServers -> "This Plex account has no server yet. Add or share one at plex.tv."
             }
         }
-        return "$why ${user?.let { "You are still signed in as $it." } ?: "You are still signed in."}"
-    }
 
     fun status(nowMs: Long): String = when (next) {
         is NextTry.Waiting -> "Trying again in ${next.secondsLeft(nowMs)} s"

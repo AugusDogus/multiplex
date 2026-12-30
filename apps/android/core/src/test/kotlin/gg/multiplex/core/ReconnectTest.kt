@@ -41,9 +41,9 @@ class ReconnectTest {
     private fun tries(scope: TestScope) = Tries(scope).also { scope.runCurrent() }
 
     @Test
-    fun `it is tried again after 3 s, then twice as long each time, up to a minute`() = runTest {
+    fun `it is tried again after 3 s, then twice as long each time, up to half a minute`() = runTest {
         val tries = tries(this)
-        for (wait in listOf(3L, 6, 12, 24, 48, 60, 60)) {
+        for (wait in listOf(3L, 6, 12, 24, 30, 30)) {
             tries.answers.last().complete(off)
             runCurrent()
             assertEquals("Trying again in $wait s", tries.link.state.value.status(currentTime))

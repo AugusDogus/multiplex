@@ -20,6 +20,8 @@ import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.net.errorOrNull
+import gg.multiplex.core.net.valueOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,9 +35,30 @@ internal fun <T> PlexResult<T>.toRemote(): Remote<T> = when (this) {
     is PlexResult.Err -> Remote.Failed(error)
 }
 
-/** A listing that loads a page at a time as it is scrolled. */
-class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (Page) -> PlexResult<ItemsPage>) {
-    /** [missing] are the places in the listing whose titles could not be read, and [next] is where the next page starts. */
+/**
+ * Loads into this what [ask] gets from [client]. Until its server answers, what was kept of it shows,
+ * and what shows already stays when it cannot be read again. Whether the server answered.
+ */
+internal suspend fun <T> MutableStateFlow<Remote<T>>.fill(client: LibraryClient, ask: suspend (LibraryClient) -> PlexResult<T>): Boolean {
+    if (value !is Remote.Loaded) {
+        value = Remote.Loading
+        val kept = ask(client.kept())
+        if (kept is PlexResult.Ok) value = Remote.Loaded(kept.value)
+    }
+    val fresh = ask(client)
+    if (fresh is PlexResult.Ok || value !is Remote.Loaded) value = fresh.toRemote()
+    return fresh is PlexResult.Ok
+}
+
+/**
+ * A listing that loads a page at a time as it is scrolled. A page the server does not send comes from
+ * [kept], if it was opened before.
+ */
+class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (Page) -> PlexResult<ItemsPage>)? = null, private val fetch: suspend (Page) -> PlexResult<ItemsPage>) {
+    /**
+     * [missing] are the places in the listing whose titles could not be read, and [next] is where the
+     * next page starts. One that [isKept] shows something the server has not confirmed.
+     */
     data class State(
         val items: List<MediaItem> = emptyList(),
         val total: Int? = null,
@@ -44,7 +67,16 @@ class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (
         val error: PlexError? = null,
         val missing: List<Int> = emptyList(),
         val next: Int = 0,
+        val isKept: Boolean = false,
     ) {
+        /** With [page] behind it, and whether there is anything new to scroll to. */
+        internal operator fun plus(page: ItemsPage): State {
+            val all = (items + page.items).distinctBy { it.ratingKey }
+            // A page that adds nothing would be asked for again forever, unless none of its titles could be read.
+            val isOver = !page.hasMore || (all.size == items.size && page.missing.isEmpty())
+            return copy(items = all, total = page.totalSize ?: all.size, done = isOver, missing = missing + page.missing, next = page.next, error = null)
+        }
+
         /** Which of [items] is at [place] in the listing, or the first after it. */
         fun indexAt(place: Int): Int = place - missing.count { it < place }
 
@@ -67,7 +99,24 @@ class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (
     }
 
     fun retry() {
-        if (_state.value.error != null) load()
+        if (_state.value.error != null) if (_state.value.isKept) refresh() else load()
+    }
+
+    /** Reads everything that shows again, in place of it once all of it is here. */
+    fun refresh() {
+        job?.cancel()
+        val shown = _state.value
+        _state.update { it.copy(loading = true, error = null) }
+        job = scope.launch {
+            var fresh = State()
+            do {
+                when (val page = fetch(Page(fresh.next, PAGE_SIZE))) {
+                    is PlexResult.Err -> return@launch _state.update { it.copy(loading = false, error = page.error) }
+                    is PlexResult.Ok -> fresh += page.value
+                }
+            } while (!fresh.done && (fresh.next < shown.next || fresh.items.isEmpty()))
+            _state.value = fresh.copy(loading = false)
+        }
     }
 
     /** Loads everything up to and including [place] in one request, for jumping ahead. False when it could not be reached. */
@@ -84,20 +133,23 @@ class PagedItems(private val scope: CoroutineScope, private val fetch: suspend (
     private fun load(size: Int = PAGE_SIZE) {
         _state.update { it.copy(loading = true, error = null) }
         job = scope.launch {
-            val shown = _state.value.items.size
+            // The beginning shows at once, and the server's own takes its place.
+            var from = _state.value
+            if (from.next == 0) kept?.invoke(Page(0, size))?.valueOrNull()?.let { page -> _state.update { (it + page).copy(isKept = true) } }
+            val shown = from.items.size
             do {
-                when (val page = fetch(Page(_state.value.next, size))) {
-                    is PlexResult.Err -> _state.update { it.copy(loading = false, error = page.error) }
-                    is PlexResult.Ok -> _state.update { state ->
-                        val items = (state.items + page.value.items).distinctBy { it.ratingKey }
-                        // A page that adds nothing would be asked for again forever, unless none of its titles could be read.
-                        val done = !page.value.hasMore || (items.size == state.items.size && page.value.missing.isEmpty())
-                        // Such a page has nothing to scroll to either, so the next one follows by itself.
-                        val loading = !done && items.size == shown
-                        state.copy(items = items, total = page.value.totalSize ?: items.size, loading = loading, done = done, missing = state.missing + page.value.missing, next = page.value.next)
-                    }
+                val page = Page(from.next, size)
+                val fresh = fetch(page)
+                val old = if (fresh is PlexResult.Err && from.next > 0) kept?.invoke(page)?.valueOrNull() else null
+                from = when {
+                    fresh is PlexResult.Ok -> from + fresh.value
+                    old != null -> (from + old).copy(isKept = true)
+                    else -> _state.value.copy(loading = false, error = fresh.errorOrNull())
                 }
-            } while (_state.value.loading)
+                // A page without anything new has nothing to scroll to either, so the next one follows by itself.
+                from = from.copy(loading = from.error == null && !from.done && from.items.size == shown)
+                _state.value = from
+            } while (from.loading)
         }
     }
 
@@ -127,6 +179,15 @@ class LibraryBrowser(
     private val client: LibraryClient,
     private val scope: CoroutineScope,
 ) {
+    private val hubsOf: suspend (LibraryClient) -> PlexResult<List<Hub>> = { it.sectionHubs(server, section.key) }
+    private val typesOf: suspend (LibraryClient) -> PlexResult<List<BrowseType>> = { it.browseTypes(server, section.key) }
+    private val collectionsOf: suspend (LibraryClient) -> PlexResult<List<MediaCollection>> = { it.collections(server, section.key) }
+    private val categoriesOf: suspend (LibraryClient) -> PlexResult<List<LibraryCategory>> = { it.categories(server, section.key) }
+
+    /** What is being loaded, and what shows from before because its server did not answer. */
+    private val busy = mutableSetOf<StateFlow<*>>()
+    private val old = mutableSetOf<StateFlow<*>>()
+
     private val _tab = MutableStateFlow(LibraryTab.Recommended)
     val tab: StateFlow<LibraryTab> = _tab.asStateFlow()
 
@@ -161,29 +222,48 @@ class LibraryBrowser(
         _letters.value = LetterIndex(emptyList())
         if (!LetterIndex.applies(query)) return
         scope.launch {
-            val loaded = client.letters(server, section.key, query)
-            if (loaded is PlexResult.Ok && query == _query.value) _letters.value = loaded.value
+            val loaded = client.letters(server, section.key, query).valueOrNull() ?: client.kept().letters(server, section.key, query).valueOrNull()
+            if (loaded != null && query == _query.value) _letters.value = loaded
         }
     }
 
     /** Loads every tab, for screens that only show the ones with something in them. */
     fun loadAll() {
-        load(_hubs) { client.sectionHubs(server, section.key) }
-        load(_collections) { client.collections(server, section.key) }
-        load(_categories) { client.categories(server, section.key) }
+        load(_hubs, hubsOf)
+        load(_collections, collectionsOf)
+        load(_categories, categoriesOf)
     }
 
-    private fun listing(query: LibraryQuery) = PagedItems(scope) { page -> client.browse(server, section.key, query, page) }
+    private fun listing(query: LibraryQuery) = PagedItems(scope, kept = { page -> client.kept().browse(server, section.key, query, page) }) { page -> client.browse(server, section.key, query, page) }
 
     init {
-        load(_hubs) { client.sectionHubs(server, section.key) }
-        load(_types) { client.browseTypes(server, section.key) }
+        load(_hubs, hubsOf)
+        load(_types, typesOf)
     }
 
-    private fun <T> load(into: MutableStateFlow<Remote<T>>, fetch: suspend () -> PlexResult<T>) {
-        if (into.value is Remote.Loading || into.value is Remote.Loaded) return
-        into.value = Remote.Loading
-        scope.launch { into.value = fetch().toRemote() }
+    private fun <T> load(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>) {
+        if (into in busy || (into.value is Remote.Loaded && into !in old)) return
+        busy += into
+        if (into.value !is Remote.Loaded) into.value = Remote.Loading
+        scope.launch {
+            if (into.fill(client, ask)) old -= into else old += into
+            busy -= into
+        }
+    }
+
+    /** Reads again what was opened, and what failed. */
+    fun refresh() {
+        fun <T> again(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>) {
+            if (into.value is Remote.Idle) return
+            old += into
+            load(into, ask)
+        }
+        again(_hubs, hubsOf)
+        again(_types, typesOf)
+        again(_collections, collectionsOf)
+        again(_categories, categoriesOf)
+        _items.value.refresh()
+        loadLetters()
     }
 
     fun open(tab: LibraryTab) {
@@ -194,13 +274,13 @@ class LibraryBrowser(
     /** Loads what the open tab shows, again if it failed. */
     fun reload() {
         when (_tab.value) {
-            LibraryTab.Recommended -> load(_hubs) { client.sectionHubs(server, section.key) }
+            LibraryTab.Recommended -> load(_hubs, hubsOf)
             LibraryTab.Library -> {
-                load(_types) { client.browseTypes(server, section.key) }
+                load(_types, typesOf)
                 _items.value.retry()
             }
-            LibraryTab.Collections -> load(_collections) { client.collections(server, section.key) }
-            LibraryTab.Categories -> load(_categories) { client.categories(server, section.key) }
+            LibraryTab.Collections -> load(_collections, collectionsOf)
+            LibraryTab.Categories -> load(_categories, categoriesOf)
             // The server's playlists are shared by its libraries and live in the view model.
             LibraryTab.Playlists -> Unit
         }
@@ -277,7 +357,7 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     /** Everything behind a hub's [key]. */
     fun grid(server: VerifiedServer, key: String): PagedItems =
-        grids.getOrPut(server.machineIdentifier to key) { PagedItems(scope) { page -> client.hubItems(server, key, page) } }
+        grids.getOrPut(server.machineIdentifier to key) { PagedItems(scope, kept = { page -> client.kept().hubItems(server, key, page) }) { page -> client.hubItems(server, key, page) } }
 
     private fun titles(server: VerifiedServer, person: String): MutableStateFlow<Remote<Appearances>> =
         people.getOrPut(server.machineIdentifier to person) { MutableStateFlow(Remote.Idle) }
@@ -287,15 +367,7 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     /** Loads [appearances]. What is on screen is still right while it does, and when it fails. */
     suspend fun loadAppearances(server: VerifiedServer, person: String) {
-        val state = titles(server, person)
-        state.update { if (it is Remote.Loaded) it else Remote.Loading }
-        val loaded = Cast.appearances(client, server, person)
-        state.update { shown ->
-            when (loaded) {
-                is PlexResult.Ok -> Remote.Loaded(loaded.value)
-                is PlexResult.Err -> if (shown is Remote.Loaded) shown else Remote.Failed(loaded.error)
-            }
-        }
+        titles(server, person).fill(client) { Cast.appearances(it, server, person) }
     }
 
     private fun entry(server: VerifiedServer, item: MediaItem): MutableStateFlow<ItemDetails> =
@@ -308,11 +380,20 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     /** Loads [item] in full from its server with everything its page shows. What is on screen stays until each part arrives. */
     suspend fun load(server: VerifiedServer, item: MediaItem) {
+        if (entry(server, item).value.children == null) read(client.kept(), server, item, isKept = true)
+        read(client, server, item, isKept = false)
+    }
+
+    /** What was not kept says nothing: the server is asked next. */
+    private suspend fun read(client: LibraryClient, server: VerifiedServer, item: MediaItem, isKept: Boolean) {
         val state = entry(server, item)
+        fun failed(error: PlexError) {
+            if (!isKept) state.update { it.copy(error = error, target = if (it.target is PlayState.Loading) PlayState.Nothing else it.target) }
+        }
         val virtual = item.type == Playlist.TYPE || item.type == MediaCollection.TYPE
         if (!virtual) {
             when (val full = client.metadata(server, item.ratingKey)) {
-                is PlexResult.Err -> state.update { it.copy(error = full.error) }
+                is PlexResult.Err -> if (isKept && item.type in LEAVES) return else if (!isKept) state.update { it.copy(error = full.error) }
                 is PlexResult.Ok -> state.update { current ->
                     val target = if (full.value.isPlayable) PlayState.Ready(full.value) else current.target
                     current.copy(item = full.value, target = target, error = null)
@@ -320,7 +401,8 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             }
         }
         if (item.type in LEAVES) {
-            state.update { it.copy(children = emptyList(), target = if (it.target is PlayState.Loading) PlayState.Nothing else it.target) }
+            // One that could not be read is not complete, and its page says why.
+            state.update { it.copy(children = emptyList<MediaItem>().takeIf { _ -> it.error == null } ?: it.children, target = if (it.target is PlayState.Loading) PlayState.Nothing else it.target) }
             return
         }
         val children = when (item.type) {
@@ -329,17 +411,15 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             else -> client.children(server, item.ratingKey)
         }
         val loaded = when (children) {
-            is PlexResult.Err -> return state.update { it.copy(error = children.error, target = PlayState.Nothing) }
+            is PlexResult.Err -> return failed(children.error)
             is PlexResult.Ok -> children.value
         }
         state.update { it.copy(children = loaded, error = if (virtual) null else it.error) }
         if (item.type == "artist") {
             val songs = client.songs(server, item.ratingKey)
-            return state.update { current ->
-                when (songs) {
-                    is PlexResult.Err -> current.copy(target = PlayState.Nothing, error = songs.error)
-                    is PlexResult.Ok -> current.copy(songs = songs.value, target = PlayTarget.ofList(songs.value)?.let(PlayState::Ready) ?: PlayState.Nothing)
-                }
+            return when (songs) {
+                is PlexResult.Err -> failed(songs.error)
+                is PlexResult.Ok -> state.update { it.copy(songs = songs.value, target = PlayTarget.ofList(songs.value)?.let(PlayState::Ready) ?: PlayState.Nothing) }
             }
         }
         val target = when (item.type) {
@@ -347,18 +427,23 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             "season" -> PlexResult.ok(PlayTarget.of(loaded))
             else -> PlexResult.ok(PlayTarget.ofList(loaded))
         }
-        state.update { current ->
-            when (target) {
-                is PlexResult.Err -> current.copy(target = PlayState.Nothing, error = target.error)
-                is PlexResult.Ok -> current.copy(target = target.value?.let(PlayState::Ready) ?: PlayState.Nothing)
-            }
+        when (target) {
+            is PlexResult.Err -> failed(target.error)
+            is PlexResult.Ok -> state.update { it.copy(target = target.value?.let(PlayState::Ready) ?: PlayState.Nothing) }
         }
     }
 
     /** Adds what is like [item] to its page. Extra rows are not worth a message when they fail. */
     suspend fun loadRelated(server: VerifiedServer, item: MediaItem) {
-        val related = client.related(server, item.ratingKey)
-        if (related is PlexResult.Ok) entry(server, item).update { it.copy(related = related.value) }
+        val state = entry(server, item)
+        if (state.value.related.isEmpty()) client.kept().related(server, item.ratingKey).valueOrNull()?.let { kept -> state.update { it.copy(related = kept) } }
+        client.related(server, item.ratingKey).valueOrNull()?.let { related -> state.update { it.copy(related = related) } }
+    }
+
+    /** The server with [machineIdentifier] is back: reads again what was opened of it. Pages of a title do so themselves. */
+    fun refresh(machineIdentifier: String) {
+        libraries.values.filter { it.server.machineIdentifier == machineIdentifier }.forEach { it.refresh() }
+        grids.filterKeys { it.first == machineIdentifier }.values.forEach { it.refresh() }
     }
 
     /** Applies a confirmed change on [server] to everything already loaded from it. */
