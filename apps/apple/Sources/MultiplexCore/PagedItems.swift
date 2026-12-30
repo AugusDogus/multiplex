@@ -9,38 +9,49 @@ public final class PagedItems {
     public private(set) var total: Int?
     public private(set) var failure: Problem?
     public private(set) var isLoading = false
+    /// Where the next page starts, which counts titles that could not be read.
+    private var next = 0
     @ObservationIgnored private var generation = 0
     /// Only the newest refresh lands.
     @ObservationIgnored private var refreshes = 0
 
     public init() {}
 
-    public var hasMore: Bool { total.map { items.count < $0 } ?? true }
+    public var hasMore: Bool { total.map { next < $0 } ?? true }
 
     public func reset() {
         generation += 1
         items = []
+        next = 0
         total = nil
         failure = nil
         isLoading = false
     }
 
+    /// Loads the next page, and those after it while there is nothing in them to scroll to.
     public func loadNext(_ page: (Int) async -> Result<LibraryPage, PlexError>) async {
         guard !isLoading, hasMore else { return }
         let current = generation
+        let shown = items.count
         isLoading = true
         failure = nil
-        let result = await page(items.count)
-        guard current == generation else { return }
+        repeat {
+            let result = await page(next)
+            guard current == generation else { return }
+            switch result {
+            case let .success(loaded):
+                total = Self.append(loaded, to: &items)
+                next = loaded.next
+            case .failure(.cancelled):
+                isLoading = false
+                return
+            case let .failure(error):
+                failure = Problem(error)
+                isLoading = false
+                return
+            }
+        } while items.count == shown && hasMore
         isLoading = false
-        switch result {
-        case let .success(loaded):
-            total = Self.append(loaded, to: &items)
-        case .failure(.cancelled):
-            break
-        case let .failure(error):
-            failure = Problem(error)
-        }
     }
 
     /// Reloads every page already here, keeping what they show until the new ones arrive.
@@ -49,21 +60,24 @@ public final class PagedItems {
         refreshes += 1
         let newest = refreshes
         var fresh: [MediaItem] = []
+        var freshNext = 0
         var freshTotal = Int.max
         repeat {
-            guard case let .success(loaded) = await page(fresh.count), current == generation, newest == refreshes else { return }
+            guard case let .success(loaded) = await page(freshNext), current == generation, newest == refreshes else { return }
             freshTotal = Self.append(loaded, to: &fresh)
-        } while fresh.count < min(items.count, freshTotal)
+            freshNext = loaded.next
+        } while freshNext < min(next, freshTotal)
         items = fresh
+        next = freshNext
         total = freshTotal
     }
 
     /// Adds what is new in `page` to `items` and returns how many there are in all. A server that
-    /// repeats itself has nothing more to give.
+    /// repeats itself has nothing more to give; one whose titles cannot be read may.
     private static func append(_ page: LibraryPage, to items: inout [MediaItem]) -> Int {
         let known = Set(items.map(\.ratingKey))
         let fresh = page.items.filter { !known.contains($0.ratingKey) }
         items += fresh
-        return fresh.isEmpty ? items.count : max(page.totalSize, items.count)
+        return fresh.isEmpty && !page.rows.contains { $0 == nil } ? items.count : page.totalSize
     }
 }

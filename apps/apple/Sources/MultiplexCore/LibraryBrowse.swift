@@ -340,24 +340,34 @@ extension LibraryRef {
 extension LibraryClient {
     private struct Browse: Decodable {
         struct Container: Decodable {
-            struct Meta: Decodable { let types: [LibraryType]?
-                enum CodingKeys: String, CodingKey { case types = "Type" }
-            }
-            let Metadata: LossyArray<MediaItem>?
-            let Meta: Meta?
-            let offset: Int?
+            let Metadata: Listing<MediaItem>?
             let totalSize: Int?
         }
         let MediaContainer: Container
     }
 
+    private struct Types: Decodable {
+        struct Meta: Decodable { let `Type`: Listing<LibraryType>? }
+        struct Container: Decodable {
+            let Meta: Meta
+
+            enum CodingKeys: CodingKey { case Meta }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                Meta = try c.contains(.Meta) ? c.decode(Types.Meta.self, forKey: .Meta) : Types.Meta(Type: nil)
+            }
+        }
+        let MediaContainer: Container
+    }
+
     private struct Directory<Entry: Decodable>: Decodable {
-        struct Container: Decodable { let Directory: [Entry]? }
+        struct Container: Decodable { let Directory: Listing<Entry>? }
         let MediaContainer: Container
     }
 
     private struct Hubs: Decodable {
-        struct Container: Decodable { let Hub: [SearchHub]? }
+        struct Container: Decodable { let Hub: Listing<SearchHub>? }
         let MediaContainer: Container
     }
 
@@ -377,10 +387,8 @@ extension LibraryClient {
         [("X-Plex-Container-Start", String(max(0, start))), ("X-Plex-Container-Size", String(max(1, size)))]
     }
 
-    private static func page(_ container: Browse.Container, start: Int) -> LibraryPage {
-        let items = container.Metadata?.elements ?? []
-        let offset = container.offset ?? max(0, start)
-        return LibraryPage(items: items, offset: offset, totalSize: container.totalSize ?? offset + items.count)
+    private static func page(_ container: Browse.Container, start: Int, size: Int) -> LibraryPage {
+        LibraryPage(rows: container.Metadata?.rows ?? [], offset: max(0, start), totalSize: container.totalSize, asked: max(1, size))
     }
 
     /// The item types a section holds with their filters and sorts
@@ -391,8 +399,8 @@ extension LibraryClient {
             ctx, server, "Load filters for library section \(sectionKey)",
             key: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/all",
             items: [("includeMeta", "1")] + pageItems(start: 0, size: 1),
-            as: Browse.self
-        ).MediaContainer.Meta?.types ?? []
+            as: Types.self
+        ).MediaContainer.Meta.Type?.elements ?? []
     }
 
     /// One page of a section as `query` sorts and filters it.
@@ -410,13 +418,13 @@ extension LibraryClient {
             items: query.items + pageItems(start: start, size: size),
             as: Browse.self
         ).MediaContainer
-        return page(container, start: start)
+        return page(container, start: start, size: size)
     }
 
     /// The values `filter` offers, from its own `key`.
     public static func values(_ ctx: PlexContext, _ server: VerifiedServer, of filter: LibraryFilter) async throws(PlexError) -> [LibraryFilterValue] {
         try await load(ctx, server, "List \(filter.title) filters", key: filter.key, as: Directory<LibraryFilterValue>.self)
-            .MediaContainer.Directory ?? []
+            .MediaContainer.Directory?.elements ?? []
     }
 
     /// Art tiles for the Categories tab. Sections without categories answer 404, which reads as none.
@@ -426,7 +434,7 @@ extension LibraryClient {
                 ctx, server, "List categories in library section \(sectionKey)",
                 key: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/categories",
                 as: Directory<LibraryCategory>.self
-            ).MediaContainer.Directory ?? []
+            ).MediaContainer.Directory?.elements ?? []
         } catch let .httpStatus(_, _, status) where status == 404 {
             return []
         } catch {
@@ -440,8 +448,8 @@ extension LibraryClient {
         let hubs = try await load(
             ctx, server, "Load home hubs",
             key: "/hubs", items: [("count", String(max(1, count)))], as: Hubs.self
-        ).MediaContainer.Hub ?? []
-        return hubs.filter { !$0.isContinueWatching && !$0.items.isEmpty }
+        ).MediaContainer.Hub?.elements ?? []
+        return hubs.filter { !$0.isContinueWatching && !$0.title.isEmpty && !$0.items.isEmpty }
     }
 
     /// Shelves of titles like `ratingKey` (`GET /library/metadata/{id}/related`), without empty ones.
@@ -451,8 +459,8 @@ extension LibraryClient {
             key: "/library/metadata/\(PlexURL.encodePathSegment(ratingKey))/related",
             items: [("count", String(max(1, count)))],
             as: Hubs.self
-        ).MediaContainer.Hub ?? []
-        return hubs.filter { !$0.items.isEmpty }
+        ).MediaContainer.Hub?.elements ?? []
+        return hubs.filter { !$0.title.isEmpty && !$0.items.isEmpty }
     }
 
     /// How many titles start with each letter, in title order, for jumping through a library.
@@ -462,7 +470,7 @@ extension LibraryClient {
             key: "/library/sections/\(PlexURL.encodePathSegment(sectionKey))/firstCharacter",
             items: query.items.filter { $0.0 != "sort" },
             as: Directory<LibraryLetter>.self
-        ).MediaContainer.Directory ?? []
+        ).MediaContainer.Directory?.elements ?? []
     }
 
     /// One page of a hub's full list, from its `key`.
@@ -474,7 +482,7 @@ extension LibraryClient {
         size: Int = 60
     ) async throws(PlexError) -> LibraryPage {
         let container = try await load(ctx, server, "Load \(key)", key: key, items: pageItems(start: start, size: size), as: Browse.self).MediaContainer
-        return page(container, start: start)
+        return page(container, start: start, size: size)
     }
 
     /// What the library switcher lists for `server`: the sections Multiplex presents and whether

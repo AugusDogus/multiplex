@@ -17,7 +17,7 @@ struct PagedItemsTests {
 
         func page(_ start: Int) async -> Result<LibraryPage, PlexError> {
             starts.append(start)
-            let page = LibraryPage(items: Array(titles.dropFirst(start).prefix(60)), offset: start, totalSize: titles.count)
+            let page = LibraryPage(rows: Array(titles.dropFirst(start).prefix(60)), offset: start, totalSize: titles.count, asked: 60)
             while held.contains(start) { await Task.yield() }
             return .success(page)
         }

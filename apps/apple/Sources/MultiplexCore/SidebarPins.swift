@@ -220,7 +220,7 @@ public enum PlexSidebarPins {
         }
         let user: UserResponse
         do {
-            user = try JSONDecoder().decode(UserResponse.self, from: body)
+            user = try Lenient.decode(UserResponse.self, from: body)
         } catch {
             throw fail(String(describing: error))
         }

@@ -1320,8 +1320,8 @@ public struct MediaPart: Codable, Sendable, Hashable {
         duration = try c.decodeIfPresent(Double.self, forKey: .duration)
         file = try c.decodeIfPresent(String.self, forKey: .file)
         size = try c.decodeIfPresent(Double.self, forKey: .size)
-        // Plex lists captions built into the video without an id. They cannot be picked, and must not cost the item.
-        streams = try c.decodeIfPresent(LossyArray<MediaStream>.self, forKey: .streams)?.elements
+        // Captions built into the video come without an id. They cannot be picked, and `Lenient` leaves them out.
+        streams = try c.decodeIfPresent([MediaStream].self, forKey: .streams)
     }
 }
 
@@ -1370,7 +1370,7 @@ public struct MediaTag: Codable, Sendable, Hashable {
     /// The server's number for a member of a cast, by which it lists what else they are in.
     public var personID: String? {
         if let match = filter?.wholeMatch(of: /actor=(\d{1,20})/) { return String(match.1) }
-        return id?.value.map { String(Int($0)) }
+        return id?.value.map { String($0.whole) }
     }
 
     public init(tag: String, role: String? = nil, thumb: String? = nil, filter: String? = nil) {
@@ -1395,41 +1395,6 @@ struct LenientNumber: Codable, Sendable, Hashable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         if let value { try c.encode(value) } else { try c.encodeNil() }
-    }
-}
-
-/// Decodes every element it can and skips the rest. Hubs mix item kinds Multiplex cannot open
-/// (people, online extras); one of those must not hide the rest of the hub.
-struct LossyArray<Element: Decodable>: Decodable {
-    let elements: [Element]
-
-    private struct Skipped: Decodable {}
-
-    init(from decoder: Decoder) throws {
-        var c = try decoder.unkeyedContainer()
-        var elements: [Element] = []
-        while !c.isAtEnd {
-            if let element = try? c.decode(Element.self) {
-                elements.append(element)
-            } else {
-                _ = try c.decode(Skipped.self)
-            }
-        }
-        self.elements = elements
-    }
-}
-
-/// A `LossyArray` that can be stored and written back.
-struct LossyList<Element: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
-    let elements: [Element]
-
-    init(from decoder: Decoder) throws {
-        elements = try LossyArray<Element>(from: decoder).elements
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(elements)
     }
 }
 
@@ -1517,8 +1482,8 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     /// Credits come only with an item's own `/library/metadata/{id}`, never on list rows.
     public let directors: [MediaTag]?
     public let cast: [MediaTag]?
-    private let images: LossyList<MediaImage>?
-    private let rawChapters: LossyList<MediaChapter>?
+    private let images: [MediaImage]?
+    private let rawChapters: [MediaChapter]?
 
     public var id: String { ratingKey }
 
@@ -1542,12 +1507,12 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// The title drawn as artwork, on a transparent ground. Movies and shows only.
-    public var titleArtPath: String? { images?.elements.first { $0.type == "clearLogo" }?.url }
+    public var titleArtPath: String? { images?.first { $0.type == "clearLogo" }?.url }
     /// Chapters in order; only on an item's own metadata, and only when its file has them.
-    public var chapters: [MediaChapter] { rawChapters?.elements ?? [] }
+    public var chapters: [MediaChapter] { rawChapters ?? [] }
     public var rating: Double? { rawRating?.value }
     public var audienceRating: Double? { rawAudienceRating?.value }
-    public var childCount: Int? { rawChildCount?.value.map { Int($0) } }
+    public var childCount: Int? { rawChildCount?.value?.whole }
 
     public enum Playable: Sendable, Equatable {
         case video
@@ -1632,7 +1597,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
 
     /// Where Play goes on from, or 0. `saved` is a place this device still has to tell the server.
     public func placeMs(saved: UInt64? = nil) -> UInt64 {
-        isShortSong ? 0 : saved ?? UInt64(max(0, viewOffset ?? 0))
+        isShortSong ? 0 : saved ?? UInt64(max(0, viewOffset ?? 0).whole)
     }
 
     /// What the button that starts this says.
@@ -1908,7 +1873,7 @@ extension EpgAiring {
     /// Milliseconds until it ends, while it is on.
     public func remainingMs(at now: Date) -> UInt64? {
         guard isTimed, isOn(at: now) else { return nil }
-        return UInt64(endsAt.timeIntervalSince(now) * 1000)
+        return UInt64(max(0, endsAt.timeIntervalSince(now) * 1000).whole)
     }
 
     /// Wide artwork, best first. The server keeps its own library's; a guide's icon comes from
@@ -2151,27 +2116,33 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hubIdentifier = try c.decodeIfPresent(String.self, forKey: .hubIdentifier)
         type = try c.decodeIfPresent(String.self, forKey: .type)
-        title = try c.decode(String.self, forKey: .title)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         size = try c.decodeIfPresent(Int.self, forKey: .size)
         key = try c.decodeIfPresent(String.self, forKey: .key)
         more = try c.decodeFlexibleBool(forKey: .more)
-        items = try c.decodeIfPresent(LossyArray<MediaItem>.self, forKey: .items)?.elements ?? []
-        people = try c.decodeIfPresent(LossyArray<HubPerson>.self, forKey: .people)?.elements ?? []
+        items = try c.decodeIfPresent([MediaItem].self, forKey: .items) ?? []
+        people = try c.decodeIfPresent([HubPerson].self, forKey: .people) ?? []
     }
 }
 
 /// One paginated slice of a library section.
 public struct LibraryPage: Sendable, Equatable {
-    public let items: [MediaItem]
+    /// One for each place in the section from `offset` on; `nil` for a title that cannot be read, which keeps its place.
+    public let rows: [MediaItem?]
     public let offset: Int
     public let totalSize: Int
 
-    public var hasMore: Bool { offset + items.count < totalSize }
+    public var items: [MediaItem] { rows.compactMap { $0 } }
+    /// Where the page after this one starts.
+    public var next: Int { offset + rows.count }
+    public var hasMore: Bool { next < totalSize }
 
-    public init(items: [MediaItem], offset: Int, totalSize: Int) {
-        self.items = items
+    /// Without a total from the server, a page as long as was `asked` for may have another after it.
+    public init(rows: [MediaItem?], offset: Int, totalSize: Int?, asked: Int) {
+        self.rows = rows
         self.offset = offset
-        self.totalSize = totalSize
+        let next = offset + rows.count
+        self.totalSize = max(next, totalSize ?? (rows.count == asked ? next + 1 : next))
     }
 }
 
@@ -2206,40 +2177,31 @@ public enum LibraryClient {
 
     private struct Metadata: Decodable {
         struct Container: Decodable {
-            let Metadata: [MediaItem]?
-            let offset: Int?
-            let totalSize: Int?
-            let size: Int?
+            let Metadata: Listing<MediaItem>?
         }
-        let MediaContainer: Container
-    }
-
-    /// A section's items. One that cannot be read must not hide the rest of the library.
-    private struct SectionItems: Decodable {
-        struct Container: Decodable { let Metadata: LossyArray<MediaItem>? }
         let MediaContainer: Container
     }
 
     private struct HubMetadata: Decodable {
         struct Container: Decodable {
-            let Metadata: [MediaItem]?
-            let Hub: [SearchHub]?
+            let Metadata: Listing<MediaItem>?
+            let Hub: Listing<SearchHub>?
         }
         let MediaContainer: Container
     }
 
     private struct Sections: Decodable {
-        struct Container: Decodable { let Directory: [LibrarySection]? }
+        struct Container: Decodable { let Directory: Listing<LibrarySection>? }
         let MediaContainer: Container
     }
 
     private struct DVRs: Decodable {
-        struct Container: Decodable { let Dvr: [DVR]? }
+        struct Container: Decodable { let Dvr: Listing<DVR>? }
         let MediaContainer: Container
     }
 
     private struct Channels: Decodable {
-        struct Container: Decodable { let Channel: [LiveChannel]? }
+        struct Container: Decodable { let Channel: Listing<LiveChannel>? }
         let MediaContainer: Container
     }
 
@@ -2279,7 +2241,7 @@ public enum LibraryClient {
 
     public static func sections(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [LibrarySection] {
         try await get(ctx, server, "List library sections", path: "/library/sections", as: Sections.self)
-            .MediaContainer.Directory ?? []
+            .MediaContainer.Directory?.elements ?? []
     }
 
     /// Everything of `type` in a library with `person` in it, newest first.
@@ -2291,7 +2253,7 @@ public enum LibraryClient {
             path: "/library/sections/\(PlexURL.encodePathSegment(section.key))/all",
             query: [("type", String(type)), ("actor", person), ("sort", "originallyAvailableAt:desc")],
             as: Metadata.self
-        ).MediaContainer.Metadata ?? []
+        ).MediaContainer.Metadata?.elements ?? []
     }
 
     /// Every song of an artist, album after album.
@@ -2300,7 +2262,7 @@ public enum LibraryClient {
             ctx, server, "List the songs of \(artist)",
             path: "/library/metadata/\(PlexURL.encodePathSegment(artist))/allLeaves",
             as: Metadata.self
-        ).MediaContainer.Metadata ?? []
+        ).MediaContainer.Metadata?.elements ?? []
     }
 
     public static func children(
@@ -2315,7 +2277,7 @@ public enum LibraryClient {
             path: "/library/metadata/\(PlexURL.encodePathSegment(ratingKey))/children",
             query: query,
             as: Metadata.self
-        ).MediaContainer.Metadata ?? []
+        ).MediaContainer.Metadata?.elements ?? []
     }
 
     /// Full metadata for one ratingKey, requesting intro/credits markers and stream info.
@@ -2341,10 +2303,12 @@ public enum LibraryClient {
         includeMarkers: Bool = true
     ) async throws(PlexError) -> MediaItem {
         let query: [(String, String)] = includeMarkers ? [("includeMarkers", "1"), ("includeChapters", "1")] : []
-        let found = try await get(ctx, server, "Load \(key)", path: key, query: query, as: Metadata.self)
-            .MediaContainer.Metadata?.first
-        guard let found else { throw .itemNotFound(key: key, server: server.name) }
-        return found
+        let op = "Load \(key)"
+        let listed = try await get(ctx, server, op, path: key, query: query, as: Metadata.self).MediaContainer.Metadata
+        if let found = listed?.elements.first { return found }
+        guard let listed, !listed.rows.isEmpty else { throw .itemNotFound(key: key, server: server.name) }
+        // It is there, which must not read as gone.
+        throw .decoding(operation: op, url: try PlexURL.server(server.uri, key: key, operation: op).absoluteString, reason: "the title has no number, name or type")
     }
 
     /// Continue Watching hub (`/hubs/continueWatching`). Supports both flat `Metadata` and nested `Hub` responses.
@@ -2355,9 +2319,9 @@ public enum LibraryClient {
             as: HubMetadata.self
         ).MediaContainer
         if let direct = container.Metadata {
-            return direct
+            return direct.elements
         }
-        return container.Hub?.flatMap(\.items) ?? []
+        return container.Hub?.elements.flatMap(\.items) ?? []
     }
 
     /// Clears an item's resume point so it leaves Continue Watching
@@ -2390,8 +2354,8 @@ public enum LibraryClient {
             path: "/hubs/sections/\(PlexURL.encodePathSegment(sectionKey))",
             query: [("count", String(max(1, count)))],
             as: HubMetadata.self
-        ).MediaContainer.Hub ?? []
-        return hubs.filter { !$0.items.isEmpty }
+        ).MediaContainer.Hub?.elements ?? []
+        return hubs.filter { !$0.title.isEmpty && !$0.items.isEmpty }
     }
 
     /// How many of each kind a server is asked for.
@@ -2407,7 +2371,7 @@ public enum LibraryClient {
             path: "/hubs/search",
             query: [("query", trimmed), ("limit", String(searchLimit)), ("includeCollections", "1")],
             as: HubMetadata.self
-        ).MediaContainer.Hub ?? []
+        ).MediaContainer.Hub?.elements ?? []
         return hubs.filter { !$0.items.isEmpty || !$0.people.isEmpty }
     }
 
@@ -2567,7 +2531,7 @@ public enum LibraryClient {
                 path: "/library/sections/\(PlexURL.encodePathSegment(section.key))/all",
                 // Plex reads a comma as "or".
                 query: [("guid", batch.joined(separator: ","))],
-                as: SectionItems.self
+                as: Metadata.self
             ).MediaContainer.Metadata?.elements ?? []
             // Matched again here: a server that ignores the filter answers with the whole section.
             found += answer.filter { item in item.guid.map(batch.contains) ?? false }
@@ -2576,7 +2540,7 @@ public enum LibraryClient {
     }
 
     public static func dvrs(_ ctx: PlexContext, _ server: VerifiedServer) async throws(PlexError) -> [DVR] {
-        try await get(ctx, server, "List DVRs", path: "/livetv/dvrs", as: DVRs.self).MediaContainer.Dvr ?? []
+        try await get(ctx, server, "List DVRs", path: "/livetv/dvrs", as: DVRs.self).MediaContainer.Dvr?.elements ?? []
     }
 
     /// Channels through the DVR lineup, using Plex's `/livetv/epg/channels` endpoint.
@@ -2586,7 +2550,7 @@ public enum LibraryClient {
             path: "/livetv/epg/channels",
             query: [("lineup", dvr.lineup)],
             as: Channels.self
-        ).MediaContainer.Channel ?? []
+        ).MediaContainer.Channel?.elements ?? []
     }
 
     /// The channels of every DVR; `nil` without one. A DVR that fails hides only its own.
@@ -2730,7 +2694,7 @@ public enum LibraryClient {
                     ("endsAt>", String(Int(start.timeIntervalSince1970))),
                 ],
                 as: Metadata.self
-            ).MediaContainer.Metadata ?? []
+            ).MediaContainer.Metadata?.elements ?? []
             gridAirings = items.flatMap(EpgAiring.all(gridItem:))
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             gridAirings = []
@@ -2746,7 +2710,7 @@ public enum LibraryClient {
                 path: "/\(provider)/hubs/onnow/all",
                 as: HubMetadata.self
             ).MediaContainer
-            let fallbackItems = onNow.Metadata ?? onNow.Hub?.flatMap(\.items) ?? []
+            let fallbackItems = onNow.Metadata?.elements ?? onNow.Hub?.elements.flatMap(\.items) ?? []
             return fallbackItems.flatMap {
                 EpgAiring.all(onNowItem: $0, fallbackStart: start, fallbackEnd: end)
             }

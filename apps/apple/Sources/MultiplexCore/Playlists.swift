@@ -77,12 +77,12 @@ public struct PlexPlaylist: Codable, Sendable, Hashable, Identifiable {
 /// Plex Media Server playlists over a verified endpoint (`/playlists`).
 public enum PlaylistClient {
     private struct Playlists: Decodable {
-        struct Container: Decodable { let Metadata: [PlexPlaylist]? }
+        struct Container: Decodable { let Metadata: Listing<PlexPlaylist>? }
         let MediaContainer: Container
     }
 
     private struct Items: Decodable {
-        struct Container: Decodable { let Metadata: [MediaItem]? }
+        struct Container: Decodable { let Metadata: Listing<MediaItem>? }
         let MediaContainer: Container
     }
 
@@ -103,7 +103,7 @@ public enum PlaylistClient {
         let query: [(String, String)] = sectionID.map { [("sectionID", $0)] } ?? []
         let url = try PlexURL.server(server.uri, key: "/playlists", items: query, operation: op)
         return try await ctx.json(op, url: url, as: Playlists.self, token: server.accessToken)
-            .MediaContainer.Metadata ?? []
+            .MediaContainer.Metadata?.elements ?? []
     }
 
     /// Items in one playlist, in playlist order (`GET /playlists/{ratingKey}/items`).
@@ -119,7 +119,7 @@ public enum PlaylistClient {
             operation: op
         )
         return try await ctx.json(op, url: url, as: Items.self, token: server.accessToken)
-            .MediaContainer.Metadata ?? []
+            .MediaContainer.Metadata?.elements ?? []
     }
 
     /// Creates a regular (non-smart) playlist holding `ratingKeys`
@@ -147,7 +147,7 @@ public enum PlaylistClient {
             operation: op
         )
         let created = try await ctx.json(op, .post, url: url, as: Playlists.self, token: server.accessToken)
-            .MediaContainer.Metadata?.first
+            .MediaContainer.Metadata?.elements.first
         guard let created else {
             throw .decoding(operation: op, url: url.absoluteString, reason: "the response named no created playlist")
         }

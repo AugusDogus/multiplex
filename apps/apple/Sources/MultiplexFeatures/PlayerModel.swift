@@ -874,7 +874,7 @@ public final class PlayerModel {
     /// Plex's own length comes first: a stream it is still converting can claim two hours for a
     /// 24-minute episode.
     private func effectiveDurationMs(for item: MediaItem) -> UInt64 {
-        if let listed = item.duration, listed > 0 { return UInt64(listed) }
+        if let listed = item.duration, listed > 0 { return UInt64(listed.whole) }
         return controller.state.durationMs ?? 0
     }
 

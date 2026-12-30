@@ -16,7 +16,7 @@ public enum MediaFormat {
     /// missing, zero or negative durations.
     public static func duration(ms: Double?) -> String? {
         guard let ms, ms.isFinite, ms > 0 else { return nil }
-        let totalMinutes = Int((ms / 60_000).rounded(.up))
+        let totalMinutes = (ms / 60_000).rounded(.up).whole
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
         if hours == 0 { return "\(minutes)m" }
