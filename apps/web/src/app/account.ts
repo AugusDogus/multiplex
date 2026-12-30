@@ -3,7 +3,7 @@ import { Result } from "effect";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
-import type { VerifiedServer } from "../client/discovery";
+import type { ListedServer, VerifiedServer } from "../client/discovery";
 import { PinExpired } from "../client/errors";
 import type { WebClient } from "../client/index";
 import { Problem } from "../client/problem";
@@ -13,6 +13,7 @@ import { EmulatorSwitch } from "./emulatorSwitch";
 import {
   boot,
   endpointsOf,
+  isWanted,
   makeClient,
   rejectedSignIn,
   save,
@@ -32,6 +33,7 @@ import {
 } from "./openAccount";
 import { type Owner, owns } from "./owner";
 import type { Page } from "./page";
+import { PageDisk, pagesOwner } from "./pageDisk";
 import { PendingAuth } from "./pendingAuth";
 import { PlexSignIn } from "./plexPin";
 import type { ReachActions } from "./Reach";
@@ -61,6 +63,7 @@ const comeBackMs = 2_000;
 
 /** Nothing of the account stays in this browser, nor what a player that closes now has to say. */
 function forget() {
+  PageDisk.wipe();
   UnsentPlaces.of(undefined);
   Storage.forget();
 }
@@ -216,8 +219,22 @@ export function useAccount(page: Page, notices: Notices) {
     watch.stop();
     let over: "Fresh" | "Cached" | "Opened" = from;
     /** The server whose pages show already. */
-    const cached = from === "Cached" ? latest.current?.catalog.server.machineIdentifier : undefined;
-    if (cached !== undefined) watch.starting(cached, () => reach.current ?? undefined);
+    let cached = from === "Cached" ? latest.current?.catalog.server.machineIdentifier : undefined;
+    const tries = () => reach.current ?? undefined;
+    if (cached !== undefined) watch.starting(cached, tries);
+    /** The last Home of a server with a token of its own, once plex.tv has given that. */
+    function showLast(servers: readonly ListedServer[]) {
+      if (over !== "Fresh") return;
+      const last = CatalogCache.last(client.ctx.endpoints, token);
+      const id = last?.server.machineIdentifier;
+      const listed = servers.find((server) => server.machineIdentifier === id);
+      if (last === undefined || listed === undefined || !isWanted(last)) return;
+      over = "Cached";
+      cached = listed.machineIdentifier;
+      watch.starting(cached, tries);
+      const ready = CatalogCache.restore(client, token, last, listed.accessToken);
+      setScreen({ kind: "Ready", ready, freshness: "Cached" });
+    }
     if (over === "Fresh") {
       // Kept before anything answers: the sign-in is good, whatever the server does.
       save(client.ctx.endpoints, token);
@@ -225,13 +242,21 @@ export function useAccount(page: Page, notices: Notices) {
     }
     let since = { pins: edits.pins, watchlist: edits.watchlist };
     reach.current = reconnect<Opened, Unreached>({
-      attempt: (tries, signal) => {
+      attempt: (failed, signal) => {
         since = { pins: edits.pins, watchlist: edits.watchlist };
         const last = Storage.server();
         // What is on screen already is on the last server, so only a fresh start follows a link.
         const linked = over === "Fresh" ? Route.server(currentRoute()) : undefined;
         const preferred = linked ?? last;
-        return openAccount(client, token, { preferred, otherwise: last, tries, signal });
+        return openAccount(client, token, {
+          preferred,
+          otherwise: last,
+          tries: failed,
+          signal,
+          onListed: (servers) => {
+            if (!signal.aborted) showLast(servers);
+          },
+        });
       },
       onChange: (state) => {
         if (over === "Opened") {
@@ -410,6 +435,17 @@ export function useAccount(page: Page, notices: Notices) {
     /** Whether a PIN is on its way. */
     signingIn,
     edits,
+    /** What this account has read stays in this browser until it signs out, without its tokens. */
+    pageDisk: (client: WebClient, token: string) =>
+      PageDisk.open(pagesOwner(client.ctx.endpoints, token), () => {
+        const { servers = [], visited, catalog } = latest.current ?? {};
+        const opened = [catalog, ...(visited?.values() ?? [])];
+        return [
+          token,
+          ...servers.map((server) => server.accessToken),
+          ...opened.flatMap((known) => known?.server.accessToken ?? []),
+        ];
+      }),
     /** The account on screen right now, to drop answers for one since left. */
     current: () => latest.current,
     /** Every server of the account, once the slowest has answered or timed out. */

@@ -1,6 +1,6 @@
 /** One member of a cast: their picture, their name, and what they are in on this server. */
-import { Result } from "effect";
-import { useEffect, useState } from "react";
+import { Effect } from "effect";
+import { useEffect } from "react";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import type { Appearances } from "../client/cast";
@@ -12,7 +12,6 @@ import { type Loaded, useKept } from "./kept";
 import { GridSkelly } from "./Loading";
 import { gridClass } from "./gridClass";
 import type { Route } from "./router";
-import { runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { usePageCache } from "./warm";
 
@@ -53,21 +52,22 @@ export function PersonPage(props: PersonPageProps) {
   const { state, retry } = useKept(usePageCache().people, id, () =>
     client.appearances(server, id, libraries),
   );
-  const [found, setFound] = useState<string>();
-
-  // Opened by its address, which has no picture. Without one, their initials stand there.
-  const [title] = state.kind === "Loaded" ? rows(state.value).flatMap(({ items }) => items) : [];
-  const pictured = picture === undefined ? title : undefined;
+  const { faces } = usePageCache();
+  // For their address, which has no picture. Without one, their initials stand there.
   useEffect(() => {
-    if (pictured === undefined) return;
-    let cancelled = false;
-    void runResult(client.personPicture(server, id, pictured)).then((theirs) => {
-      if (!cancelled && Result.isSuccess(theirs)) setFound(theirs.success);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, id, pictured]);
+    if (picture !== undefined) faces.offer(id, { picture });
+  }, [faces, id, picture]);
+  const [title] = state.kind === "Loaded" ? rows(state.value).flatMap(({ items }) => items) : [];
+  const { state: face } = useKept(
+    faces,
+    picture === undefined && title !== undefined ? id : undefined,
+    () =>
+      (title === undefined
+        ? Effect.succeed(undefined)
+        : client.personPicture(server, id, title)
+      ).pipe(Effect.map((theirs) => (theirs === undefined ? {} : { picture: theirs }))),
+  );
+  const found = face.kind === "Loaded" ? face.value.picture : undefined;
 
   return <PersonView {...props} picture={picture ?? found} state={state} onRetry={retry} />;
 }

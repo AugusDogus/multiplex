@@ -25,6 +25,17 @@ const Sort = S.Struct({
 });
 type BrowseSort = typeof Sort.Type;
 
+/** One content type of a section: Movies; or TV Shows, Seasons and Episodes. */
+export const BrowseType = S.Struct({
+  /** Plex's `type=` number, when the server names one. */
+  id: S.optional(S.String),
+  type: S.String,
+  title: S.String,
+  filters: S.Array(Filter),
+  sorts: S.Array(Sort),
+});
+export type BrowseType = typeof BrowseType.Type;
+
 const ContentType = S.Struct({
   key: S.String,
   type: S.String,
@@ -32,16 +43,6 @@ const ContentType = S.Struct({
   Filter: S.optionalKey(S.Array(Filter)),
   Sort: S.optionalKey(S.Array(Sort)),
 });
-/** One content type of a section: Movies; or TV Shows, Seasons and Episodes. */
-export type BrowseType = {
-  /** Plex's `type=` number, when the server names one. */
-  readonly id: string | undefined;
-  readonly type: string;
-  readonly title: string;
-  readonly filters: readonly BrowseFilter[];
-  readonly sorts: readonly BrowseSort[];
-};
-
 const Meta = S.Struct({
   MediaContainer: S.Struct({
     Meta: S.optionalKey(S.Struct({ Type: S.optionalKey(S.Array(S.Unknown)) })),
@@ -49,13 +50,17 @@ const Meta = S.Struct({
 });
 const decodeType = Lenient.decoder(ContentType);
 
-const Value = S.Struct({ key: S.String, title: S.String, thumb: S.optionalKey(S.String) });
+export const BrowseValue = S.Struct({
+  key: S.String,
+  title: S.String,
+  thumb: S.optionalKey(S.String),
+});
 /** One value of a filter, such as a genre. */
-export type BrowseValue = typeof Value.Type;
+export type BrowseValue = typeof BrowseValue.Type;
 const Values = S.Struct({
   MediaContainer: S.Struct({ Directory: S.optionalKey(S.Array(S.Unknown)) }),
 });
-const decodeValue = Lenient.decoder(Value);
+const decodeValue = Lenient.decoder(BrowseValue);
 
 const PagedListing = S.Struct({
   MediaContainer: S.Struct({

@@ -6,6 +6,7 @@ import { type Effect, Result } from "effect";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
+import type { DiskShelf } from "./pageDisk";
 import { runResult } from "./run";
 import { isUnanswered, type Reachability } from "./serverWatch";
 
@@ -44,6 +45,8 @@ export type StoreOptions<A> = {
   readonly clock: Clock;
   /** Hears how the reads go, and says whether the server is there. */
   readonly reach: Reachability;
+  /** Where it stays over a reload. Without one it does not. */
+  readonly disk?: DiskShelf<A> | undefined;
   readonly now?: () => number;
 };
 
@@ -56,7 +59,7 @@ export function mapped<A>(list: readonly A[], change: (entry: A) => A): readonly
 }
 
 export function keep<A>(options: StoreOptions<A>) {
-  const { limit, weigh, map, clock, reach, now = Date.now } = options;
+  const { limit, weigh, map, clock, reach, disk, now = Date.now } = options;
   type Entry = { readonly value: A; readonly readAt: number; readonly version: number };
   /** The longest unused first. */
   const entries = new Map<string, Entry>();
@@ -71,9 +74,24 @@ export function keep<A>(options: StoreOptions<A>) {
   /** Gone from the server, but still on screen. */
   const doomed = new Set<string>();
 
-  const peek = (key: string) => entries.get(key)?.value;
+  /** What is kept under `key`, or was when the app was last open, which counts as old. */
+  function peek(key: string): A | undefined {
+    const entry = entries.get(key);
+    if (entry !== undefined) return entry.value;
+    const value = disk?.take(key);
+    if (value !== undefined)
+      entries.set(key, { value, readAt: -Infinity, version: clock.version() });
+    return value;
+  }
+  // The disk can be slower than the first page.
+  disk?.onLoaded(() => {
+    for (const [key, heard] of listeners)
+      if (!entries.has(key) && peek(key) !== undefined) for (const listener of heard) listener();
+  });
 
   function put(key: string, entry: Entry) {
+    if (entries.get(key)?.value === entry.value) disk?.use(key);
+    else disk?.put(key, entry.value);
     entries.delete(key);
     entries.set(key, entry);
     let weight = [...entries.values()].reduce((sum, { value }) => sum + weigh(value), 0);
@@ -103,6 +121,7 @@ export function keep<A>(options: StoreOptions<A>) {
   }
 
   function update(key: string, change: (value: A) => A) {
+    peek(key);
     const entry = entries.get(key);
     if (entry === undefined) return;
     const value = change(entry.value);
@@ -135,6 +154,7 @@ export function keep<A>(options: StoreOptions<A>) {
       if (entry !== undefined) {
         entries.delete(key);
         entries.set(key, entry);
+        disk?.use(key);
       }
       const heard = listeners.get(key) ?? new Set();
       listeners.set(key, heard.add(listener));
@@ -193,12 +213,15 @@ export function keep<A>(options: StoreOptions<A>) {
 
     /** Lets go of what is kept under the keys that `match`, but not of what is on screen. */
     forget: (match: (key: string) => boolean) => {
-      for (const key of entries.keys()) if (match(key) && !listeners.has(key)) entries.delete(key);
+      const isLetGo = (key: string) => match(key) && !listeners.has(key);
+      for (const key of entries.keys()) if (isLetGo(key)) entries.delete(key);
+      disk?.forget(isLetGo);
     },
 
     /** Lets go of what is under `key`, once it is not on screen any more. */
     remove: (key: string) => {
       edits.set(key, { saved: Promise.resolve() });
+      disk?.forget((other) => other === key);
       if (listeners.has(key)) doomed.add(key);
       else entries.delete(key);
     },

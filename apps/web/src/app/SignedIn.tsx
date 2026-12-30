@@ -93,7 +93,10 @@ export function SignedIn(props: {
   const watchlist = useWatchlist(ready, account, notices);
   const pins = usePins(ready, account, notices);
   // Another account or profile starts with nothing: this is gone with the one it was for.
-  const caches = useMemo(() => makePageCaches(watch.of), [session.token, watch]);
+  const caches = useMemo(
+    () => makePageCaches(watch.of, account.pageDisk(client, session.token)),
+    [client, session.token, watch],
+  );
   const everywhere = useMemo(() => ({ servers, caches }), [servers, caches]);
   const here = catalog.server.machineIdentifier;
   const cache = caches.of(here);

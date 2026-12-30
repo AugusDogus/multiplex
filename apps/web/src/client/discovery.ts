@@ -46,6 +46,9 @@ export type VerifiedServer = {
   readonly relay: boolean;
 };
 
+/** What plex.tv alone says of a server. */
+export type ListedServer = Pick<VerifiedServer, "machineIdentifier" | "accessToken">;
+
 export type Candidate =
   | { readonly kind: "Try"; readonly connection: Connection }
   | { readonly kind: "Refused"; readonly uri: string; readonly outcome: string };
@@ -281,12 +284,20 @@ export const Discovery = {
       readonly preferred?: string | undefined;
       readonly otherwise?: string | undefined;
       readonly identityTimeoutMs?: number;
+      /** Hears which servers there are and the token of each, before any of them has answered. */
+      readonly onListed?: (servers: readonly ListedServer[]) => void;
     } = {},
   ) =>
     Effect.gen(function* () {
       const resources = yield* Discovery.resources(ctx, token);
       const ordered = resources.toSorted(
         (a, b) => Number(b.owned === true) - Number(a.owned === true),
+      );
+      options.onListed?.(
+        ordered.map(({ clientIdentifier, accessToken }) => ({
+          machineIdentifier: clientIdentifier,
+          accessToken: accessToken ?? token,
+        })),
       );
       const probes = yield* Effect.forEach(ordered, (resource) =>
         Discovery.connect(ctx, resource, token, options.identityTimeoutMs).pipe(

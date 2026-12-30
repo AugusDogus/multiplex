@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { Endpoints } from "../client/config";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import { CatalogCache, type Ready, titleOn } from "./catalogCache";
@@ -48,6 +49,7 @@ const movie: MediaItem = {
 };
 
 const snapshot: CatalogSnapshot = {
+  access: "Account",
   hubs: [],
   pivots: { "1": ["recommended", "library"] },
   user: { id: 1, uuid: "u-1", username: "alice", title: "Alice" },
@@ -116,9 +118,9 @@ describe("catalog snapshot", () => {
   });
 
   test("schema-invalid snapshots read as absent: wrong version, kind or field types", () => {
-    const valid = { version: 2, scope: live, session: account, ...snapshot };
+    const valid = { version: 3, scope: live, session: account, ...snapshot };
     const invalid = [
-      { ...valid, version: 3 },
+      { ...valid, version: 4 },
       { ...valid, scope: { mode: "Cloud" } },
       { ...valid, user: { ...valid.user, id: "1" } },
       { ...valid, server: { ...valid.server, local: "yes" } },
@@ -225,18 +227,23 @@ describe("CatalogCache", () => {
     expect(JSON.stringify(taken)).not.toContain(token);
   });
 
-  test("a server with its own token is not snapshotted, and saving clears an old one", () => {
-    Storage.saveCachedCatalog(live, account, snapshot, [token]);
-    expect(CatalogCache.snapshot(ready("shared-server-token"))).toBeUndefined();
-    CatalogCache.save(ready("shared-server-token"));
-    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
+  test("a server with its own token is kept without it, and says that it needs one", () => {
+    expect(CatalogCache.save(ready("shared-server-token"))).toBe("Saved");
+    expect(memory.getItem("mpx.catalog")).not.toContain("shared-server-token");
+    const last = CatalogCache.last(Endpoints.live(), token);
+    expect(last).toEqual({ ...snapshot, access: "Server" });
+    if (last === undefined) throw new Error("Nothing was kept.");
+    // plex.tv has another one for it by now.
+    const restored = CatalogCache.restore(fromPartial({}), token, last, "new-server-token");
+    expect(restored.catalog.server.accessToken).toBe("new-server-token");
+    expect(restored.session.token).toBe(token);
   });
 
   test("save then restore paints the same catalog, signed with the saved session", () => {
     CatalogCache.save(ready(token));
     expect(Storage.cachedCatalog(live, account)).toEqual(snapshot);
     const client = fromPartial<WebClient>({});
-    const restored = CatalogCache.restore(client, { mode: "Live", token }, snapshot);
+    const restored = CatalogCache.restore(client, token, snapshot, token);
     expect(restored.catalog.server).toEqual(server);
     expect(restored.servers).toEqual([server]);
     expect(restored.session).toEqual({ user: snapshot.user, token });

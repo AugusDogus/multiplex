@@ -45,12 +45,13 @@ export const SessionFingerprint = {
 
 /**
  * What the Home screen needs to paint before Plex answers: who is signed in, which server was
- * verified and what was on its shelves. Display data only: no token appears in it, and the
- * server's access token is restored from the saved session (see `cachedCatalog`). Version 1
- * snapshots carried no session fingerprint and are never restored.
+ * verified and what was on its shelves. Display data only: no token appears in it. A server either
+ * takes the token of the saved session, or has one that plex.tv gives again at each start (see
+ * `access`). Version 1 snapshots carried no session fingerprint and version 2 none of that, and
+ * neither is ever restored.
  */
 const CachedCatalog = S.Struct({
-  version: S.Literal(2),
+  version: S.Literal(3),
   scope: Scope,
   session: S.String,
   user: S.Struct({
@@ -67,6 +68,8 @@ const CachedCatalog = S.Struct({
     local: S.Boolean,
     relay: S.Boolean,
   }),
+  /** Whose token the server takes: the account's, or one of its own that is not kept here. */
+  access: S.Literals(["Account", "Server"]),
   libraries: S.Array(
     S.Struct({
       kind: S.Literals(MediaKind.all),
@@ -152,11 +155,6 @@ const chosenTracks = (): readonly string[] =>
 
 const sameScope = (a: CatalogScope, b: CatalogScope) =>
   a.mode === "Live" ? b.mode === "Live" : b.mode === "Emulator" && a.origin === b.origin;
-
-export const CatalogScope = {
-  of: (session: SavedSession): CatalogScope =>
-    session.mode === "Live" ? { mode: "Live" } : { mode: "Emulator", origin: session.origin },
-} as const;
 
 export const Storage = {
   clientIdentifier,
@@ -262,7 +260,7 @@ export const Storage = {
     snapshot: CatalogSnapshot,
     secrets: readonly string[],
   ): "Saved" | "Refused" => {
-    const entry: CachedCatalog = { version: 2, scope, session, ...snapshot };
+    const entry: CachedCatalog = { version: 3, scope, session, ...snapshot };
     const json = JSON.stringify(entry);
     const leaks =
       json.includes("X-Plex-Token") || secrets.some((s) => s.length > 0 && json.includes(s));

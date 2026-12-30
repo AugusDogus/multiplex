@@ -9,7 +9,7 @@ import { CatalogCache, type Ready } from "./catalogCache";
 import { EmulatorSwitch } from "./emulatorSwitch";
 import type { Unreached } from "./openAccount";
 import { Route } from "./router";
-import { CatalogScope, type SavedSession, SessionFingerprint, Storage } from "./storage";
+import { type CatalogSnapshot, type SavedSession, Storage } from "./storage";
 import { currentRoute } from "./addressBar";
 import { PendingAuth } from "./pendingAuth";
 
@@ -72,20 +72,20 @@ export function boot(): Screen {
     return PendingAuth.saved() === undefined
       ? { kind: "Connect", error: null }
       : { kind: "Returning" };
-  const snapshot = Storage.cachedCatalog(
-    CatalogScope.of(saved),
-    SessionFingerprint.of(saved.token),
-  );
   const client = makeClient(endpointsOf(saved));
+  const snapshot = CatalogCache.last(client.ctx.endpoints, saved.token);
   // A link to another server must not show this one's things under the same numbers.
-  const linked = Route.server(currentRoute());
-  if (
-    snapshot === undefined ||
-    (linked !== undefined && linked !== snapshot.server.machineIdentifier)
-  )
+  // A server with a token of its own shows as soon as plex.tv has given that.
+  if (snapshot?.access !== "Account" || !isWanted(snapshot))
     return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
-  const ready = CatalogCache.restore(client, saved, snapshot);
+  const ready = CatalogCache.restore(client, saved.token, snapshot, saved.token);
   return { kind: "Ready", ready, freshness: "Cached" };
+}
+
+/** Whether the page to open is on the server of the snapshot. */
+export function isWanted({ server }: CatalogSnapshot) {
+  const linked = Route.server(currentRoute());
+  return linked === undefined || linked === server.machineIdentifier;
 }
 
 /** Whom and what the first page waits for. A link's own server has no name yet. */
