@@ -474,7 +474,7 @@ test("PIN, discovery, five libraries, room, two SyncPlay peers and a late observ
     commandId: 2,
     playstate: { paused: false, setBy: "bob" },
   });
-  expect((await request(path + "/leave", b, "POST")).ok).toBe(true);
+  expect((await request(path, b, "DELETE")).status).toBe(204);
   expect(await (await request(path, a)).json()).toMatchObject({ users: [{ id: 1 }] });
   expect((await request(path, a, "DELETE")).status).toBe(204);
   expect((await request(path, a)).status).toBe(404);
