@@ -175,6 +175,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web and desktop: a season names its show and leads to it, and a title offers to mark it as watched or as unwatched, not both.
 - Android: a menu offers one mark too, and a title you have only begun is still to be watched. Rooms on Home show the pictures of the people in them. An album says who it is by. In the player, the title and the bar keep the same distance from the edges, on phones and on TV.
 - iPhone, iPad and Apple TV: a menu offers one mark, and a title you have only begun is still to be watched. In a room that is playing, nothing offers Start any more, and the lobby says who is watching.
+- iPhone, iPad and Apple TV: a film that stopped because the server went away keeps its picture and goes on by itself where it was once the server is back, for up to ten minutes. If you paused it, it stays paused. A server that went away is no longer taken for the end of the film, so the next episode does not start in its place.
+- iPhone, iPad and Apple TV: the place of a film you close while the server is away shows in the app at once, and is sent by itself when the server is back. It never replaces a later place from another device. Before, it waited until you refreshed Home, and was lost when you closed the app within seconds.
+- iPhone, iPad and Apple TV: a download that waits says how much of it is here after a restart too, not 0%. Playing one without the server no longer warns that your place may be lost, because it is kept.
 - Web: error pages look alike and say what to do. A collection stays in its library, and Play on an artist plays everything by them.
 - Web: a page opens at its top, and Back returns to where you were on the page before.
 - Desktop: a photo opens. Before, it was handed to the video player, which closed again without a word. Play shows on the posters of Continue Watching.
