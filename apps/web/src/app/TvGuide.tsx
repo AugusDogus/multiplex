@@ -9,7 +9,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { Problem } from "../client/problem";
-import { LoadFailed } from "../components/ui/problem";
+import { Button } from "../components/ui/button";
+import { LoadFailed, ProblemText } from "../components/ui/problem";
 import { useServerImage } from "./serverImages";
 
 /** Dark enough for white words on them in either color scheme: at least 4.5 to 1. */
@@ -28,6 +29,8 @@ const programTones = [
 
 const minuteMs = 60_000;
 const guideAgeMs = 5 * minuteMs;
+/** The part of the hours on screen from which a program is a long one. */
+const longFraction = 0.5;
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const percent = (fraction: number) => `${fraction * 100}%`;
@@ -94,6 +97,14 @@ export function TvGuide(props: {
           onRetry={() => setAttempt((a) => a + 1)}
         />
       ) : null}
+      {listings.kind === "Loaded" && Guide.isEmpty(listings.guides) ? (
+        <EmptyGuide
+          client={client}
+          server={server}
+          channels={channels}
+          onAsked={() => setAttempt((a) => a + 1)}
+        />
+      ) : null}
       <GuideGrid
         window={Guide.window(startMs)}
         now={now}
@@ -105,6 +116,63 @@ export function TvGuide(props: {
         }
         onTune={props.onTune}
       />
+    </div>
+  );
+}
+
+type Refresh =
+  | { readonly kind: "Idle" }
+  | { readonly kind: "Asking" }
+  | { readonly kind: "Asked" }
+  | { readonly kind: "Failed"; readonly problem: Problem };
+
+/** Why every row of the guide is empty, and the way to have the server fetch it again. */
+function EmptyGuide(props: {
+  readonly client: WebClient;
+  readonly server: VerifiedServer;
+  readonly channels: readonly Channel[];
+  readonly onAsked: () => void;
+}) {
+  const { client, server, channels } = props;
+  const [refresh, setRefresh] = useState<Refresh>({ kind: "Idle" });
+
+  async function ask() {
+    setRefresh({ kind: "Asking" });
+    const result = await runResult(client.reloadGuide(server, channels));
+    if (Result.isFailure(result))
+      return setRefresh({
+        kind: "Failed",
+        problem: Problem.of(result.failure, { before: "The guide was not refreshed." }),
+      });
+    setRefresh({ kind: "Asked" });
+    props.onAsked();
+  }
+
+  return (
+    <div className="bg-muted/30 flex flex-col gap-3 rounded-xl border p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <p className="font-medium">Guide data unavailable</p>
+        {refresh.kind === "Failed" ? (
+          <ProblemText problem={refresh.problem} />
+        ) : (
+          <p className="text-muted-foreground text-pretty" role="status">
+            {refresh.kind === "Asked"
+              ? `${server.name} is fetching its guide, which can take a few minutes. It shows up here by itself.`
+              : `${server.name} has no programs for these channels. You can still watch every one of them.`}
+          </p>
+        )}
+      </div>
+      {Guide.recorders(channels).length === 0 ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          className="shrink-0"
+          loading={refresh.kind === "Asking"}
+          onClick={() => void ask()}
+        >
+          Refresh Guide
+        </Button>
+      )}
     </div>
   );
 }
@@ -180,33 +248,48 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
   const { channel } = props;
   const logo = useServerImage(channel.thumb, 80, 80);
   return (
-    <button
-      type="button"
-      aria-label={`Watch ${channel.title}`}
-      onClick={props.onClick}
-      className="hover:bg-muted/50 focus-visible:ring-ring flex h-16 w-full cursor-pointer flex-col items-center justify-center gap-1 border-t p-1.5 text-center lg:flex-row lg:justify-start lg:gap-3 lg:p-2 lg:text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
-    >
-      {logo === undefined ? (
-        <span
-          aria-hidden="true"
-          className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded text-sm font-bold lg:size-10"
-        >
-          {channel.vcn ?? channel.title.slice(0, 1)}
-        </span>
-      ) : (
-        <img src={logo} alt="" className="size-8 shrink-0 rounded object-contain lg:size-10" />
-      )}
-      <span className="grid max-w-full min-w-0">
-        <span className="truncate text-[11px] leading-tight font-medium lg:text-sm lg:leading-normal">
-          {channel.title}
-        </span>
-        {channel.vcn === undefined ? null : (
-          <span className="text-muted-foreground hidden truncate text-xs lg:block">
-            Channel {channel.vcn}
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={`Watch ${channel.title}`}
+            onClick={props.onClick}
+            className="hover:bg-muted/50 focus-visible:ring-ring flex h-16 w-full cursor-pointer flex-col items-center justify-center gap-1 border-t p-1.5 text-center lg:flex-row lg:justify-start lg:gap-3 lg:p-2 lg:text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
+          />
+        }
+      >
+        {logo === undefined ? (
+          <span
+            aria-hidden="true"
+            className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded text-sm font-bold lg:size-10"
+          >
+            {channel.vcn ?? channel.title.slice(0, 1)}
           </span>
+        ) : (
+          <img src={logo} alt="" className="size-8 shrink-0 rounded object-contain lg:size-10" />
         )}
-      </span>
-    </button>
+        <span className="grid max-w-full min-w-0">
+          <span className="truncate text-[11px] leading-tight font-medium lg:text-sm lg:leading-normal">
+            {channel.title}
+          </span>
+          {channel.vcn === undefined ? null : (
+            <span className="text-muted-foreground hidden truncate text-xs lg:block">
+              Channel {channel.vcn}
+            </span>
+          )}
+        </span>
+      </TooltipTrigger>
+      {/* The name is often cut off here. */}
+      <TooltipPopup side="right" className="max-w-xs">
+        <span className="grid gap-0.5">
+          <span className="font-semibold">{channel.title}</span>
+          {channel.vcn === undefined ? null : (
+            <span className="text-muted-foreground">Channel {channel.vcn}</span>
+          )}
+        </span>
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -250,6 +333,7 @@ function Row(props: {
             tone={programTones[(row + index) % programTones.length] ?? programTones[0]}
             left={percent(place.start)}
             width={percent(place.width)}
+            isLong={place.width >= longFraction}
             onClick={() => props.onTune(guide.channel)}
           />
         );
@@ -263,6 +347,7 @@ function ProgramCell(props: {
   readonly tone: string;
   readonly left: string;
   readonly width: string;
+  readonly isLong: boolean;
   readonly onClick: () => void;
 }) {
   const { program } = props;
@@ -274,7 +359,8 @@ function ProgramCell(props: {
     program.summary,
   ].filter((line) => line !== undefined && line !== "");
   return (
-    <Tooltip>
+    // The middle of a long program can be far from the pointer, or out of view.
+    <Tooltip trackCursorAxis={props.isLong ? "x" : "none"}>
       <TooltipTrigger
         render={
           <button
