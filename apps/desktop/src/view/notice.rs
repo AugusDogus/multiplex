@@ -24,7 +24,7 @@ pub(super) fn card(s: &DesktopState, width: f32) -> Option<El> {
     let gone = s.notice()?;
     let why = match s.page_lacks() {
         Some(true) => format!(
-            "{} What is missing here comes as soon as it answers.",
+            "{} What is missing here comes as soon as it is back.",
             gone.why()
         ),
         Some(false) => format!("{} You are seeing what was here last time.", gone.why()),

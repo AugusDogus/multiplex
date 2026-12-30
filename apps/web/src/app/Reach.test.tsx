@@ -100,7 +100,7 @@ test("over what was here last time a banner says the same, once there is somethi
   expect(shown).not.toContain("Sign Out");
   // Said once: a page that has nothing does not say it again.
   expect(banner(failed("Server"), true)).toContain(
-    "What is missing here comes as soon as it answers.",
+    "What is missing here comes as soon as it is back.",
   );
   // A page of a server that was only visited does not move Home.
   const visited = banner(failed("ServerError"), false, "Page");

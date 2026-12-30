@@ -59,7 +59,7 @@ export const ReachWords = {
   /** What there is to see of a page meanwhile. */
   shown: (lacks: boolean) =>
     lacks
-      ? "What is missing here comes as soon as it answers."
+      ? "What is missing here comes as soon as it is back."
       : "You are seeing what was here last time.",
   next: (secondsLeft: number) => `Trying again in ${secondsLeft} s`,
 } as const;
