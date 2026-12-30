@@ -11,6 +11,8 @@ enum Loadable<Value: Sendable>: Sendable {
     init(_ result: Result<Value, PlexError>) {
         switch result {
         case let .success(value): self = .loaded(value)
+        // Whoever asked left the page, and nothing went wrong.
+        case .failure(.cancelled): self = .loading
         case let .failure(error): self = .failed(Problem(error))
         }
     }
