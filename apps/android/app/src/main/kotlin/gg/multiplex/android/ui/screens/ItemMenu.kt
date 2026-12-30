@@ -40,6 +40,8 @@ import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Remote
 import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.LocalNavigator
@@ -93,6 +95,10 @@ fun canMark(item: MediaItem): Boolean = item.type in WATCHABLE
 
 /** Whether a room can be made for [item]: itself, or what Play starts on a show or season. */
 fun canWatchTogether(item: MediaItem): Boolean = item.type in WATCHED_TOGETHER
+
+/** Whether what plays can become a room: a film or an episode that its server can give the others too. */
+internal fun canInviteHere(status: PlaybackStatus.Active, video: VideoPlayback?): Boolean =
+    video?.server != null && canWatchTogether(video.item) && !status.nowPlaying.live && status.error == null
 
 /** Only an item with a resume point is on Continue Watching. */
 fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L

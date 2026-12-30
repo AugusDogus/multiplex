@@ -51,6 +51,8 @@ public final class RoomModel {
     public private(set) var sync: MultiplexSyncState = .solo
     public private(set) var link: Link = .idle
     public private(set) var error: PlexError?
+    /// Why what plays did not become a room. It plays on alone, and this shows over it.
+    public private(set) var notMade: Problem?
     public private(set) var isConnecting = false
     /// The room being joined, from a Home card or an incoming link.
     public private(set) var joiningRoomID: String?
@@ -114,7 +116,10 @@ public final class RoomModel {
         self.context = context
     }
 
-    func clearError() { error = nil }
+    func clearError() {
+        error = nil
+        notMade = nil
+    }
 
     public var isActive: Bool { room != nil && syncPlay != nil }
 
@@ -211,6 +216,50 @@ public final class RoomModel {
                 invite: friendIDs
             )
         }
+    }
+
+    /// Makes a room of what the player shows, which goes on in it from where it is. Whatever fails, it goes on
+    /// alone and no room is left behind.
+    func goOnTogether(inviting friendIDs: [Int]) async {
+        guard let session, let server, let player, let item = player.current, player.hasMatchingPlaybackServer, !isConnecting else { return }
+        let attempt = entry.begin()
+        isConnecting = true
+        defer { if entry.isCurrent(attempt) { isConnecting = false } }
+        clearError()
+        let source = SourceURI(machineIdentifier: server.machineIdentifier, key: item.key)
+        do throws(PlexError) {
+            let opened = try await RoomHere.open(
+                in: AccountRooms(context: context, session: session), title: item.title, source: source, invite: friendIDs,
+                takeSeat: { room throws(PlexError) in try self.seat(in: room, playing: item, source: source, session: session) },
+                place: {
+                    guard entry.isCurrent(attempt), player.isFullScreen, player.current?.ratingKey == item.ratingKey else { return nil }
+                    return .init(isPaused: !player.controller.state.isUnderWay, positionMs: player.controller.reading.positionMs)
+                }
+            )
+            guard let opened else { return }
+            goOn(in: opened, playing: Media(item: item, server: server), on: player)
+        } catch {
+            guard entry.isCurrent(attempt) else { return }
+            notMade = Problem(error, after: "The room was not made.")
+        }
+    }
+
+    private func goOn(in opened: RoomHere.Opened, playing media: Media, on player: PlayerModel) {
+        // A room can be open while the viewer watches something else.
+        if room != nil { close() }
+        endFollowing()
+        follower = RoomFollower()
+        room = opened.room
+        syncPlay = opened.seat
+        roomItem = media.item
+        isRoomPlaying = player.controller.state.isUnderWay
+        link = .connected
+        list(opened.room, playing: media)
+        player.continueInRoom()
+        playerReady = true
+        listen(to: opened.seat, news: .init())
+        reportReadiness(of: player, to: opened.seat)
+        watchCompanions(in: opened.seat)
     }
 
     public func join(_ id: String) async {
@@ -734,12 +783,14 @@ public final class RoomModel {
 
     // MARK: Inbound
 
-    private func listen(to syncPlay: SyncPlaySession) {
+    /// - Parameter news: For a new room that this seat has told where it is.
+    private func listen(to syncPlay: SyncPlaySession, news: RoomHere.News? = nil) {
         events?.cancel()
         events = Task { [weak self] in
+            var news = news
             for await event in syncPlay.events {
                 guard let self else { return }
-                self.handle(event, from: syncPlay)
+                if news?.isCurrent(event) != false { self.handle(event, from: syncPlay) }
             }
         }
     }

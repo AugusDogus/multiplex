@@ -128,7 +128,7 @@ public struct PlayerScreen: View {
         .tvPanel(item: $panel) { TVPlayerPanel(panel: $0) }
         // The pages that say it otherwise are behind the player, and a room goes on in here.
         .overlay(alignment: .top) {
-            if app.room.isActive { NoticeBanner().frame(maxWidth: TVFrame.panel * 1.5).padding(.top, TVFrame.inset) }
+            if app.room.isActive || app.room.notMade != nil { NoticeBanner().frame(maxWidth: TVFrame.panel * 1.5).padding(.top, TVFrame.inset) }
         }
     }
 
@@ -543,7 +543,7 @@ private struct TVPlayerPanel: View {
                 TVFriendPanel(
                     title: WatchTogetherCopy.title, detail: item.detailTitle,
                     confirm: { WatchTogetherCopy.createRoom(inviting: $0) }, allowsNobody: true
-                ) { friends in Task { await app.room.start(watching: item, invite: friends) } }
+                ) { friends in Task { await app.room.goOnTogether(inviting: friends) } }
             }
         case .room:
             if isInviting {

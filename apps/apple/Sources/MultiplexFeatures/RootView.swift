@@ -307,7 +307,7 @@ struct NoticeBanner: View {
     #endif
 
     private var problem: Problem? {
-        app.notice ?? app.room.error.map { Problem($0) } ?? app.player.error.map { Problem($0) }
+        app.notice ?? app.room.notMade ?? app.room.error.map { Problem($0) } ?? app.player.error.map { Problem($0) }
     }
 
     var body: some View {

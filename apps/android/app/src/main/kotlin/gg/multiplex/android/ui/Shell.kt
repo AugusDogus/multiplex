@@ -205,7 +205,8 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
                 }
             }
         }
-        friendPicker?.let { StartRoomSheet(it, viewModel) }
+        // The player shows its own, over the video.
+        friendPicker?.takeUnless { it.goesOn }?.let { StartRoomSheet(it, viewModel) }
     }
 }
 

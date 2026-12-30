@@ -97,7 +97,10 @@ import gg.multiplex.android.ui.screens.PromptPill
 import gg.multiplex.android.ui.screens.QueuePanel
 import gg.multiplex.android.ui.screens.ROOM
 import gg.multiplex.android.ui.screens.RoomPanel
+import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.SubtitleOverlay
+import gg.multiplex.android.ui.screens.WATCH_TOGETHER
+import gg.multiplex.android.ui.screens.canInviteHere
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.kindOf
 import gg.multiplex.android.ui.screens.roomSyncStatus
@@ -193,6 +196,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
     var queueOpen by remember(synced) { mutableStateOf(false) }
     var roomOpen by remember(synced) { mutableStateOf(false) }
     var inviting by remember(synced) { mutableStateOf(false) }
+    val picker by viewModel.friendPicker.collectAsStateWithLifecycle()
     val upNext by viewModel.upNext.collectAsStateWithLifecycle()
     val canOpenQueue = !synced && upNext.isNotEmpty()
     val panelOpen = settingsOpen || roomOpen || (queueOpen && canOpenQueue)
@@ -413,6 +417,11 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                         settingsOpen = false
                         roomOpen = !roomOpen
                     }
+                } else if (canInviteHere(status, loaded)) {
+                    PlayerIcon(Icons.Default.Groups, WATCH_TOGETHER) {
+                        closePanels()
+                        viewModel.pickFriendsHere()
+                    }
                 }
                 if (canOpenQueue) {
                     PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
@@ -446,6 +455,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             )
         }
         if (inviting && room != null) InviteSheet(room.room, viewModel, onDismiss = { inviting = false })
+        picker?.takeIf { it.goesOn }?.let { StartRoomSheet(it, viewModel) }
         if (settingsOpen) {
             PlayerSettingsPanel(
                 PlayerSettings(

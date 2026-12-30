@@ -28,7 +28,7 @@ private struct PlayerContent: View {
     @State private var settingsVisible = false
     @State private var queueVisible = false
     @State private var roomVisible = false
-    @State private var inviteVisible = false
+    @State private var inviting: InviteSheet.Purpose?
     @State private var skipIndicator: SkipIndicator?
     @State private var dragOffset: CGFloat = 0
     @State private var fillsScreen = false
@@ -111,7 +111,7 @@ private struct PlayerContent: View {
             VStack(spacing: theme.gap / 2) {
                 if chromeVisible { topBar.transition(.opacity) }
                 // The pages that say it otherwise are behind the player, and a room goes on in here.
-                if app.room.isActive { NoticeBanner().frame(maxWidth: theme.posterWidth * 5) }
+                if app.room.isActive || app.room.notMade != nil { NoticeBanner().frame(maxWidth: theme.posterWidth * 5) }
                 Spacer(minLength: 0)
                 prompts
                 if chromeVisible { bottomBar.transition(.opacity) }
@@ -135,17 +135,17 @@ private struct PlayerContent: View {
         .animation(motion, value: app.player.shouldShowUpNext)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
-        .sheet(isPresented: $inviteVisible) {
-            Group {
-                if app.room.isActive {
-                    InviteSheet(purpose: .activeRoom) { inviteVisible = false }
-                } else if let item {
-                    InviteSheet(purpose: .newRoom(item)) { inviteVisible = false }
-                }
+        .sheet(isPresented: Binding { inviting != nil } set: { if !$0 { inviting = nil } }) {
+            if let inviting {
+                InviteSheet(purpose: inviting) { self.inviting = nil }
+                    .environment(app)
+                    .environment(\.multiplexTheme, theme)
+                    // Dark as the player is, whatever the rest of the app is in.
+                    .preferredColorScheme(.dark)
             }
-            .environment(app)
-            .environment(\.multiplexTheme, theme)
         }
+        // It was for what played before.
+        .onChange(of: item?.ratingKey) { if case .playing = inviting { inviting = nil } }
         .task(id: IdleKey(canIdle: chromeVisible && isPlaying && !panelVisible, activity: activity)) {
             guard chromeVisible, isPlaying, !panelVisible else { return }
             try? await Task.sleep(for: Self.chromeIdle)
@@ -428,8 +428,8 @@ private struct PlayerContent: View {
             if app.room.isActive {
                 Button { roomVisible.toggle() } label: { MultiplexDeckCircleIcon(systemImage: "person.2.fill") }
                     .accessibilityLabel(WatchTogetherCopy.title)
-            } else if app.player.hasMatchingPlaybackServer, item?.playable == .video {
-                Button { inviteVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "person.badge.plus") }
+            } else if app.player.hasMatchingPlaybackServer, let item, item.playable == .video, failure == nil {
+                Button { inviting = .playing(item) } label: { MultiplexDeckCircleIcon(systemImage: "person.badge.plus") }
                     .accessibilityLabel(WatchTogetherCopy.title)
             }
             if app.player.queue?.upNext.isEmpty == false {
@@ -506,7 +506,7 @@ private struct PlayerContent: View {
     }
 
     private var roomDrawer: some View {
-        RoomPanel(onInvite: { inviteVisible = true })
+        RoomPanel(onInvite: { inviting = .activeRoom })
             .frame(maxWidth: theme.posterWidth * 2.4)
             .padding(.vertical, theme.gap)
             .padding(.horizontal, verticalSizeClass == .compact ? 0 : theme.edgeInset)
