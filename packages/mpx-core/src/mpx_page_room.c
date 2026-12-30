@@ -3,16 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The Watch Together lobby: what will play, who is here, and Start for the
- * host. Starting takes everyone in it to the player. */
+/* The Watch Together lobby: what will play, who is here, and Start. As in
+ * Plex's own apps anyone may start and nobody is waited for. Starting takes
+ * everyone in it to the player. */
 
 typedef enum LobbyAction { LOBBY_START, LOBBY_INVITE, LOBBY_LEAVE } LobbyAction;
 
 static size_t lobby_actions(const MpxApp *app, LobbyAction out[3]) {
   size_t n = 0u;
-  /* A room that is already playing can be rejoined by anyone. */
-  if (app->playing.rating_key[0] != '\0' && app->room_linked &&
-      (app->room_host || !app->sync.paused))
+  if (app->playing.rating_key[0] != '\0' && app->room_linked)
     out[n++] = LOBBY_START;
   /* Plex lets only the host add people. */
   if (app->room_host && app->room_linked)
@@ -87,42 +86,73 @@ static void first_name(const char *name, char *out, size_t cap) {
     *sep = '\0';
 }
 
+/* Who has not come yet. */
+static void lobby_hint(const MpxApp *app, char *out, size_t cap) {
+  char names[2][MPX_APP_NAME_MAX];
+  size_t others = 0u, missing = 0u;
+  for (size_t i = 0u; i < app->seat_count && i < MPX_APP_ROOM_USERS; ++i) {
+    const MpxRoomSeat *seat = &app->seats[i];
+    if (i == app->local_seat_index)
+      continue;
+    ++others;
+    if (seat->participant.is_present)
+      continue;
+    if (missing < 2u)
+      first_name(seat->display_name, names[missing], sizeof(names[missing]));
+    ++missing;
+  }
+  static const char rest[] = "not joined yet. You can start without them.";
+  if (others == 0u)
+    mpx_copy_text(out, cap, "Nobody else is invited yet. Invite friends, or "
+                            "start alone.");
+  else if (missing == 0u)
+    mpx_copy_text(out, cap, "Everyone is here. Start when you like.");
+  else if (missing == 1u)
+    snprintf(out, cap, "%s has %s", names[0], rest);
+  else if (missing == 2u)
+    snprintf(out, cap, "%s and %s have %s", names[0], names[1], rest);
+  else
+    snprintf(out, cap, "%u friends have %s", (unsigned)missing, rest);
+}
+
 void mpx_page_room_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Leave Room"}};
   MpxApp *app = ui->app;
-  const MpxPresence room = mpx_room_presence(app);
   mpx_ui_ambient(ui, true);
   const int16_t line = mpx_ui_line(ui->font.body);
   const int16_t title_y = (int16_t)((ui->top + line) & ~1);
-  if (!ui->sd) {
-    /* Nothing comes under the people, so they need not make room for it. */
-    const int16_t down = (int16_t)((ui->vp.h - ui->floor) & ~1);
-    ui->shelf_y = (int16_t)(ui->shelf_y + down);
-    ui->tile_y = (int16_t)(ui->tile_y + down);
-  }
-  mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(title_y - line), ui->w, line},
-              "Watch Together", MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
-              MPX_ALIGN_LEFT);
-  mpx_ui_title_block(ui, app->playing.title[0] != '\0' ? &app->playing : NULL,
-                     title_y, ui->sd ? 0 : 3);
-
-  /* What the room is waiting for. */
-  char status[96];
+  /* Nothing comes under the people, so they need not make room for it. */
+  const int16_t down = (int16_t)((ui->sd ? line : ui->vp.h - ui->floor) & ~1);
+  ui->shelf_y = (int16_t)(ui->shelf_y + down);
+  ui->tile_y = (int16_t)(ui->tile_y + down);
+  char status[2 * MPX_APP_NAME_MAX + 64];
   if (!app->room_linked)
     mpx_copy_text(status, sizeof(status), "Opening the room");
   else if (!app->sync.paused)
     mpx_copy_text(status, sizeof(status), "Playing now");
-  else if (!app->room_host)
-    snprintf(status, sizeof(status), "Waiting for %s to start",
-             app->room_host_name[0] != '\0' ? app->room_host_name : "the host");
-  else if (room.present < 2u)
-    mpx_copy_text(status, sizeof(status), "Invite someone, or start alone");
   else
-    snprintf(status, sizeof(status), "%u here, %u ready", room.present,
-             room.present - room.waiting);
-  const int16_t y = (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
-  int16_t status_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
+    lobby_hint(app, status, sizeof(status));
+  /* Two long names take a second line, and that one from the summary. */
+  const int16_t wide = ui->sd ? ui->w : (int16_t)(ui->w / 2);
+  const int16_t high = mpx_ui_paragraph_h(ui, wide, status, ui->font.body, 2);
+  mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(title_y - line), ui->w, line},
+              "Watch Together", MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+              MPX_ALIGN_LEFT);
+  const int16_t under = mpx_ui_title_block(
+      ui, app->playing.title[0] != '\0' ? &app->playing : NULL, title_y,
+      ui->sd ? 0 : high > line ? 2 : 3);
+
+  int16_t y = (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
+  int16_t status_y = (int16_t)((y - high - mpx_ui_px(ui, 14)) & ~1);
+  if (status_y < under) {
+    /* An episode of a show with a long name, on SD. */
+    const int16_t more = (int16_t)((under - status_y + 1) & ~1);
+    ui->shelf_y = (int16_t)(ui->shelf_y + more);
+    ui->tile_y = (int16_t)(ui->tile_y + more);
+    y = (int16_t)(y + more);
+    status_y = (int16_t)(status_y + more);
+  }
   int16_t text_x = ui->x;
   if (!app->room_linked) {
     mpx_ui_spinner(ui,
@@ -131,8 +161,10 @@ void mpx_page_room_render(MpxUi *ui) {
                    MPX_COLOR_TEXT_PRIMARY_RGBA8);
     text_x = (int16_t)(ui->x + ui->font.body + 10);
   }
-  mpx_ui_text(ui, (MpxRect){text_x, status_y, ui->copy_w, line}, status,
-              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+  mpx_ui_paragraph(
+      ui,
+      (MpxRect){text_x, status_y, (int16_t)(ui->x + wide - text_x), high},
+      status, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 2);
 
   static const char *const icons[] = {MPX_ICON_PLAY, MPX_ICON_INVITE,
                                       MPX_ICON_LEAVE};

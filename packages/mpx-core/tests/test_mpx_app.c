@@ -1973,7 +1973,6 @@ static void link_room(bool host) {
   app.request.kind = MPX_REQUEST_NONE;
   app.room_linked = true;
   app.room_host = host;
-  strcpy(app.room_host_name, "Maya");
   app.sync.paused = true;
   app.sync.position_ms = 0u;
   static const char *const names[] = {"You", "Maya", "Kai"};
@@ -1996,20 +1995,33 @@ static void test_lobby(void) {
     render("lobby opening");
     EXPECT(!says("Start") && says("Leave Room"),
            "nothing to start before there is a room");
-    link_room(false);
-    render("guest lobby");
-    EXPECT(says("Waiting for Maya to start") && !says("Start") &&
-               !says("Invite Friends") && says("Kai") && says("Invited"),
-           "a guest waits, and sees who was invited");
     link_room(true);
     render("host lobby");
-    EXPECT(says("Start") && says("Invite Friends") && says("2 here, 1 ready") &&
-               says("Preparing"),
-           "a host starts and invites; an absent friend holds nobody up");
+    EXPECT(says("Start") && says("Invite Friends") && says("Preparing") &&
+               says_start("Kai has not joined yet."),
+           "a host starts and invites, and reads who has not come");
+    app.seat_count = 1u;
+    render("lobby alone");
+    EXPECT(says("Start") && says_start("Nobody else is invited yet."),
+           "one can start alone");
+    app.seat_count = 3u;
+    app.seats[1].participant.is_present = false;
+    render("lobby with two missing");
+    EXPECT(says_start("Maya and Kai have not joined yet."), "both are named");
+    link_room(false);
+    render("guest lobby");
+    EXPECT(says("Start") && !says("Invite Friends") && says("Invited") &&
+               says_start("Kai has not joined yet."),
+           "a guest starts too, but only the host invites");
+    app.seats[2].participant.is_present = true;
+    render("full lobby");
+    EXPECT(says("Everyone is here. Start when you like.") && says("Preparing"),
+           "nobody is waited for");
+    app.seats[2].participant.is_present = false;
     press(MPX_BTN_ACCEPT);
     EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_in_room &&
-               !app.sync.paused,
-           "Start takes the room's clock with it");
+               !app.sync.paused && app.sync.authority == MPX_AUTH_CLAIMED,
+           "a guest's Start starts the room, though Maya is not ready");
     render("room player");
     EXPECT(says("Waiting for Maya"), "the chip names who is behind");
     app.seats[1].ready = true;
@@ -2037,7 +2049,7 @@ static MpxSyncOutcome remote(uint64_t id, uint64_t at_ms, bool paused) {
   return mpx_app_apply_remote_sync(&app, &evt);
 }
 
-static void test_room_follows_host(void) {
+static void test_room_follows_start(void) {
   open_lobby(MPX_TIER_2);
   link_room(false);
   const uint64_t first = app.sync.command_id + 1u;
@@ -2045,7 +2057,7 @@ static void test_room_follows_host(void) {
          "a paused room stays in the lobby");
   EXPECT(remote(first + 1u, 30000u, false).accepted &&
              app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms >= 30000u,
-         "when the host starts, everyone goes to the player there");
+         "when someone starts, everyone goes to the player there");
   mpx_app_stop_player(&app);
   EXPECT(app.screen == MPX_SCREEN_ROOM && app.room_away, "stepped back");
   (void)remote(first + 2u, 60000u, false);
@@ -5432,7 +5444,7 @@ int main(void) {
   test_cut_circle();
   test_player_settings();
   test_lobby();
-  test_room_follows_host();
+  test_room_follows_start();
   test_past_the_end();
   test_watched_options();
   test_live_pages();

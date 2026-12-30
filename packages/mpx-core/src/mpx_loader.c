@@ -799,10 +799,6 @@ static MpxStatus do_tune(MpxPlexClient *c, MpxApp *app) {
 static void take_room(const MpxPlexClient *c, MpxApp *app, bool created) {
   const uint64_t host = mpx_plex_room_host(&app->room);
   app->room_host = created || (host != 0u && host == c->account_id);
-  for (size_t i = 0u; i < app->room.user_count; ++i)
-    if (app->room.users[i].plex_user_id == host)
-      mpx_copy_text(app->room_host_name, sizeof(app->room_host_name),
-                    app->room.users[i].display_name);
   mpx_plex_apply_room_users(&app->room, app, c->client_id, c->account_id);
   mpx_copy_text(app->room_code, sizeof(app->room_code), app->room.code);
 }
@@ -814,6 +810,9 @@ static MpxStatus do_room(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   const bool rejoins = app->room.code[0] != '\0';
   MpxStatus st = mpx_plex_build_source_uri(
       c->machine_id, app->playing.rating_key, source, sizeof(source));
+  /* Without the account in this console's name, Plex's apps would not show it. */
+  if (st == MPX_OK)
+    (void)mpx_plex_know_account(c);
   if (st == MPX_OK) {
     st = mpx_plex_discover_room_for_media(c, ld->together_url, source,
                                           &app->room);
@@ -843,6 +842,7 @@ static MpxStatus do_room_item(MpxPlexClient *c, MpxApp *app) {
   MpxStatus st = mpx_plex_load_detail(c, app->playing.rating_key, &item, NULL,
                                       NULL, NULL);
   if (st == MPX_OK && item.rating_key[0] != '\0') {
+    (void)mpx_plex_know_account(c);
     app->playing = item;
     app->player_kind = item.kind;
     app->player_dur_ms = item.duration_ms;

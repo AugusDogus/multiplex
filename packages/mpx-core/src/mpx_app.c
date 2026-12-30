@@ -360,7 +360,6 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->music_on = app->on_song = false;
   app->in_room = true;
   app->room_away = app->room_linked = app->room_host = false;
-  app->room_host_name[0] = '\0';
   app->room_code[0] = '\0';
   app->seat_count = app->local_seat_index = 0u;
   memset(&app->room, 0, sizeof(app->room));
@@ -426,7 +425,7 @@ MpxSyncOutcome mpx_app_apply_remote_sync(MpxApp *app, const MpxSyncEvent *evt) {
   app->last_drift_ms = (int32_t)out.drift_ms;
   app->sync_ok = out.action != MPX_SYNC_ACTION_HARD_SEEK;
   if (app->screen == MPX_SCREEN_ROOM) {
-    /* The host started: everyone in the lobby goes to the player. */
+    /* Someone started: everyone in the lobby goes to the player. */
     if (out.paused)
       app->room_away = false;
     else if (!app->room_away && app->playing.rating_key[0] != '\0' &&
@@ -1067,7 +1066,6 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   app->last_drift_ms = 12;
   app->sync_ok = true;
   app->room_host = true;
-  mpx_copy_text(app->room_host_name, sizeof(app->room_host_name), "You");
   app->seat_count = app->local_seat_index = 0u;
   demo_seat(app, device, "You", true, true);
   demo_seat(app, "rune-desktop-01", "Augie", true, true);

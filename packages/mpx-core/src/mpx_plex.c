@@ -1074,7 +1074,6 @@ void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
                    sizeof(seat->participant.device_id),
                    u->username[0] ? u->username : u->display_name);
       seat->participant.can_create_room = (i == 0);
-      seat->participant.is_present = true;
       mpx_copy_text(seat->display_name, sizeof(seat->display_name),
                    u->display_name[0] ? u->display_name : u->username);
       seat->ready = false;
@@ -1083,6 +1082,7 @@ void mpx_plex_apply_room_users(const MpxPlexRoom *room, MpxApp *app,
            !strcmp(seat->participant.device_id, local_device_id) ||
            !strcmp(seat->display_name, local_device_id))) {
         app->local_seat_index = app->seat_count;
+        seat->participant.is_present = true; /* The room names the others. */
         found_local = true;
       }
       app->seat_count++;
@@ -1435,15 +1435,34 @@ static bool plex_name(const char *username, uint64_t *id, char *device,
   return mpx_json_find_u64_or_string(json, "userID", id) == MPX_OK && *id != 0u;
 }
 
-/* The same name, or the same one with the underscores SyncPlay appends to one
- * that is taken. */
-static bool same_name(const char *a, const char *b, bool bare) {
-  size_t n = strlen(a), m = strlen(b);
-  while (bare && n && a[n - 1] == '_')
+static size_t bare_length(const char *name) {
+  size_t n = strlen(name);
+  while (n && name[n - 1] == '_')
     n--;
-  while (bare && m && b[m - 1] == '_')
-    m--;
-  return n == m && !memcmp(a, b, n);
+  return n;
+}
+
+static char lower(char c) {
+  return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+/* The same name, or loosely the same person's: SyncPlay appends underscores to
+ * a name that is taken, and older apps join with the username, "viewer36", of
+ * someone the room lists as "Viewer 36". */
+static bool same_name(const char *a, const char *b, bool loose) {
+  if (!loose)
+    return !strcmp(a, b);
+  const size_t n = bare_length(a), m = bare_length(b);
+  for (size_t i = 0, j = 0;;) {
+    while (i < n && a[i] == ' ')
+      i++;
+    while (j < m && b[j] == ' ')
+      j++;
+    if (i == n || j == m)
+      return i == n && j == m;
+    if (lower(a[i++]) != lower(b[j++]))
+      return false;
+  }
 }
 
 static MpxRoomSeat *find_seat(MpxApp *app, const char *username) {
@@ -1452,12 +1471,12 @@ static MpxRoomSeat *find_seat(MpxApp *app, const char *username) {
   uint64_t id = 0;
   char device[MPX_DEVICE_ID_MAX];
   const bool plex = plex_name(username, &id, device, sizeof(device));
-  for (int bare = 0; bare < 2; ++bare)
+  for (int loose = 0; loose < 2; ++loose)
     for (size_t i = 0; i < app->seat_count && i < 8u; ++i) {
       MpxRoomSeat *seat = &app->seats[i];
       if (plex ? seat->participant.plex_user_id == id
-               : same_name(seat->participant.device_id, username, bare) ||
-                     same_name(seat->display_name, username, bare))
+               : same_name(seat->participant.device_id, username, loose) ||
+                     same_name(seat->display_name, username, loose))
         return seat;
     }
   return NULL;
@@ -1527,7 +1546,7 @@ static MpxRoomSeat *find_or_add_seat(MpxPlexClient *c, MpxApp *app,
   mpx_copy_text(seat->participant.device_id, sizeof(seat->participant.device_id),
                plex ? device : username);
   mpx_copy_text(seat->display_name, sizeof(seat->display_name),
-               plex ? "Viewer" : username);
+               username[0] == '{' ? "Viewer" : username); /* Never JSON. */
   seat->participant.can_create_room = (idx == 0u);
   seat->participant.is_present = true;
   if (is_local)
