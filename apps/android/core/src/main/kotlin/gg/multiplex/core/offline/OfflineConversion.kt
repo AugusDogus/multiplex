@@ -76,18 +76,19 @@ class OfflineConversions(private val http: PlexHttp) {
         }
     }
 
-    /** Waits until the file is ready, reporting progress from 0 to 1. */
-    suspend fun await(server: VerifiedServer, copy: OfflineConversion, onProgress: (Float) -> Unit): PlexResult<Unit> {
+    /** Waits until the file is ready, reporting progress from 0 to 1. False when the server does not know of it any more, as after a restart. */
+    suspend fun await(server: VerifiedServer, copy: OfflineConversion, onProgress: (Float) -> Unit): PlexResult<Boolean> {
         while (true) {
             val body = when (val reply = request(server, "Check the offline copy", "/downloadQueue/${copy.queue}/items/${copy.id}", ItemsBody.serializer())) {
-                is PlexResult.Err -> return reply
+                is PlexResult.Err -> return if ((reply.error as? PlexError.Http)?.status in FORGOTTEN) PlexResult.ok(false) else reply
                 is PlexResult.Ok -> reply.value
             }
             val entry = body.items.firstOrNull()
             when (entry?.status) {
-                "available" -> return PlexResult.ok(Unit)
-                null, "error", "expired" -> return PlexResult.err(
-                    PlexError.Download(copy.item.ratingKey, "${server.name} could not convert \"${copy.item.title}\" to a format this device plays. Nothing was saved. It still streams, so try the download again later.", entry?.error),
+                "available" -> return PlexResult.ok(true)
+                null, "expired" -> return PlexResult.ok(false)
+                "error" -> return PlexResult.err(
+                    PlexError.Download(copy.item.ratingKey, "${server.name} could not convert \"${copy.item.title}\" to a format this device plays. Nothing was saved. It still streams, so try the download again later.", entry.error),
                 )
                 else -> onProgress(((entry.transcode?.progress ?: 0.0) / PERCENT).toFloat().coerceIn(0f, 1f))
             }
@@ -113,6 +114,7 @@ class OfflineConversions(private val http: PlexHttp) {
 
     companion object {
         private const val POLL_MS = 1_000L
+        private val FORGOTTEN = setOf(404, 410)
         private const val PERCENT = 100
         private fun videoProfile(codecs: String) = "add-transcode-target(type=videoProfile&context=static&protocol=http&container=mkv&videoCodec=$codecs&audioCodec=aac&subtitleCodec=ass,srt,pgs,vobsub&replace=true)"
         private const val MUSIC_PROFILE = "add-transcode-target(type=musicProfile&context=static&protocol=http&container=mp3&audioCodec=mp3&replace=true)"

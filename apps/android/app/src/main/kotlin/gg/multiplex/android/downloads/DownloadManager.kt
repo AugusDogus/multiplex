@@ -217,7 +217,7 @@ class DownloadManager(
     /** The ticket to try again with. A file that was replaced can have another address, and then nothing of the first is of use. */
     private fun renewed(ticket: DownloadTicket, item: MediaItem): DownloadTicket {
         val old = ticket.record.item
-        if (item.firstPart == null || item.firstPart?.key == old.firstPart?.key) return ticket.copy(failure = null)
+        if (item.firstPart == null || item.firstPart?.key == old.firstPart?.key) return ticket.copy(failure = null, restarts = 0)
         partFile(ticket.key, old).delete()
         return ticket.copy(
             record = ticket.record.copy(item = item),
@@ -225,6 +225,8 @@ class DownloadManager(
             conversion = null,
             file = null,
             failure = null,
+            original = null,
+            restarts = 0,
         )
     }
 
@@ -325,6 +327,9 @@ class DownloadManager(
 
         data object Broken : Step
 
+        /** It begins again, on a server that answers. */
+        data object Anew : Step
+
         data class Over(val ticket: DownloadTicket, val why: String, val details: String? = null) : Step
     }
 
@@ -335,6 +340,7 @@ class DownloadManager(
         if (step == Step.Finished || part.length() > before) answered(ticket.key.serverMachineId)
         when (step) {
             Step.Finished -> patience.remove(ticket.key)
+            Step.Anew -> patience.remove(ticket.key)
             is Step.Over -> fail(step.ticket, step.why, step.details)
             Step.Broken -> {
                 val breaks = if (part.length() > before) 1 else (patience[ticket.key]?.breaks ?: 0) + 1
@@ -369,7 +375,7 @@ class DownloadManager(
             val place = ticket.conversion ?: when (val started = conversions.start(server, item, decoders)) {
                 is PlexResult.Err -> return started.error.let { if (it is PlexError.Download) Step.Over(ticket, it.message, it.details) else Step.Broken }
                 is PlexResult.Ok -> started.value.also { copy ->
-                    ticket = ticket.copy(conversion = copy.place, record = ticket.record.copy(item = copy.item))
+                    ticket = ticket.copy(conversion = copy.place, record = ticket.record.copy(item = copy.item), original = item)
                     if (!save(ticket)) return Step.Over(ticket, UNWRITABLE)
                 }.place
             }
@@ -378,9 +384,9 @@ class DownloadManager(
                 is PlexResult.Err -> return ready.error.let { error ->
                     if (error !is PlexError.Download) return Step.Broken
                     discardConversion(ticket)
-                    Step.Over(ticket.copy(conversion = null, file = null), error.message, error.details)
+                    Step.Over(ticket.convertedAnew(), error.message, error.details)
                 }
-                is PlexResult.Ok -> conversions.fileUrl(server, copy)
+                is PlexResult.Ok -> if (ready.value) conversions.fileUrl(server, copy) else return anew(ticket, part, serverName)
             }
         } else {
             LibraryClient.downloadUrl(server, item)
@@ -404,17 +410,24 @@ class DownloadManager(
         return when (outcome) {
             FileTransfer.Outcome.Whole -> keep(ticket, target)
             is FileTransfer.Outcome.Broken -> Step.Broken
-            is FileTransfer.Outcome.Refused -> Step.Over(ticket, refusal(outcome.code, serverName), "HTTP ${outcome.code}")
+            is FileTransfer.Outcome.Refused -> if (ticket.converts && outcome.code in GONE) anew(ticket, target, serverName) else Step.Over(ticket, refusal(outcome.code, serverName), "HTTP ${outcome.code}")
             is FileTransfer.Outcome.Unwritable -> Step.Over(ticket, UNWRITABLE, outcome.details)
-            FileTransfer.Outcome.OnlyFromTheStart -> {
-                target.delete()
-                discardConversion(ticket)
-                Step.Over(
-                    ticket.copy(conversion = null, file = null),
-                    "the connection broke off, and a file that $serverName converted cannot go on from the middle. Try again to start over.",
-                )
-            }
+            FileTransfer.Outcome.OnlyFromTheStart -> anew(ticket, target, serverName)
         }
+    }
+
+    /**
+     * Has the server convert the file once more, from the start: it forgets its copies when it restarts,
+     * and cannot send the rest of one. Not without end, for a server that never gets through with it.
+     */
+    private fun anew(ticket: DownloadTicket, part: File, serverName: String): Step {
+        part.delete()
+        discardConversion(ticket)
+        val next = ticket.convertedAnew()
+        if (ticket.restarts >= MAX_RESTARTS) return Step.Over(next, "the connection broke off again and again, and a file that $serverName converted cannot go on from the middle. Try again to start over.")
+        if (!save(next)) return Step.Over(next, UNWRITABLE)
+        wait(next, DownloadState.Waiting.Why.Turn)
+        return Step.Anew
     }
 
     private fun refusal(code: Int, serverName: String): String = when (code) {
@@ -508,6 +521,10 @@ class DownloadManager(
         private const val HTTP_FORBIDDEN = 403
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_GONE = 410
+        private val GONE = setOf(HTTP_NOT_FOUND, HTTP_GONE)
+
+        /** How often a file is converted anew before the viewer has to ask. */
+        private const val MAX_RESTARTS = 3
         private const val MAX_STEM = 64
 
         /** `root/<profile>/<server>/<file>`: records sit exactly three levels below the root. */

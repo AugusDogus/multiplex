@@ -1,5 +1,6 @@
 package gg.multiplex.core.offline
 
+import gg.multiplex.core.media.MediaItem
 import kotlinx.serialization.Serializable
 
 /** What a server says of a file, to tell later whether it is still the same one. */
@@ -31,6 +32,13 @@ data class DownloadTicket(
     /** The file that has begun to arrive. */
     val file: RemoteFile? = null,
     val failure: DownloadFailure? = null,
+    /** What to convert, while [record] names what is made of it. */
+    val original: MediaItem? = null,
+    /** How often it was converted anew since the viewer asked for it. */
+    val restarts: Int = 0,
 ) {
     val key: DownloadKey get() = record.key
+
+    /** Without anything of its conversion, which the server no longer has or cannot send the rest of. */
+    fun convertedAnew(): DownloadTicket = copy(record = record.copy(item = original ?: record.item), conversion = null, file = null, restarts = restarts + 1)
 }
