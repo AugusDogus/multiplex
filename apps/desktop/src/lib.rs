@@ -6,6 +6,7 @@ pub mod artwork;
 pub mod catalog;
 mod credentials;
 pub mod downloads;
+mod film_clock;
 // Only the HTTP source reads playlists, and that is not used elsewhere.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod head_start;

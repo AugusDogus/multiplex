@@ -1,5 +1,6 @@
 //! The GStreamer sink releases frames on the audio clock. Rune's one-frame mailbox
 //! wakes the compositor directly, independent of the lower-frequency Plex worker.
+use crate::film_clock::{Aim, FilmClock};
 use crate::head_start::HeadStart;
 use crate::playback::{
     PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState, ZeroCopyInteropHandle,
@@ -239,6 +240,7 @@ pub struct InWindowPlayer {
     /// Whether the pipeline is paused although the viewer has not paused it.
     held: bool,
     start: HeadStart,
+    clock: FilmClock,
 }
 
 impl InWindowPlayer {
@@ -292,12 +294,16 @@ impl InWindowPlayer {
             .build()
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
         let start = HeadStart::default();
-        #[cfg(target_os = "linux")]
+        let clock = FilmClock::default();
         pipeline.connect("deep-element-added", false, {
+            #[cfg(target_os = "linux")]
             let start = start.clone();
+            let clock = clock.clone();
             move |values| {
-                let source = values.get(2)?.get::<crate::http_source::HttpSource>();
-                if let Ok(source) = source {
+                let element = values.get(2)?.get::<gst::Element>().ok()?;
+                clock.follow(&element);
+                #[cfg(target_os = "linux")]
+                if let Some(source) = element.downcast_ref::<crate::http_source::HttpSource>() {
                     source.follow(start.clone());
                 }
                 None
@@ -317,6 +323,7 @@ impl InWindowPlayer {
             hls: false,
             held: false,
             start,
+            clock,
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
                 state: TransportState::Idle,
@@ -426,14 +433,19 @@ impl InWindowPlayer {
         }
     }
     fn send_seek(&mut self, ms: u64, rate: f64) -> Result<()> {
+        let begin = ClockTime::from_mseconds(ms);
+        self.send_aim(Aim { ask: begin, begin }, rate)
+    }
+    fn send_aim(&mut self, aim: Aim, rate: f64) -> Result<()> {
         // From here on the demuxer has to get the pieces it asks for.
         self.start.set(false);
+        self.clock.aims(aim);
         self.pipeline
             .seek(
                 rate,
                 gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
                 gst::SeekType::Set,
-                ClockTime::from_mseconds(ms),
+                aim.ask,
                 gst::SeekType::None,
                 ClockTime::NONE,
             )
@@ -498,6 +510,8 @@ impl PlaybackBackend for InWindowPlayer {
         self.hls = url::Url::parse(key).is_ok_and(|url| url.path().ends_with(".m3u8"));
         self.pending_seek = None;
         self.start.set(false);
+        self.clock
+            .opens(self.hls && matches!(kind, MediaKind::Movie | MediaKind::Tv));
         self.info.presented_frames = 0;
         #[cfg(target_os = "linux")]
         let key = &crate::recording_source::address(key, kind);
@@ -591,6 +605,12 @@ impl PlaybackBackend for InWindowPlayer {
                 gst::MessageView::Buffering(progress) => self.buffering = progress.percent() < 100,
                 gst::MessageView::AsyncDone(_) if !self.preroll => {
                     self.seeking = None;
+                    if let Some(aim) = self.clock.better_aim()
+                        && self.pending_seek.is_none()
+                    {
+                        // Refused, it plays on from where the picture begins.
+                        let _ = self.send_aim(aim, self.info.playback_rate);
+                    }
                     self.send_wish();
                 }
                 gst::MessageView::AsyncDone(_) => {
@@ -1119,6 +1139,8 @@ mod tests {
                 .args(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24"])
                 .args(["-c:v", "libx264", "-g", "48", "-sc_threshold", "0"])
                 .args(["-t", "60", "-hls_time", "2", "-hls_playlist_type", "vod"])
+                // FFmpeg starts the time stamps at 1.4 s, and Plex at 10 s.
+                .args(["-output_ts_offset", "8.6"])
                 .args(["-hls_segment_filename"])
                 .arg(dir.path().join("%05d.ts"))
                 .arg(dir.path().join("start.m3u8"))
@@ -1152,6 +1174,107 @@ mod tests {
         player.seek_ms(1_000)?;
         settle(&mut player, 1_000)?;
         assert!(asked.try_iter().any(|name| name == "00000.ts"));
+        Ok(())
+    }
+
+    /// Video that a server keeps as it is can only be cut at some pictures, yet the playlist says
+    /// that every piece has ten seconds. The pictures here are the numbers of their own frames.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_position_is_the_films_own_time_when_pieces_are_uneven() -> TestResult {
+        const RATE: u64 = 24;
+        let dir = tempfile::tempdir()?;
+        let film = dir.path().join("film.mkv");
+        let ffmpeg = |args: &[&str]| -> TestResult {
+            let mut command = std::process::Command::new("ffmpeg");
+            command.current_dir(dir.path()).args(["-loglevel", "error"]);
+            assert!(command.args(args).status()?.success());
+            Ok(())
+        };
+        let stripes =
+            "format=yuv420p,geq=lum='if(mod(floor(N/pow(2,floor(X/16))),2),235,16)':cb=128:cr=128";
+        #[rustfmt::skip]
+        ffmpeg(&[
+            "-f", "lavfi", "-i", "color=size=192x64:rate=24", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+            "-vf", stripes, "-c:v", "libx264", "-preset", "veryfast", "-g", "9999", "-sc_threshold", "0",
+            "-force_key_frames", "0,7.5,13.25,21,28.75,34.375,47.5,52.25,63,66.5,74.25,83",
+            "-c:a", "aac", "-t", "90", "film.mkv",
+        ])?;
+        // Plex's muxer starts its time stamps at 10 s and its clock at half of that.
+        let cut = |first: &str, from: &str| {
+            #[rustfmt::skip]
+            let args = [
+                "-y", "-ss", from, "-noaccurate_seek", "-i", "film.mkv", "-c", "copy", "-copyts",
+                "-max_delay", "5000000", "-avoid_negative_ts", "disabled", "-f", "segment",
+                "-segment_times", "10,20,30,40,50,60,70,80", "-segment_start_number", first,
+                "-segment_format", "mpegts", "%05d.ts",
+            ];
+            ffmpeg(&args)
+        };
+        cut("0", "0")?;
+        // Asked to begin at 40.5 s, it begins with the last such picture before that, at 34.375 s.
+        cut("4", "40.5")?;
+        std::fs::remove_file(film)?;
+        let pieces: String = (0..9)
+            .map(|i| format!("#EXTINF:10.000,\n{i:05}.ts\n"))
+            .collect();
+        std::fs::write(
+            dir.path().join("start.m3u8"),
+            format!("#EXTM3U\n#EXT-X-TARGETDURATION:10\n{pieces}#EXT-X-ENDLIST\n"),
+        )?;
+        let (url, _) = stream_from(dir.path().to_owned(), 40.5)?;
+        let surface = NativeSurface::new();
+        let mut player = InWindowPlayer::new(surface.clone())?;
+        let sink = gst::ElementFactory::make("fakesink")
+            .property("sync", true)
+            .build()?;
+        player.pipeline.set_property("audio-sink", &sink);
+        // The time of the picture on screen.
+        let shown = || -> std::result::Result<u64, &'static str> {
+            let frame = surface.latest().ok_or("no picture")?;
+            let bytes = frame.bytes().ok_or("no pixels")?;
+            let row = bytes.planes[0]
+                .as_chunks::<192>()
+                .0
+                .get(32)
+                .ok_or("no row")?;
+            let bit = |i: usize| u64::from(row[i * 16 + 8] > 126) << i;
+            Ok((0..12).map(bit).sum::<u64>() * 1000 / RATE)
+        };
+        let settle = |player: &mut InWindowPlayer, at: u64| -> TestResult {
+            let start = Instant::now();
+            while !player.playback_ready() {
+                assert!(start.elapsed().as_secs() < 20, "never reached {at} ms");
+                assert_eq!(player.telemetry().position_ms, at);
+                run_for(player, Duration::from_millis(5))?;
+            }
+            let (landed, picture) = (player.telemetry().position_ms, shown()?);
+            assert!(
+                landed.abs_diff(at) < 100 && picture.abs_diff(at) < 100,
+                "{at} landed at {landed}, where the picture is of {picture}"
+            );
+            Ok(())
+        };
+        player.load(&url, MediaKind::Movie, 90_000)?;
+        player.pause()?;
+        player.seek_ms(40_500)?;
+        settle(&mut player, 40_500)?;
+        // 61 s lies before the piece that the playlist says it is in, and 50.5 s in the one after.
+        for at in [52_000, 64_000, 61_000, 45_000, 50_500, 1_000] {
+            player.seek_ms(at)?;
+            settle(&mut player, at)?;
+        }
+        // From one piece into the next.
+        player.seek_ms(46_500)?;
+        settle(&mut player, 46_500)?;
+        player.play()?;
+        let start = Instant::now();
+        while player.telemetry().position_ms < 48_500 {
+            assert!(start.elapsed().as_secs() < 20, "it stands still");
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
+        let (at, picture) = (player.telemetry().position_ms, shown()?);
+        assert!(at.abs_diff(picture) < 250, "{picture} shown at {at}");
         Ok(())
     }
 
