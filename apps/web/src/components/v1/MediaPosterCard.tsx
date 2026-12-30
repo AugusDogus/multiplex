@@ -20,8 +20,10 @@ import {
 } from "lucide-react";
 import { type MouseEvent, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
+import { posterSize } from "~/app/itemPictures";
 import { useNearViewport } from "~/app/nearViewport";
 import { useServerPicture } from "~/app/serverImages";
+import { useRest } from "~/app/useRest";
 import type { QueueEnd } from "~/client/playQueue";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
@@ -41,6 +43,8 @@ export interface MediaPosterCardProps {
   readonly priority?: boolean;
   readonly skeleton?: boolean;
   readonly onOpen: () => void;
+  /** A mouse rests on it, or the keyboard stays on it: it may be opened next. */
+  readonly onRest?: (() => void) | undefined;
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
   readonly onPlay?: (() => void) | undefined;
   readonly onWatchTogether?: (() => void) | undefined;
@@ -88,6 +92,7 @@ export function MediaPosterCard({
   priority = false,
   skeleton = false,
   onOpen,
+  onRest,
   onNavigateClick,
   onPlay,
   onWatchTogether,
@@ -102,7 +107,8 @@ export function MediaPosterCard({
 }: MediaPosterCardProps) {
   // Off-screen cards keep their title and link but load no artwork and mount no menu.
   const [tile, near] = useNearViewport<HTMLDivElement>();
-  const picture = useServerPicture(thumb, 320, 480, near);
+  const picture = useServerPicture(thumb, posterSize.width, posterSize.height, near);
+  const rest = useRest(onRest);
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const artworkSrc =
@@ -229,6 +235,7 @@ export function MediaPosterCard({
   return (
     <div
       ref={tile}
+      {...rest}
       className={cn("mpx-tile relative flex shrink-0 flex-col gap-2", WIDTH_CLASSES[shape])}
       data-shape={shape}
     >

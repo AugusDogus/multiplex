@@ -58,7 +58,7 @@ test("the show and the season on an episode's page open without leaving the app"
         onPlay={noop}
         onWatchTogether={noop}
         onOpenPerson={noop}
-        onChanged={noop}
+        onMarked={noop}
         onSetWatchlist={() => Promise.resolve(true)}
         onRemoveFromContinueWatching={() => Promise.resolve(true)}
       />,

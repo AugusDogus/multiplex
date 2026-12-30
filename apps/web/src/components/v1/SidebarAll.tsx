@@ -2,6 +2,8 @@ import { MoreHorizontal, Pin, PinOff, Radio, RefreshCw, TriangleAlert } from "lu
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
 import type { LibraryRow, ServerGroup } from "~/app/serverLibraries";
+import { useRest } from "~/app/useRest";
+import { useWarm } from "~/app/warm";
 import { type PinnedSource, SidebarPins } from "~/client/pinnedSources";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import {
@@ -51,8 +53,11 @@ export function SidebarLibraryItem({
   const { source, title } = row;
   const Icon = libraryIcon(row.kind);
   const open = () => onOpenServerSection(source.machineIdentifier, source.directoryID);
+  const warm = useWarm();
+  // Another server's libraries have to wait until that server is the one on screen.
+  const rest = useRest(row.active ? () => warm?.library(source.directoryID) : undefined);
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem {...rest}>
       <SidebarMenuButton
         isActive={isCurrentRow(row, current)}
         render={<a href={libraryHref(row)} onClick={(event) => InAppLink.follow(event, open)} />}

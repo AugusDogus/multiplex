@@ -28,27 +28,24 @@ import { Watchlist } from "../client/watchlist";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
+import { Skeleton } from "../components/ui/skeleton";
 import { Spinner as ButtonSpinner } from "../components/ui/spinner";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { MediaProgressBar } from "../components/v1/MediaProgressBar";
 import { cn } from "../lib/utils";
-import {
-  type Catalog,
-  canWatchTogether,
-  itemPosterThumb,
-  ItemTile,
-  type WatchlistState,
-} from "./Home";
+import { type Catalog, canWatchTogether, ItemTile, type WatchlistState } from "./Home";
 import { useDownload } from "./download";
 import { ActionProblem, heroButton, HeroFrame, Poster, worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
+import { heroPictures, itemPosterThumb, posterSize } from "./itemPictures";
+import { type Loaded, useKept } from "./kept";
 import { ChildrenSkelly } from "./pageSkeletons";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
 import { gridClass } from "./gridClass";
-import { usePosterActions, useProgressRevision } from "./posterActions";
+import { usePosterActions } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
 import { runResult } from "./run";
@@ -56,67 +53,32 @@ import { Problem } from "../client/problem";
 import { LoadFailed, ProblemCard } from "../components/ui/problem";
 import { Picture, useServerHref, useServerImage, useServerPicture } from "./serverImages";
 import { ShareButton } from "./ShareButton";
-import { isMusic, songLine, songThumb } from "./songs";
+import { isMusic, songLine } from "./songs";
 import { TrackList } from "./TrackList";
-
-type Load<A> =
-  | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly problem: Problem }
-  | { readonly kind: "Loaded"; readonly value: A };
-
-/** Containers whose children this page lists. */
-const listsChildren = (item: MediaItem) => !Library.isPlayable(item);
+import { useRest } from "./useRest";
+import { listsChildren, usePageCache, useWarm } from "./warm";
 
 function useChildren(client: WebClient, server: VerifiedServer, item: MediaItem) {
-  const [state, setState] = useState<Load<readonly MediaItem[]>>({ kind: "Loading" });
   const { ratingKey } = item;
-  const wanted = listsChildren(item);
-  const revision = useProgressRevision();
-  useEffect(() => setState({ kind: "Loading" }), [client, server, ratingKey, wanted]);
-  useEffect(() => {
-    if (!wanted) return;
-    let cancelled = false;
-    runResult(client.children(server, ratingKey)).then((result) => {
-      if (cancelled) return;
-      setState((now) =>
-        Result.isSuccess(result)
-          ? { kind: "Loaded", value: result.success }
-          : now.kind === "Loaded"
-            ? now
-            : { kind: "Failed", problem: Problem.of(result.failure) },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, server, ratingKey, wanted, revision]);
-  return state;
+  return useKept(usePageCache().children, listsChildren(item) ? ratingKey : undefined, () =>
+    client.children(server, ratingKey),
+  );
 }
 
 /**
  * The whole item. Rows and grids carry a short copy without cast, director or streams, so the
- * page draws that at once and fills in the rest from the item's own metadata. If that fails the
- * short copy stays and the reason is shown.
+ * page draws that at once and fills in the rest from the item's own metadata, unless it has been
+ * read before. If that fails the short copy stays and the reason is shown.
  */
 function useFullItem(client: WebClient, server: VerifiedServer, item: MediaItem) {
-  const [full, setFull] = useState<MediaItem | undefined>(undefined);
-  const [error, setError] = useState<Problem | null>(null);
-  const revision = useProgressRevision();
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    runResult(client.details(server, item.ratingKey)).then((result) => {
-      if (cancelled) return;
-      if (Result.isSuccess(result)) setFull(result.success);
-      else setError(Problem.of(result.failure));
-    });
-    return () => {
-      cancelled = true;
-    };
-    // A changed row or a new revision means its progress may have changed: read the full copy again.
-  }, [client, server, item, revision]);
+  const { ratingKey } = item;
+  const { state } = useKept(usePageCache().details, ratingKey, () =>
+    client.details(server, ratingKey),
+  );
   // Read before, it is all here: that it could not be read again leaves nothing out.
-  return full?.ratingKey === item.ratingKey ? { item: full, error: null } : { item, error };
+  return state.kind === "Loaded"
+    ? { item: state.value, isWhole: true, error: null }
+    : { item, isWhole: false, error: state.kind === "Failed" ? state.problem : null };
 }
 
 type Actions = {
@@ -136,7 +98,8 @@ export function Details(
     readonly item: MediaItem;
     readonly watchlist: WatchlistState;
     readonly onOpenPerson: (person: Extract<Route, { readonly kind: "Person" }>) => void;
-    readonly onChanged: (watched: boolean) => void;
+    /** It was marked, and the server has taken it. */
+    readonly onMarked: (item: MediaItem, watched: boolean) => void;
     /** The whole item arrived, with the library and parents a row may not name. */
     readonly onLoaded?: ((item: MediaItem) => void) | undefined;
     readonly onSetWatchlist: (item: MediaItem, on: boolean) => Promise<boolean>;
@@ -145,8 +108,8 @@ export function Details(
 ) {
   const { client, catalog } = props;
   const { server } = catalog;
-  const { item, error } = useFullItem(client, server, props.item);
-  const children = useChildren(client, server, item);
+  const { item, isWhole, error } = useFullItem(client, server, props.item);
+  const { state: children } = useChildren(client, server, item);
   const { onLoaded } = props;
   useEffect(() => onLoaded?.(item), [onLoaded, item]);
   // Play is the likely next step.
@@ -154,7 +117,7 @@ export function Details(
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 pb-24 md:px-8 lg:gap-8 lg:pt-4 lg:pb-8">
-      <Hero {...props} item={item} episodes={children} />
+      <Hero {...props} item={item} isWhole={isWhole} episodes={children} />
       {error === null ? null : (
         <ProblemCard
           problem={{ ...error, text: `Some details could not be loaded. ${error.text}` }}
@@ -179,18 +142,30 @@ export function Details(
 }
 
 type DetailsProps = Parameters<typeof Details>[0];
-type HeroProps = DetailsProps & { readonly episodes: Load<readonly MediaItem[]> };
+type HeroProps = DetailsProps & {
+  /** Not only the short copy that a row or a grid carries. */
+  readonly isWhole: boolean;
+  readonly episodes: Loaded<readonly MediaItem[]>;
+};
 
 function Hero(props: HeroProps) {
   const { catalog, item } = props;
   const hrefOf = useServerHref();
-  const backdrop = useServerImage(item.art ?? item.grandparentArt, 1920, 1080);
-  const music = isMusic(item);
-  const poster = useServerPicture(
-    item.type === "track" ? songThumb(item) : itemPosterThumb(item),
-    440,
-    music ? 440 : 660,
+  const pictures = heroPictures(item);
+  const backdrop = useServerImage(
+    pictures.backdrop.path,
+    pictures.backdrop.width,
+    pictures.backdrop.height,
   );
+  const music = isMusic(item);
+  const large = useServerPicture(
+    pictures.poster.path,
+    pictures.poster.width,
+    pictures.poster.height,
+  );
+  // Until it comes, the one on the card that was pressed. Off: it is not worth loading for this.
+  const small = useServerPicture(itemPosterThumb(item), posterSize.width, posterSize.height, false);
+  const poster = large.kind === "Loading" ? small : large;
   const resumeMs = Library.resumeMs(item);
   const remaining =
     resumeMs > 0 && item.duration && resumeMs < item.duration
@@ -198,6 +173,11 @@ function Hero(props: HeroProps) {
       : undefined;
   const { title, subtitle = music ? songLine(item) || undefined : undefined } = Facts.titles(item);
   const directors = Facts.directors(item);
+  // A short copy of a film may leave them out. Their line is there from the start, so that Play
+  // does not move away from under the pointer, and stays even if nobody is named after all.
+  const [awaitsDirectors] = useState(
+    !props.isWhole && !directors && ["movie", "episode"].includes(item.type),
+  );
   const facts = Facts.summary(item);
   const genres = item.Genre?.map((g) => g.tag) ?? [];
   const rating = Facts.rating(item);
@@ -263,7 +243,13 @@ function Hero(props: HeroProps) {
               {subtitle}
             </p>
           ) : null}
-          {directors ? <p className="text-muted-foreground">Directed by {directors}</p> : null}
+          {directors ? (
+            <p className="text-muted-foreground">Directed by {directors}</p>
+          ) : awaitsDirectors ? (
+            <div className="flex h-6 items-center">
+              {props.isWhole ? null : <Skeleton className="h-4 w-44" />}
+            </div>
+          ) : null}
           {facts.length > 0 || code !== undefined ? (
             <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
               {facts.map((fact) => (
@@ -405,7 +391,7 @@ function HeroActions(props: HeroProps) {
   const { server } = catalog;
   const posterActions = usePosterActions();
   const play = usePlay(props);
-  const watched = useWatched(client, server, item, props.onChanged);
+  const watched = useWatched(client, server, item, props.onMarked);
   const download = useDownload(client, server, item);
   const listing = useWatchlistToggle(props.watchlist, item, props.onSetWatchlist);
   const [removing, setRemoving] = useState(false);
@@ -599,7 +585,7 @@ function useWatched(
   client: WebClient,
   server: VerifiedServer,
   item: MediaItem,
-  onChanged: (watched: boolean) => void,
+  onMarked: (item: MediaItem, watched: boolean) => void,
 ) {
   /** What the viewer just chose, until the item itself says the same. */
   const [chosen, setChosen] = useState<boolean | undefined>(undefined);
@@ -621,7 +607,7 @@ function useWatched(
       });
     setChosen(target);
     setState({ kind: "Idle" });
-    onChanged(target);
+    onMarked(item, target);
   }
   const watched = chosen ?? Library.isWatched(item);
   return {
@@ -785,7 +771,7 @@ function ItemChildren(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
   readonly item: MediaItem;
-  readonly children: Load<readonly MediaItem[]>;
+  readonly children: Loaded<readonly MediaItem[]>;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: DetailsProps["onPlay"];
 }) {
@@ -871,6 +857,7 @@ function OtherChildren(props: {
   readonly items: readonly MediaItem[];
   readonly onSelect: (item: MediaItem) => void;
 }) {
+  const warm = useWarm();
   return (
     <MediaCarousel
       className="-mx-4 md:-mx-8"
@@ -884,6 +871,7 @@ function OtherChildren(props: {
           thumb={itemPosterThumb(child)}
           shape={child.type === "album" || child.type === "track" ? "square" : "poster"}
           onOpen={() => props.onSelect(child)}
+          onRest={() => warm?.item(child)}
         />
       ))}
     </MediaCarousel>
@@ -897,12 +885,15 @@ function SeasonCard(props: {
   const { season } = props;
   const poster = useServerPicture(season.thumb ?? season.parentThumb, 300, 450);
   const hrefOf = useServerHref();
+  const warm = useWarm();
+  const rest = useRest(() => warm?.item(season));
   const watched =
     season.leafCount && season.viewedLeafCount
       ? Math.min(100, (season.viewedLeafCount / season.leafCount) * 100)
       : 0;
   return (
     <a
+      {...rest}
       href={hrefOf({ kind: "Item", ratingKey: season.ratingKey })}
       onClick={(event) => InAppLink.follow(event, () => props.onSelect(season))}
       className="focus-visible:ring-ring group flex w-40 shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none"
@@ -944,13 +935,15 @@ function EpisodeCard(props: {
   const { episode } = props;
   const [card, near] = useNearViewport<HTMLElement>();
   const still = useServerPicture(episode.thumb ?? episode.art, 480, 270, near);
+  const warm = useWarm();
+  const rest = useRest(() => warm?.item(episode));
   const progress = Library.progress(episode);
   const watched = Library.isWatched(episode);
   const href = useServerHref()({ kind: "Item", ratingKey: episode.ratingKey });
   const open = (event: Parameters<typeof InAppLink.follow>[0]) =>
     InAppLink.follow(event, () => props.onSelect(episode));
   return (
-    <article ref={card} className="group flex min-w-0 gap-3 sm:flex-col">
+    <article ref={card} {...rest} className="group flex min-w-0 gap-3 sm:flex-col">
       <div className="relative aspect-video w-[132px] shrink-0 self-start overflow-hidden rounded-lg shadow-md sm:w-full sm:rounded-xl sm:shadow-lg">
         <a
           href={href}

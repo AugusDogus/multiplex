@@ -13,10 +13,12 @@ import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { InAppLink } from "./inAppLink";
+import { itemPosterThumb } from "./itemPictures";
 import { hasEpisodes } from "./nextEpisode";
 import { usePosterActions } from "./posterActions";
 import type { Route } from "./router";
 import { useServerHref } from "./serverImages";
+import { useWarm } from "./warm";
 
 export type Catalog = {
   readonly server: VerifiedServer;
@@ -69,14 +71,6 @@ function itemDisplayTitle(item: MediaItem): string {
   return item.title;
 }
 
-export function itemPosterThumb(item: MediaItem): string | undefined {
-  if (item.type === "episode")
-    return (
-      item.grandparentThumb ?? item.parentThumb ?? item.thumb ?? item.grandparentArt ?? item.art
-    );
-  return item.thumb ?? item.art;
-}
-
 function itemSubtitle(item: MediaItem): string | undefined {
   if (item.type === "episode") {
     const lines = [item.title, Library.episodeCode(item)].filter(Boolean);
@@ -105,6 +99,7 @@ export const ItemTile = memo(function ItemTile(props: {
   const { item } = props;
   const actions = usePosterActions();
   const hrefOf = useServerHref();
+  const warm = useWarm();
   const watchlisted = actions?.isOnWatchlist(item);
   return (
     <MediaPosterCard
@@ -117,6 +112,7 @@ export const ItemTile = memo(function ItemTile(props: {
       watched={Library.isWatched(item)}
       priority={props.priority ?? false}
       onOpen={() => props.onSelect(item)}
+      onRest={warm === undefined ? undefined : () => warm.item(item)}
       onNavigateClick={props.onNavigateClick}
       onRemoveFromContinueWatching={
         props.onRemoveFromContinueWatching

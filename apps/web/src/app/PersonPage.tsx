@@ -4,17 +4,17 @@ import { useEffect, useState } from "react";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import type { Appearances } from "../client/cast";
-import { Problem } from "../client/problem";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { LoadFailed } from "../components/ui/problem";
 import { Account } from "../components/v1/account";
 import { type Catalog, ItemTile } from "./Home";
+import { type Loaded, useKept } from "./kept";
 import { GridSkelly } from "./Loading";
 import { gridClass } from "./gridClass";
-import { useProgressRevision } from "./posterActions";
 import type { Route } from "./router";
 import { runResult } from "./run";
 import { useServerImage } from "./serverImages";
+import { usePageCache } from "./warm";
 
 export function PersonFace(props: {
   readonly name: string;
@@ -29,11 +29,6 @@ export function PersonFace(props: {
     </Avatar>
   );
 }
-
-type Loaded =
-  | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly problem: Problem }
-  | { readonly kind: "Loaded"; readonly in: Appearances };
 
 const rows = (found: Appearances) =>
   [
@@ -54,54 +49,33 @@ type PersonPageProps = {
 export function PersonPage(props: PersonPageProps) {
   const { client, catalog, person } = props;
   const { server, libraries } = catalog;
-  const [state, setState] = useState<Loaded>({ kind: "Loading" });
-  const [attempt, setAttempt] = useState(0);
-  const [found, setFound] = useState<string>();
-  const revision = useProgressRevision();
   const { id, picture } = person;
+  const { state, retry } = useKept(usePageCache().people, id, () =>
+    client.appearances(server, id, libraries),
+  );
+  const [found, setFound] = useState<string>();
 
+  // Opened by its address, which has no picture. Without one, their initials stand there.
+  const [title] = state.kind === "Loaded" ? rows(state.value).flatMap(({ items }) => items) : [];
+  const pictured = picture === undefined ? title : undefined;
   useEffect(() => {
+    if (pictured === undefined) return;
     let cancelled = false;
-    void runResult(client.appearances(server, id, libraries)).then(async (result) => {
-      if (cancelled) return;
-      setState((now) =>
-        Result.isSuccess(result)
-          ? { kind: "Loaded", in: result.success }
-          : // What is on screen is still right.
-            now.kind === "Loaded"
-            ? now
-            : { kind: "Failed", problem: Problem.of(result.failure) },
-      );
-      if (picture !== undefined || Result.isFailure(result)) return;
-      // Opened by its address, which has no picture. Without one, their initials stand there.
-      const { movies, shows, episodes } = result.success;
-      const [title] = [...movies, ...shows, ...episodes];
-      if (title === undefined) return;
-      const theirs = await runResult(client.personPicture(server, id, title));
+    void runResult(client.personPicture(server, id, pictured)).then((theirs) => {
       if (!cancelled && Result.isSuccess(theirs)) setFound(theirs.success);
     });
     return () => {
       cancelled = true;
     };
-  }, [client, server, libraries, id, picture, attempt, revision]);
+  }, [client, server, id, pictured]);
 
-  return (
-    <PersonView
-      {...props}
-      picture={picture ?? found}
-      state={state}
-      onRetry={() => {
-        setState({ kind: "Loading" });
-        setAttempt((n) => n + 1);
-      }}
-    />
-  );
+  return <PersonView {...props} picture={picture ?? found} state={state} onRetry={retry} />;
 }
 
 function PersonView(
   props: Omit<PersonPageProps, "client"> & {
     readonly picture: string | undefined;
-    readonly state: Loaded;
+    readonly state: Loaded<Appearances>;
     readonly onRetry: () => void;
   },
 ) {
@@ -130,12 +104,12 @@ function PersonView(
           problem={state.problem}
           onRetry={props.onRetry}
         />
-      ) : rows(state.in).length === 0 ? (
+      ) : rows(state.value).length === 0 ? (
         <p className="text-muted-foreground text-sm">
           {props.catalog.server.name} has nothing with {person.name} in it.
         </p>
       ) : (
-        rows(state.in).map(({ title, items }) => (
+        rows(state.value).map(({ title, items }) => (
           <section key={title} className="flex flex-col gap-4">
             <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
             <ul className={gridClass} aria-label={`${title} with ${person.name}`}>

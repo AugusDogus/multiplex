@@ -16,6 +16,8 @@ export function testPage() {
     Element: page.Element,
     Event: page.Event,
     MouseEvent: page.MouseEvent,
+    PointerEvent: page.PointerEvent,
+    IntersectionObserver: page.IntersectionObserver,
     requestAnimationFrame: page.requestAnimationFrame.bind(page),
     cancelAnimationFrame: page.cancelAnimationFrame.bind(page),
     IS_REACT_ACT_ENVIRONMENT: true,

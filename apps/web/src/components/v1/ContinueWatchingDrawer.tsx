@@ -1,6 +1,6 @@
 import { ChevronRight, CirclePlay, Play, RotateCcw, Trash2, Users } from "lucide-react";
 import { useState } from "react";
-import { itemPosterThumb } from "~/app/Home";
+import { itemPosterThumb } from "~/app/itemPictures";
 import { useServerImage } from "~/app/serverImages";
 import { Format } from "~/client/format";
 import { Library, type MediaItem } from "~/client/library";

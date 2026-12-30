@@ -101,7 +101,7 @@ const details = (item: MediaItem, data: Catalog, watchlist: WatchlistState) =>
       onPlay={noop}
       onWatchTogether={noop}
       onOpenPerson={noop}
-      onChanged={noop}
+      onMarked={noop}
       onSetWatchlist={accepted}
       onRemoveFromContinueWatching={accepted}
     />,
@@ -380,4 +380,12 @@ describe("Library tabs", () => {
     );
     expect(body(friday, { items: { kind: "Loaded", items: [] } })).toContain("Friday is empty.");
   });
+});
+
+test("a film's short copy keeps the line of its director free, so that Play stays where it is", () => {
+  const short = details(movie("101"), catalog(), known());
+  expect(short).toContain('data-slot="skeleton"');
+  const named = details(movie("101", { Director: [{ tag: "Ada Reel" }] }), catalog(), known());
+  expect(named).toContain("Directed by Ada Reel");
+  expect(named).not.toContain('data-slot="skeleton"');
 });

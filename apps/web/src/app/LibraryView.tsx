@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect";
+import { type Effect, Result } from "effect";
 import { ArrowLeft, Check, Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { BrowseQuery, type BrowseType, type BrowseValue, LibraryPivot } from "../client/browse";
@@ -24,16 +24,18 @@ import { gridClass } from "./gridClass";
 import { type Catalog, HubLink, type HubPage, ItemTile, RowTitle, shelfTypes } from "./Home";
 import { worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
+import { useKept, useStored } from "./kept";
 import { GridSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
 import { RowsSkelly, SongsSkelly } from "./pageSkeletons";
 import { HiddenHeading } from "./PageTitle";
 import { PlaylistEditor } from "./PlaylistEditor";
-import { useProgressRevision } from "./posterActions";
 import { type ListAbout, ListHeader } from "./ListHeader";
 import { Route } from "./router";
 import { runResult } from "./run";
+import { everyPlaylist } from "./pageCache";
 import { useServerHref, useServerImage } from "./serverImages";
+import { usePageCache } from "./warm";
 import { isMusic } from "./songs";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
@@ -286,42 +288,6 @@ function Section(
   }
 }
 
-type Loaded<A> =
-  | { readonly kind: "Loading" }
-  | { readonly kind: "Failed"; readonly problem: Problem }
-  | { readonly kind: "Loaded"; readonly value: A };
-
-/**
- * Load once per library; `retry` asks again after a failure. A new `revision` reads the same
- * list again while the loaded one stays up, and keeps it if that read fails.
- */
-function useLoaded<A>(
-  load: () => Effect.Effect<A, { readonly message: string }>,
-  dependencies: readonly unknown[],
-  revision = 0,
-) {
-  const [state, setState] = useState<Loaded<A>>({ kind: "Loading" });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => setState({ kind: "Loading" }), [...dependencies, attempt]);
-  useEffect(() => {
-    let cancelled = false;
-    void runResult(load()).then((result) => {
-      if (cancelled) return;
-      setState((now) =>
-        Result.isSuccess(result)
-          ? { kind: "Loaded", value: result.success }
-          : now.kind === "Loaded"
-            ? now
-            : { kind: "Failed", problem: Problem.of(result.failure) },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [...dependencies, attempt, revision]);
-  return { state, setState, retry: () => setAttempt((a) => a + 1) };
-}
-
 /** Pictures start as far below the header as the words that head a row do. */
 const topOfGrid = "pt-2";
 
@@ -332,10 +298,8 @@ const Quiet = ({ children }: { readonly children: string }) => (
 function Recommended(props: SectionProps & { readonly onOpenHub: (hub: HubPage) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useLoaded(
-    () => client.sectionHubs(server, library.section.key),
-    [client, server, library.section.key],
-    useProgressRevision(),
+  const { state, retry } = useKept(usePageCache().hubs, library.section.key, () =>
+    client.sectionHubs(server, library.section.key),
   );
   if (state.kind === "Loading")
     return (
@@ -398,14 +362,13 @@ function BrowseTab(
   const { client, server, library, query } = props;
   const sectionKey = library.section.key;
   const title = sectionTitle(library);
-  const [total, setTotal] = useState<number>();
+  const cache = usePageCache();
   // Without them the library still lists by title; there is just nothing to filter by.
-  const { state: types } = useLoaded(
-    () => client.browseTypes(server, sectionKey),
-    [client, server, sectionKey],
+  const { state: types } = useKept(cache.types, sectionKey, () =>
+    client.browseTypes(server, sectionKey),
   );
-  const listKey = new URLSearchParams(BrowseQuery.params(query)).toString();
-  useEffect(() => setTotal(undefined), [listKey]);
+  const listKey = `section:${sectionKey}?${new URLSearchParams(BrowseQuery.params(query))}`;
+  const total = useStored(cache.lists, listKey)?.totalSize;
   return (
     <section className="flex flex-col gap-4" aria-label={title}>
       <LibraryControls
@@ -429,7 +392,6 @@ function BrowseTab(
             ? `Nothing in ${title} matches this filter.`
             : `${title} has nothing here yet.`
         }
-        onTotal={setTotal}
         onSelect={props.onSelect}
         onPlay={props.onPlay}
         onWatchTogether={props.onWatchTogether}
@@ -442,9 +404,8 @@ function Collections(props: SectionProps & { readonly onOpen: (collection: Colle
   const hrefOf = useServerHref();
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useLoaded(
-    () => client.collections(server, library.section.key),
-    [client, server, library.section.key],
+  const { state, retry } = useKept(usePageCache().collections, library.section.key, () =>
+    client.collections(server, library.section.key),
   );
   if (state.kind === "Loading")
     return (
@@ -488,14 +449,9 @@ function Collections(props: SectionProps & { readonly onOpen: (collection: Colle
 function LibraryPlaylists(props: SectionProps & { readonly onOpen: (playlist: Playlist) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const playlistType = Playlists.forKind(library.kind);
   const hrefOf = useServerHref();
-  const { state, retry } = useLoaded(
-    () =>
-      client
-        .playlists(server)
-        .pipe(Effect.map((all) => all.filter((p) => p.playlistType === playlistType))),
-    [client, server, playlistType],
+  const { state, retry } = useKept(usePageCache().playlists, everyPlaylist, () =>
+    client.playlists(server),
   );
   if (state.kind === "Loading")
     return (
@@ -509,10 +465,11 @@ function LibraryPlaylists(props: SectionProps & { readonly onOpen: (playlist: Pl
     );
   if (state.kind === "Failed")
     return <LoadFailed what={`${title} playlists`} problem={state.problem} onRetry={retry} />;
-  if (state.value.length === 0) return <Quiet>{`No playlists for ${title} yet.`}</Quiet>;
+  const playlists = Playlists.ofKind(state.value, library.kind);
+  if (playlists.length === 0) return <Quiet>{`No playlists for ${title} yet.`}</Quiet>;
   return (
     <ul className={cn(gridClass, topOfGrid)} aria-label={`${title} playlists`}>
-      {state.value.map((playlist) => (
+      {playlists.map((playlist) => (
         <li key={playlist.ratingKey}>
           <MediaPosterCard
             title={playlist.title}
@@ -542,9 +499,8 @@ function Categories(
 ) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useLoaded(
-    () => client.categories(server, library.section.key),
-    [client, server, library.section.key],
+  const { state, retry } = useKept(usePageCache().categories, library.section.key, () =>
+    client.categories(server, library.section.key),
   );
   if (state.kind === "Loading")
     return (
@@ -701,15 +657,14 @@ export function ListView(
     list.kind === "Collection" ? list.collection.ratingKey : list.playlist.ratingKey;
 
   const [isEditing, setEditing] = useState(false);
-  /** Bumped to read the list again while it stays up. */
-  const [reread, setReread] = useState(0);
-  const { state, setState, retry } = useLoaded(
+  const cache = usePageCache();
+  const { state, retry } = useKept(
+    cache.children,
+    ratingKey,
     (): Effect.Effect<readonly MediaItem[], { readonly message: string }> =>
       list.kind === "Collection"
         ? client.collectionItems(server, ratingKey)
         : client.playlistItems(server, ratingKey),
-    [client, server, list.kind, ratingKey],
-    useProgressRevision() + reread,
   );
 
   const known = useCollectionAbout(
@@ -754,8 +709,7 @@ export function ListView(
                   server={server}
                   playlist={list.playlist}
                   items={state.value}
-                  onItems={(items) => setState({ kind: "Loaded", value: items })}
-                  onOutOfDate={() => setReread((n) => n + 1)}
+                  onMoved={(items, saved) => cache.playlistMoved(ratingKey, items, saved)}
                   onRenamed={props.onRenamed}
                 />
               ),

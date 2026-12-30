@@ -1,5 +1,6 @@
 import { Facts } from "../client/facts";
 import type { MediaItem } from "../client/library";
+import type { Playlist } from "../client/playlists";
 import {
   Dialog,
   DialogDescription,
@@ -22,8 +23,8 @@ export function Panels(props: {
   readonly actions: readonly PaletteAction[];
   readonly onFound: (found: Found) => void;
   readonly onStartRoom: (item: MediaItem, users: readonly number[]) => Promise<void>;
-  /** The item of the playlist panel is in a playlist now; `said` tells which. */
-  readonly onAdded: (said: string) => void;
+  /** The item of the playlist panel is in `playlist` now, which `said` tells the viewer. */
+  readonly onAdded: (playlist: Playlist, said: string) => void;
   readonly onClose: () => void;
 }) {
   const { modal } = props;

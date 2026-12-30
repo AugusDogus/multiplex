@@ -12,19 +12,39 @@ type Entry = {
   holders: number;
   loaded: Promise<string | undefined>;
   url: string | undefined;
+  bytes: number;
   /** Asked for again, a picture that did not come is loaded again. */
   failed: boolean;
-  timer: ReturnType<typeof setTimeout> | undefined;
 };
 
-/** How long an unused image stays cached, so remounts and quick scrolls reuse it. */
-const keepMs = 30_000;
+/**
+ * How much of what is no longer on screen stays, so that a page the viewer returns to has its
+ * pictures at once. That is several libraries of posters. The longest unused go first.
+ */
+const keepBytes = 64 * 1024 * 1024;
 
 const ActiveServerContext = createContext<VerifiedServer | null>(null);
 
-function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
+function serverImages(client: WebClient, server: VerifiedServer) {
   const entries = new Map<string, Entry>();
-  const load = async (url: string, entry: () => Entry | undefined) => {
+  /** The ones nobody shows, the longest unused first. */
+  const unused = new Set<string>();
+
+  function drop(url: string) {
+    const entry = entries.get(url);
+    entries.delete(url);
+    unused.delete(url);
+    if (entry?.url !== undefined) URL.revokeObjectURL(entry.url);
+  }
+  function trim() {
+    let bytes = [...unused].reduce((sum, url) => sum + (entries.get(url)?.bytes ?? 0), 0);
+    for (const url of unused) {
+      if (bytes <= keepBytes) return;
+      bytes -= entries.get(url)?.bytes ?? 0;
+      drop(url);
+    }
+  }
+  async function load(url: string, entry: () => Entry | undefined) {
     const result = await runResult(client.image(server, url));
     const now = entry();
     if (now === undefined) return undefined;
@@ -33,16 +53,18 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
       return undefined;
     }
     now.url = URL.createObjectURL(result.success);
+    now.bytes = result.success.size;
+    if (now.holders === 0) trim();
     return now.url;
-  };
-  return {
+  }
+
+  const source: ImageSource = {
     peek: (url) => entries.get(url)?.url,
     acquire(url) {
       const existing = entries.get(url);
       if (existing) {
         existing.holders += 1;
-        if (existing.timer !== undefined) clearTimeout(existing.timer);
-        existing.timer = undefined;
+        unused.delete(url);
         if (existing.failed) {
           existing.failed = false;
           existing.loaded = load(url, () => (entries.get(url) === existing ? existing : undefined));
@@ -52,8 +74,8 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
       const entry: Entry = {
         holders: 1,
         url: undefined,
+        bytes: 0,
         failed: false,
-        timer: undefined,
         loaded: load(url, () => (entries.get(url) === entry ? entry : undefined)),
       };
       entries.set(url, entry);
@@ -64,10 +86,17 @@ function serverImages(client: WebClient, server: VerifiedServer): ImageSource {
       if (!entry) return;
       entry.holders -= 1;
       if (entry.holders > 0) return;
-      entry.timer = setTimeout(() => {
-        entries.delete(url);
-        if (entry.url !== undefined) URL.revokeObjectURL(entry.url);
-      }, keepMs);
+      if (entry.failed) return drop(url);
+      unused.add(url);
+      trim();
+    },
+  };
+  return {
+    source,
+    /** Lets go of everything: another server or account takes its place. */
+    clear: () => {
+      const urls = [...entries.keys()];
+      for (const url of urls) drop(url);
     },
   };
 }
@@ -80,13 +109,16 @@ export function ServerImages(props: {
 }) {
   const { client, server } = props;
   // A refreshed catalog brings an equal server object; images loaded from it are still good.
-  const source = useMemo(
+  const images = useMemo(
     () => serverImages(client, server),
     [client, server.uri, server.accessToken],
   );
+  useEffect(() => images.clear, [images]);
   return (
     <ActiveServerContext.Provider value={server}>
-      <ImageSourceContext.Provider value={source}>{props.children}</ImageSourceContext.Provider>
+      <ImageSourceContext.Provider value={images.source}>
+        {props.children}
+      </ImageSourceContext.Provider>
     </ActiveServerContext.Provider>
   );
 }

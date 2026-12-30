@@ -6,12 +6,14 @@ import { Watchlist, type WatchlistEntry } from "../client/watchlist";
 import type { Ready } from "./catalogCache";
 import type { Navigation } from "./navigation";
 import type { Page, Stage } from "./page";
+import type { PageCache } from "./pageCache";
 import { Route } from "./router";
 import { runResult } from "./run";
 import type { Notices } from "./useNotice";
 
 export function itemPages(
   { client, catalog }: Ready,
+  cache: PageCache,
   page: Page,
   nav: Navigation,
   notices: Notices,
@@ -23,17 +25,17 @@ export function itemPages(
     ...catalog.libraries.flatMap((library) => library.items),
   ];
 
-  /** An item that this tab has seen, without asking the server. */
+  /** An item that this tab has seen, in full if it was opened, without asking the server. */
   const known = (ratingKey: string) =>
-    page.seen.get(ratingKey) ?? inCatalog().find((item) => item.ratingKey === ratingKey);
+    cache.details.peek(ratingKey) ??
+    page.seen.get(ratingKey) ??
+    inCatalog().find((item) => item.ratingKey === ratingKey);
 
   /** An item for an address: from what this tab has seen, else from the server. */
   async function resolve(ratingKey: string) {
     const seen = known(ratingKey);
     if (seen) return Result.succeed(seen);
-    const result = await runResult(client.details(server, ratingKey));
-    if (Result.isSuccess(result)) remember(result.success);
-    return result;
+    return cache.details.read(ratingKey, () => client.details(server, ratingKey));
   }
 
   /** What an item opens as: a page of its own, or for a photo the photo. */
