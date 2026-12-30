@@ -388,7 +388,7 @@ impl DesktopState {
                         self.creating_room = false;
                         self.docked = false;
                     }
-                    // The host started: everyone's player comes back to the front.
+                    // Someone started: everyone's player comes back to the front.
                     if self.room.phase == RoomPhase::Lobby && room.phase == RoomPhase::Started {
                         self.docked = false;
                     }

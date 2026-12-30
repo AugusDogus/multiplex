@@ -136,16 +136,11 @@ impl WatchTogetherState {
             .any(|p| p.is_host && p.plex_user_id == self.local_user_id)
     }
 
-    /// The host may start once everyone who came can play. Someone invited who never joins does
-    /// not hold up the rest; they can still join later.
+    /// Anyone in the lobby may start, as in Plex's own apps, and nobody is waited for. Only the
+    /// room itself has to have said where it is.
     pub fn can_start(&self) -> bool {
-        self.phase == RoomPhase::Lobby
-            && self.is_host()
-            && self
-                .participants
-                .iter()
-                .filter(|p| p.is_present || p.plex_user_id == self.local_user_id)
-                .all(|p| p.is_ready)
+        let has_room_state = self.syncplay.snapshot().last_sender_device_id.is_some();
+        self.phase == RoomPhase::Lobby && has_room_state
     }
 
     pub fn sync_status(&self) -> &'static str {
@@ -540,13 +535,13 @@ impl DesktopState {
             .find(|p| p.plex_user_id == self.room.local_user_id)
     }
 
-    /// Only the host can start a lobby, once everyone in it is ready.
+    /// Whether Start works: the room is there, and so is what this viewer would watch.
     #[must_use]
     pub fn room_can_start(&self) -> bool {
-        self.room.can_start()
+        self.room.can_start() && (self.player.is_some() || !self.is_live())
     }
 
-    /// Host-only Start: resumes the room's playback through SyncPlay.
+    /// Start: plays the room for everyone in it, through SyncPlay.
     pub fn start_room(&mut self) {
         if !self.room_can_start() {
             return;

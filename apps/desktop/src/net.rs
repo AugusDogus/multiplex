@@ -68,7 +68,7 @@ pub enum Error {
     Frame,
     #[error("This Plex sign-in expired before it was finished. Nothing was saved. Sign in again.")]
     PinExpired,
-    #[error("Only the host can start playback once everyone is ready.")]
+    #[error("The room has not started yet. Press Start in its lobby once it is connected.")]
     Lobby,
     #[error("Only the room host can invite friends.")]
     NotHost,
