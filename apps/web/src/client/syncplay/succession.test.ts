@@ -35,7 +35,15 @@ describe("whose turn it is", () => {
 
   test("a seat of another app, or of an older one with a plain name, has none", () => {
     expect(Succession.others([ann, bob, plex, "viewer36"], ann)).toEqual([bob]);
-    expect(SeatName.sameApp("viewer36", "viewer36")).toBe(false);
+    expect(SeatName.goesOn("viewer36")).toBe(false);
+  });
+
+  test("every app of ours has one, whichever it is", () => {
+    const [desktop, console] = [seat(2, "b", "Multiplex Desktop"), seat(9, "c", "Multiplex")];
+    const order = [ann, desktop, console].map((own) =>
+      Succession.turn([ann, desktop, console], own, 5),
+    );
+    expect(order).toEqual([0, 1, 2]);
   });
 });
 

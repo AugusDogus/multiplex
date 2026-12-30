@@ -2,16 +2,19 @@
 
 Multiplex keeps people in a Watch Together room in step. The rules for that are written five times, once per language, and the files here are the cases all five must pass:
 
-| Core       | Code                                 | Runs `syncplay.vectors.json`                                                    | Runs `room.vectors.json`                                                 |
-| ---------- | ------------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| TypeScript | `apps/web/src/client/syncplay`       | `apps/web/src/client/syncplay/arbiter.test.ts`                                  | `apps/web/src/client/syncplay/room.test.ts`                              |
-| Rust       | `crates/mpx-core-rs`, `apps/desktop` | `crates/mpx-core-rs/tests/conformance.rs`                                       | `apps/desktop/src/syncplay_ws.rs`                                        |
-| Kotlin     | `apps/android/core`                  | `apps/android/core/src/test/kotlin/gg/multiplex/core/ConformanceVectorsTest.kt` | `apps/android/core/src/test/kotlin/gg/multiplex/core/RoomVectorsTest.kt` |
-| Swift      | `apps/apple/Sources/MultiplexCore`   | `apps/apple/Tests/MultiplexCoreTests/ConformanceVectorTests.swift`              | `apps/apple/Tests/MultiplexCoreTests/RoomVectorTests.swift`              |
-| C11        | `packages/mpx-core`                  | `packages/mpx-core/tests/test_mpx_core.c`                                       | `packages/mpx-core/tests/test_mpx_core.c`                                |
+| Core       | Code                                 | Runs `syncplay.vectors.json`                                                    | Runs `room.vectors.json`                                                 | Runs `succession.vectors.json`                           |
+| ---------- | ------------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
+| TypeScript | `apps/web/src/client/syncplay`       | `apps/web/src/client/syncplay/arbiter.test.ts`                                  | `apps/web/src/client/syncplay/room.test.ts`                              | `apps/web/src/client/syncplay/successionVectors.test.ts` |
+| Rust       | `crates/mpx-core-rs`, `apps/desktop` | `crates/mpx-core-rs/tests/conformance.rs`                                       | `apps/desktop/src/syncplay_ws.rs`                                        | not yet                                                  |
+| Kotlin     | `apps/android/core`                  | `apps/android/core/src/test/kotlin/gg/multiplex/core/ConformanceVectorsTest.kt` | `apps/android/core/src/test/kotlin/gg/multiplex/core/RoomVectorsTest.kt` | not yet                                                  |
+| Swift      | `apps/apple/Sources/MultiplexCore`   | `apps/apple/Tests/MultiplexCoreTests/ConformanceVectorTests.swift`              | `apps/apple/Tests/MultiplexCoreTests/RoomVectorTests.swift`              | not yet                                                  |
+| C11        | `packages/mpx-core`                  | `packages/mpx-core/tests/test_mpx_core.c`                                       | `packages/mpx-core/tests/test_mpx_core.c`                                | not yet                                                  |
 
 - `syncplay.vectors.json`: one event for the state machine, and the state and action that must come out.
 - `room.vectors.json`: a short script for a whole session. The server sends real `State` frames, and each step says what the client answers and where that leaves the room. Every client asks to be "alice", and `joinedAs` is the name the server gives it in `Hello`. It starts at `commandId` 0, paused at 0. An `answer` of `null` means that none is needed. Times and positions may be off by 1 ms, because some cores round to whole milliseconds.
+- `succession.vectors.json`: how a room goes on to its next episode. The first groups ask one question each. `openVectors` and `startVectors` are played on a clock that starts at 0:
+  - `openVectors`: `listed` says when a room of somebody else appears in the list, and `members` who is in the current room by now, the viewer included. A room that the client makes is called `mine`, has `startsAt` 1000, and is in the list from then on. With `refusesOthers`, Plex refuses every room for somebody who is not in `friends`. Requests take no time.
+  - `startVectors`: `events` say who sits in the new room from when on, and when the room plays because somebody else started it. `startsAtMs` is when this client starts it, or `null` when it does not.
 - `playback-preferences.vectors.json` and `parity.contract.json` are about other things: the playback settings, and words and frames that no app may use.
 
 `packages/tear` also runs `syncplay.vectors.json`, against a model of its own. `packages/emulate` plays the server and never imports client code.
@@ -27,7 +30,7 @@ Only the TypeScript core was used. The other four have not been in a real room w
 ## Adding a rule
 
 1. Write the rule below, with a name.
-2. Add a case with that name as its `rule`. All five cores read every case in the files, so nothing has to be registered.
+2. Add a case with that name as its `rule`. The cores in the table read every case in a file, so nothing has to be registered. "not yet" in the table means that a core does not run a file so far.
 3. Run the five test suites. A core that fails is wrong, or the rule is not clear yet.
 
 `bun run check` fails when a rule below has no case, when a case names no rule below, or when a test file in the table no longer reads its cases. It cannot notice a rule that nobody wrote down here.
@@ -61,9 +64,23 @@ A client's state is `confirmed` when the server has acknowledged it, and `claime
 - `lost-socket`: when the connection is lost, claims that were never confirmed are undone, back to the last confirmed state. Otherwise the state the server sends after a reconnect would look stale.
 - `leader-election`: of the people present, those who can create a room come first, then the lowest `plexUserId`, then the lowest `deviceId`.
 
+### Going on to the next episode
+
+The item of a Plex room never changes, so the next episode gets a room of its own, with the same people invited. Nobody is in charge: every client works out by itself, from what all of them see, who does what. That only works when all of them have the same rules, or two apps make two rooms.
+
+- `going-seat`: a seat goes on by itself when its name is JSON and has a `deviceName` that is "Multiplex" or begins with "Multiplex" and a space, whichever of our apps it is. Plex's own apps, plain names and names without a `deviceName` stay, and are only invited. The account of a seat is its `userID`, as a string or as a number. Underscores at the end of a name do not belong to the JSON.
+- `turn-order`: the seats that go on by themselves, this one included, have an order: first those whose account made the current room, then the others. Within both, the whole names are compared as text, underscores included, a name before any longer one that begins with it. The first has turn 0. A room's maker is `createdBy`, or else the first of its `users`.
+- `next-room`: a room of the list is the next one when its `sourceUri` names the same server and the same key, with or without the library part, when it is not the current room, and when its `startsAt` is not before that of the current room. A room without `startsAt` counts.
+- `next-room-twins`: when there are several, the oldest by `startsAt` is taken, and of those of one second the one with the lowest `id`. Rooms made by this viewer, by the maker of the current room or by one of its `users` come before all others. The rest of the rooms made by those people are twins, and every client leaves them.
+- `next-room-made`: with turn `n`, a client looks at the list at once and every `lookMs`, for `n * turnMs`, and once more right after. If a look finds the next room, it takes that. If none does, it makes the room for everybody who is in the current one by now. Play Now counts as turn 0. After making one while others go on by themselves, and after finding one while two or more others do, it looks once more `settleMs` later, and takes what `next-room-twins` says then. A look that fails counts as one that found nothing, except the last one before making the room: then none is made, and the viewer is told.
+- `next-room-refused`: when Plex refuses the room (a 4xx answer other than 401 and 429), somebody in it is probably no friend of this viewer. For each other seat that goes on by itself, the client looks for `turnMs` more, because that seat may be allowed to. Then it makes the room for those who are friends, and says who was left out. Any other failure is told to the viewer, who stays in the current room.
+- `room-complete`: the new room is complete when every awaited seat is in it, and every other seat in it that goes on by itself is ready. The awaited ones are those that had a turn in the old room. Underscores at the end of a name do not count here, because the connection to the old room can still hold the name.
+- `next-room-start`: a client waits until its own player is ready, then at most `comeMs` for the room to be complete, then at most `graceMs` for those who came to be ready. Then it takes its turn by `turn-order` among the seats in the new room, waits `startMs` for each seat before it, and starts the room from 0. It stops as soon as the room plays.
+
 ## Shared numbers
 
 - `drift` in `syncplay.vectors.json` holds the numbers of `drift-correction`. `silentLink` in `room.vectors.json` says how long a connection may stay silent before the client asks for a sign of life, and how long it then waits before it gives the connection up. `unansweredClaim` is the time of `claim-timeout`. The tests of every core compare or use them.
+- `times` in `succession.vectors.json` holds the times of the rules for going on.
 - `rotation` holds the numbers for moving a room to its next episode. Rust, Kotlin and Swift read them.
 
 ## Where the apps differ
