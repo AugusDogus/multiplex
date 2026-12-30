@@ -77,6 +77,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Very large libraries in the web app**: the scrollbar covers the whole library from the start, so you can drag it to the middle or to the end and the titles there show up. The app stays quick and light however far you scroll, arrow keys move from poster to poster, and Back finds the film you opened even if the window has another width by then.
 - **One odd title no longer hides the rest in the web app**: when a server sends something about a title that makes no sense, only that detail is missing. Before, it could keep a list, a page or the whole app from opening.
 - **The TV guide** in the web app names its channels on a phone, and its hours scroll sideways, so program titles can be read.
+- **One odd title no longer hides the rest in the desktop app**: when a server sends something about a title, a library or a person that makes no sense, only that detail is missing. Before, it could keep a list, a page or the whole app from opening. Home now says so when its rows cannot be read.
 
 ### Fixed
 

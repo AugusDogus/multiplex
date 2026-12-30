@@ -42,6 +42,8 @@ pub struct Listing {
     /// How many there are in all, which can be more than have arrived.
     pub total: usize,
     pub load: Load,
+    /// How many the server has sent, with those that cannot be shown.
+    sent: usize,
     /// Whether the last of them has arrived.
     is_whole: bool,
     pub(super) request: Arc<()>,
@@ -51,6 +53,7 @@ impl Listing {
     pub(super) fn ready(items: Vec<Metadata>) -> Self {
         Self {
             total: items.len(),
+            sent: items.len(),
             items,
             load: Load::Ready,
             is_whole: true,
@@ -58,12 +61,12 @@ impl Listing {
         }
     }
 
-    pub(super) fn extend(&mut self, page: crate::net::Result<Titles>) {
+    pub(crate) fn extend(&mut self, page: crate::net::Result<Titles>) {
         // A page that fails keeps the titles before it.
         if let Some(page) = self.load.settle(page) {
-            let is_last = page.items.is_empty();
+            self.sent += page.sent;
             self.items.extend(page.items);
-            self.is_whole = is_last || self.items.len() >= page.total;
+            self.is_whole = page.sent == 0 || self.sent >= page.total;
             self.total = page.total.max(self.items.len());
         }
     }
@@ -747,6 +750,7 @@ mod tests {
         assert!(!list.is_empty());
         list.extend(Ok(Titles {
             items: vec![title()],
+            sent: 1,
             total: 200,
         }));
         assert_eq!((list.items.len(), list.total), (1, 200));

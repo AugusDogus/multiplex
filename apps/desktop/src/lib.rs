@@ -18,6 +18,8 @@ mod mcp;
 pub mod metadata;
 pub mod net;
 mod network;
+#[cfg(test)]
+mod odd_answers;
 mod overlays;
 mod play_list;
 pub mod playback;

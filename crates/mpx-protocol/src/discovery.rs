@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::lenient;
+
 /// Transport scheme reported by Plex server discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,13 +24,19 @@ pub enum ConnectionSchemePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConnection {
+    #[serde(deserialize_with = "lenient::name")]
     pub uri: String,
+    #[serde(deserialize_with = "lenient::known_word")]
     pub protocol: ConnectionProtocol,
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub address: String,
-    pub port: u16,
+    #[serde(default, deserialize_with = "lenient::number")]
+    pub port: Option<u16>,
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub local: bool,
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub relay: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub ipv6: bool,
 }
 

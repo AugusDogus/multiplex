@@ -173,6 +173,7 @@ fn a_playlist_that_fails_to_reload_keeps_its_rows() -> TestResult {
     };
     let page = |title: &str| crate::catalog::Page {
         items: vec![Metadata::named(crate::metadata::Kind::Movie, title, title)],
+        sent: 1,
         total: 1,
     };
     let titles = |rt: &rune::Runtime<DesktopState>| -> Vec<String> {

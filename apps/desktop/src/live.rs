@@ -1086,7 +1086,7 @@ impl Worker {
 mod support;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::playback::{MockVideoSurface, PlaybackBackend, PlaybackError, PlaybackTelemetry};
     use mpx_protocol::MediaKind;
@@ -1112,7 +1112,7 @@ mod tests {
         }
     }
 
-    pub(super) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+    pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     /// What the fixture PMS saw, how it answers the next part PUTs, and what the worker reported.
     pub(super) struct Fixture {
@@ -1220,7 +1220,7 @@ mod tests {
 
     /// An account with one empty server, except where `reply` answers a method and path itself.
     /// Serves until the process ends.
-    pub(super) fn plex(
+    pub(crate) fn plex(
         mut reply: impl FnMut(&str, &str) -> Option<(u16, serde_json::Value)> + Send + 'static,
     ) -> std::io::Result<String> {
         use std::io::{BufRead, BufReader, Read, Write};

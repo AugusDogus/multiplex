@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mpx_core_rs::{rank_connections, verify_endpoint};
 use mpx_protocol::{
     ConnectionSchemePolicy, MediaKind, PlexServerResource, ServerConnection, VerifiedEndpoint,
+    lenient,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -159,11 +160,15 @@ pub struct Pin {
 
 #[derive(Clone, Deserialize)]
 pub struct User {
+    #[serde(default, deserialize_with = "lenient::text")]
     pub uuid: Option<String>,
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub id: u64,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub username: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
 }
 
@@ -171,20 +176,28 @@ pub struct User {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Account {
+    #[serde(deserialize_with = "lenient::whole_number")]
     pub id: u64,
+    #[serde(deserialize_with = "lenient::text")]
     pub uuid: Option<String>,
-    #[serde(alias = "title")]
+    #[serde(alias = "title", deserialize_with = "lenient::text")]
     friendly_title: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     username: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     pub email: Option<String>,
+    #[serde(deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
+    #[serde(deserialize_with = "lenient::object")]
     subscription: Option<Subscription>,
+    #[serde(deserialize_with = "lenient::text")]
     subscription_description: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct Subscription {
+    #[serde(deserialize_with = "lenient::flag")]
     active: bool,
 }
 
@@ -213,44 +226,39 @@ impl Account {
 
 #[derive(Clone, Deserialize)]
 pub struct Profile {
+    #[serde(deserialize_with = "lenient::name")]
     pub uuid: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub protected: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
     pub thumb: Option<String>,
-}
-
-pub(crate) fn plex_u64<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<u64, D::Error> {
-    match Value::deserialize(d)? {
-        Value::String(s) => s.parse().map_err(serde::de::Error::custom),
-        value => value
-            .as_u64()
-            .ok_or_else(|| serde::de::Error::custom("expected a nonnegative Plex integer")),
-    }
 }
 
 #[derive(Deserialize)]
 struct Friend {
-    #[serde(rename = "idRaw", deserialize_with = "plex_u64")]
+    #[serde(rename = "idRaw", deserialize_with = "lenient::whole_number")]
     id: u64,
-    #[serde(rename = "id")]
+    #[serde(default, rename = "id", deserialize_with = "lenient::text")]
     uuid: Option<String>,
-    #[serde(rename = "displayName")]
+    #[serde(default, rename = "displayName", deserialize_with = "lenient::text")]
     title: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     username: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text")]
     avatar: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     guest: bool,
 }
 
 #[derive(Deserialize)]
 struct HomeIdentity {
+    #[serde(deserialize_with = "lenient::whole_number")]
     id: u64,
+    #[serde(default, deserialize_with = "lenient::text")]
     uuid: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     guest: bool,
 }
 
@@ -300,18 +308,20 @@ fn friends_xml(xml: &str) -> Result<Vec<Friend>> {
     if !doc.root_element().has_tag_name("MediaContainer") {
         return Err(invalid());
     }
-    doc.root_element()
+    let friends = doc
+        .root_element()
         .children()
-        .filter(|n| n.has_tag_name("User"))
-        .map(|n| {
-            Ok(Friend {
+        .filter(|n| n.has_tag_name("User"));
+    // Somebody without a number cannot be invited.
+    Ok(friends
+        .filter_map(|n| {
+            Some(Friend {
                 guest: matches!(n.attribute("guest"), Some("1" | "true")),
                 uuid: n.attribute("uuid").map(str::to_owned),
                 id: n
                     .attribute("id")
                     .and_then(|v| v.parse().ok())
-                    .filter(|v| *v > 0)
-                    .ok_or_else(invalid)?,
+                    .filter(|v| *v > 0)?,
                 title: n
                     .attribute("title")
                     .filter(|s| !s.is_empty())
@@ -320,7 +330,7 @@ fn friends_xml(xml: &str) -> Result<Vec<Friend>> {
                 avatar: n.attribute("thumb").map(str::to_owned),
             })
         })
-        .collect()
+        .collect())
 }
 
 impl User {
@@ -335,18 +345,35 @@ impl User {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
+    #[serde(deserialize_with = "lenient::name")]
     pub id: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub source_uri: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "members")]
     pub users: Vec<User>,
+    #[serde(default, deserialize_with = "lenient::text")]
     pub syncplay_host: Option<String>,
+    #[serde(default, deserialize_with = "lenient::number")]
     pub syncplay_port: Option<u16>,
     /// The account that made the room.
+    #[serde(default, deserialize_with = "lenient::number")]
     pub created_by: Option<u64>,
     /// When it was made, in seconds.
+    #[serde(default, deserialize_with = "lenient::number")]
     pub starts_at: Option<f64>,
+}
+
+/// Whoever has no name that can be shown is in the room all the same: it must not look abandoned.
+fn members<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<User>, D::Error> {
+    let mut users: Vec<User> = lenient::list(d)?;
+    for user in &mut users {
+        if user.title.is_none() && user.username.is_none() {
+            user.title = Some("Someone".into());
+        }
+    }
+    Ok(users)
 }
 
 impl Room {
@@ -364,19 +391,21 @@ const SHARED_SETTINGS: &str = "/api/v2/user/settings?sharedSettings=1";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PinnedSource {
+    #[serde(deserialize_with = "lenient::name")]
     pub machine_identifier: String,
+    #[serde(deserialize_with = "lenient::name")]
     pub provider_identifier: String,
-    #[serde(rename = "directoryID")]
+    #[serde(rename = "directoryID", deserialize_with = "lenient::name")]
     pub directory_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub key: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub source_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     pub server_friendly_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     pub is_full_owned_server: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -497,18 +526,26 @@ pub(crate) fn room_rating_key<'a>(uri: &'a str, machine_id: &str) -> Result<&'a 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Resource {
+    #[serde(deserialize_with = "lenient::name")]
     client_identifier: String,
-    name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text")]
+    name: Option<String>,
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     provides: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::text_or_empty")]
     product_version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::flag")]
     owned: bool,
+    #[serde(default, deserialize_with = "lenient::text")]
     access_token: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient::list")]
     connections: Vec<ServerConnection>,
 }
+
+/// The devices an account knows, servers among them.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Resources(#[serde(deserialize_with = "lenient::rows")] Vec<Resource>);
 
 const SESSION_IDENTIFIER: &str = "X-Plex-Session-Identifier";
 
@@ -867,7 +904,7 @@ impl Client {
             "/api/v2/user",
             Some(token),
         )?;
-        let mut resources: Vec<Resource> = self.get(
+        let Resources(mut resources) = self.get(
             self.base("https://plex.tv"),
             "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
             Some(token),
@@ -889,7 +926,9 @@ impl Client {
                 continue;
             }
             unique_servers.push(PlexServerResource {
-                name: resource.name,
+                name: resource
+                    .name
+                    .unwrap_or_else(|| resource.client_identifier.clone()),
                 machine_identifier: resource.client_identifier,
                 product_version: resource.product_version,
                 owned: resource.owned,
@@ -1199,9 +1238,13 @@ impl Session {
 
     fn home_users<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         #[derive(Deserialize)]
-        #[serde(untagged)]
+        #[serde(untagged, bound = "T: DeserializeOwned")]
         enum Profiles<T> {
-            Home { users: Vec<T> },
+            Home {
+                #[serde(deserialize_with = "lenient::rows")]
+                users: Vec<T>,
+            },
+            #[serde(deserialize_with = "lenient::rows")]
             List(Vec<T>),
         }
         let (Profiles::Home { users } | Profiles::List(users)) = self.client.get(
@@ -1286,11 +1329,12 @@ impl Session {
         }
         #[derive(Deserialize)]
         struct Data {
-            #[serde(rename = "allFriendsV2")]
+            #[serde(rename = "allFriendsV2", deserialize_with = "lenient::rows")]
             friends: Vec<Connection>,
         }
         #[derive(Deserialize)]
         struct Connection {
+            #[serde(deserialize_with = "lenient::subject")]
             user: Friend,
         }
         let path = if self.client.is_emulator() {
@@ -1530,18 +1574,20 @@ impl Session {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Page {
+            #[serde(default, deserialize_with = "lenient::number")]
             offset: Option<usize>,
+            #[serde(default, deserialize_with = "lenient::number")]
             size: Option<usize>,
+            #[serde(default, deserialize_with = "lenient::number")]
             total_size: Option<usize>,
-            #[serde(default, rename = "Metadata")]
-            items: Vec<crate::catalog::WatchlistItem>,
+            #[serde(default, rename = "Metadata", deserialize_with = "lenient::places")]
+            items: Vec<Option<crate::catalog::WatchlistItem>>,
         }
 
         const PAGE_SIZE: usize = 50;
         const MAX_PAGES: usize = 10;
-        let mut items = Vec::new();
+        let (mut items, mut start) = (Vec::new(), 0);
         for _ in 0..MAX_PAGES {
-            let start = items.len();
             let path = format!(
                 "/library/sections/watchlist/all?X-Plex-Container-Start={start}&X-Plex-Container-Size={PAGE_SIZE}"
             );
@@ -1558,9 +1604,10 @@ impl Session {
             if page.items.is_empty() {
                 break;
             }
-            items.extend(page.items.into_iter().take(PAGE_SIZE * MAX_PAGES - start));
-            if items.len() == PAGE_SIZE * MAX_PAGES
-                || page.total_size.is_none_or(|total| items.len() >= total)
+            let wanted = page.items.into_iter().take(PAGE_SIZE * MAX_PAGES - start);
+            start += wanted.len();
+            items.extend(wanted.flatten());
+            if start == PAGE_SIZE * MAX_PAGES || page.total_size.is_none_or(|total| start >= total)
             {
                 break;
             }
@@ -1838,6 +1885,7 @@ impl Session {
     pub fn rooms(&self) -> Result<Vec<Room>> {
         #[derive(Deserialize)]
         struct Rooms {
+            #[serde(deserialize_with = "lenient::rows")]
             rooms: Vec<Room>,
         }
         let mut rooms = self
@@ -2034,7 +2082,11 @@ mod tests {
         )?;
         assert_eq!(friends[0].name(), "A & B");
         assert_eq!(friends[1].name(), "test");
-        assert!(friends_xml(r#"<MediaContainer><User id="bad"/></MediaContainer>"#).is_err());
+        // Somebody without a number hides nobody else, and what is no list of friends is an error.
+        let odd = r#"<MediaContainer><User id="bad"/><User id="9" title="Lee"/></MediaContainer>"#;
+        let friends: Vec<_> = friends_xml(odd)?.into_iter().map(|f| f.id).collect();
+        assert_eq!(friends, [9]);
+        assert!(friends_xml("<Error/>").is_err());
         Ok(())
     }
     #[test]
