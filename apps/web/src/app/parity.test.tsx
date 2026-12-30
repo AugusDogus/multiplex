@@ -624,9 +624,13 @@ const screens: readonly Screen[] = [
       <SoloPlayer
         client={client}
         server={server}
-        planned={await planned(movie("m1"))}
+        playing={{
+          kind: "Playing",
+          item: movie("m1"),
+          stream: { kind: "Open", planned: await planned(movie("m1")) },
+        }}
         onClose={noop}
-        onPlayNext={() => Promise.resolve(undefined)}
+        onPlayNext={noop}
         onProgressSaved={noop}
       />
     ),

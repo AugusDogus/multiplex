@@ -1,7 +1,8 @@
 /** What is on screen: the page, what is open over it, and what is under way. */
 import { useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
-import type { MediaItem } from "../client/library";
+import type { Channel, MediaItem } from "../client/library";
+import type { Problem } from "../client/problem";
 import type { SyncPlaySession } from "../client/syncplay/session";
 import type { Room as RoomData } from "../client/together";
 import { currentRoute } from "./addressBar";
@@ -20,6 +21,19 @@ export type Joined = {
 /** The page under any item, player or room. */
 export type View = Exclude<Route, { readonly kind: "Item" | "Watch" | "Room" }>;
 
+/** The player, which opens at once: the server may take a while to make the stream. */
+export type PlayerStage = {
+  readonly kind: "Playing";
+  /** As it was listed. The stream comes with everything the server knows. */
+  readonly item: MediaItem;
+  /** Set when this is a channel. */
+  readonly channel?: Channel;
+  readonly stream:
+    | { readonly kind: "Opening" }
+    | { readonly kind: "Failed"; readonly problem: Problem; readonly retry: () => Promise<void> }
+    | { readonly kind: "Open"; readonly planned: Planned };
+};
+
 /** What sits over the view and has its own address (`/item`, `/watch`, `/room`). */
 export type Stage =
   | { readonly kind: "None" }
@@ -33,7 +47,7 @@ export type Stage =
       readonly list?: readonly MediaItem[] | undefined;
       readonly behind?: MediaItem | undefined;
     }
-  | { readonly kind: "Playing"; readonly planned: Planned }
+  | PlayerStage
   /** The whole window for the music that plays; it goes on when this closes. */
   | { readonly kind: "Listening"; readonly ratingKey: string }
   | { readonly kind: "Together"; readonly joined: Joined };
@@ -77,7 +91,7 @@ export function routeOf(view: View, stage: Stage): Route {
     case "Photo":
       return { kind: "Item", ratingKey: stage.photo.ratingKey };
     case "Playing":
-      return { kind: "Watch", ratingKey: stage.planned.item.ratingKey };
+      return { kind: "Watch", ratingKey: stage.item.ratingKey };
     case "Listening":
       return { kind: "Watch", ratingKey: stage.ratingKey };
     case "Together":

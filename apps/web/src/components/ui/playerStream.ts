@@ -46,7 +46,7 @@ export function useStream(
     startAtSeconds,
     autoplay,
   }: {
-    readonly intent: PlaybackIntent;
+    readonly intent: PlaybackIntent | undefined;
     readonly startAtSeconds: number;
     readonly autoplay: boolean;
   },
@@ -67,7 +67,7 @@ export function useStream(
 
   useEffect(() => {
     const el = media.current;
-    if (!el) return;
+    if (!el || intent === undefined) return;
     setFailure(null);
     // A room command, when present, decides play state once metadata loads (`apply`).
     const begin = (atSeconds: number | undefined) =>

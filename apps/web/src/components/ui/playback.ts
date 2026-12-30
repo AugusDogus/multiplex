@@ -41,10 +41,15 @@ function bufferedEnd(el: HTMLMediaElement) {
   return 0;
 }
 
+export const isLive = (intent: PlaybackIntent) => intent.kind === "Hls" && intent.live;
+
 export function usePlayback(
   media: RefObject<HTMLMediaElement | null>,
   options: {
-    readonly intent: PlaybackIntent;
+    /** Absent while the server still makes the stream. */
+    readonly intent: PlaybackIntent | undefined;
+    /** Whether a channel plays. */
+    readonly live?: boolean;
     /** Names what plays: a stream of the same title goes on where the one before it stood. */
     readonly title: string;
     readonly startAtSeconds: number;
@@ -63,7 +68,7 @@ export function usePlayback(
   },
 ) {
   const { intent, startAtSeconds, autoplay, command, speedAllowed } = options;
-  const live = intent.kind === "Hls" && intent.live;
+  const live = intent === undefined ? options.live === true : isLive(intent);
   const [time, setTime] = useState<Clock>({ current: 0, duration: 0, buffered: 0, paused: true });
   /** Which ways a live stream can skip from here. */
   const [skips, setSkips] = useState(SeekRange.skips(undefined, 0));
@@ -171,7 +176,7 @@ export function usePlayback(
 
   function togglePlay() {
     const el = media.current;
-    if (!el) return;
+    if (!el || intent === undefined) return;
     const paused = !el.paused;
     if (paused) el.pause();
     else
@@ -312,6 +317,7 @@ export function usePlayback(
       // A browser that plays HLS itself names no status, so its first failure may be a dropped
       // session. A file can break off before it has begun, when something else of the viewer's
       // stops. `onStreamLost` refuses when the reopened stream fails too.
+      if (intent === undefined) return;
       const mayBeDropped =
         intent.kind === "Hls"
           ? intent.engine === "native" && !intent.live

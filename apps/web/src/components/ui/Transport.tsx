@@ -7,7 +7,7 @@ import type { ArbiterAction } from "../../client/syncplay/arbiter";
 import { BufferReadiness } from "../../client/syncplay/readiness";
 import { useFullscreen } from "./fullscreen";
 import { LiveBar, type LiveProgress } from "./LiveBar";
-import { type PlaybackSample, usePlayback } from "./playback";
+import { isLive, type PlaybackSample, usePlayback } from "./playback";
 import { usePlayerChrome } from "./playerChrome";
 import { usePlayerKeys, usePlayerWheel } from "./playerKeys";
 import type { SyncCommand } from "./playerSync";
@@ -88,7 +88,10 @@ export type TransportHandle = {
 };
 
 export type TransportProps = {
-  readonly intent: PlaybackIntent;
+  /** Absent while the server still makes the stream. */
+  readonly intent: PlaybackIntent | undefined;
+  /** Why there is no stream, when the server would not make one. */
+  readonly problem?: Problem;
   readonly title: string;
   /** Under the title: the episode's name after its number, or a tagline. */
   readonly detail?: { readonly code?: string; readonly text: string };
@@ -183,11 +186,12 @@ export function Transport(props: TransportProps) {
   const { intent } = props;
   const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement>(null);
-  const live = intent.kind === "Hls" && intent.live;
+  const live = intent === undefined ? props.live !== undefined : isLive(intent);
   // Rate changes would fight Watch Together drift correction, so only solo VOD offers them.
   const speedAllowed = props.drift.kind === "Solo" && !live;
   const playback = usePlayback(media, {
     intent,
+    live,
     title: props.title,
     startAtSeconds: props.startAtSeconds,
     autoplay: props.autoplay,
@@ -200,9 +204,18 @@ export function Transport(props: TransportProps) {
     onStreamLost: props.onStreamLost,
     onReadiness: props.onReadiness,
   });
-  const { time, skips, scrub, volume, failure, blocked, togglePlay, seekTo, skip } = playback;
-  const trouble = useTrouble(playback, props.onFlow);
+  const { time, skips, scrub, volume, blocked, togglePlay, seekTo, skip } = playback;
+  const failure = props.problem ?? playback.failure;
+  const isStuck = playback.isStuck && failure === null;
+  const trouble = useTrouble({ isStuck, ended: playback.ended, failure }, props.onFlow);
   const chrome = usePlayerChrome();
+  // Waiting for the server does not use up the time that the controls show.
+  const hasStream = intent !== undefined;
+  const wake = useRef(chrome.wake);
+  wake.current = chrome.wake;
+  useEffect(() => {
+    if (hasStream) wake.current();
+  }, [hasStream]);
   const fullscreen = useFullscreen();
   const upNext = useUpNext(live ? undefined : props.upNext, time, playback.ended);
   const [popover, setPopover] = useState<Popover>("None");
@@ -256,7 +269,8 @@ export function Transport(props: TransportProps) {
   const hasSettings = toggles.length > 0 || settingsGroups.some((g) => g.choices.length > 1);
 
   /** Nothing of the stream is here yet: the bar shows where it will start. */
-  const isOpening = !(time.duration > 0) && !live && failure === null && !blocked;
+  const isOpening =
+    failure === null && !blocked && (intent === undefined || (!live && !(time.duration > 0)));
   /** It starts by itself as soon as it can, which is no pause. */
   const isPaused = time.paused && !(isOpening && props.autoplay && props.command === undefined);
   const positionMs = time.current * 1000;
@@ -489,7 +503,7 @@ export function Transport(props: TransportProps) {
             type="button"
             className={cn(centerButtonClass, "size-20")}
             aria-label={isPaused ? "Play" : "Pause"}
-            disabled={isOpening}
+            disabled={isOpening || intent === undefined}
             onClick={togglePlay}
           >
             <PlayerIcon name={isPaused ? "play" : "pause"} className="size-10" />
@@ -631,7 +645,7 @@ export function Transport(props: TransportProps) {
                 className={iconButtonClass}
                 data-size="large"
                 aria-label={isPaused ? "Play" : "Pause"}
-                disabled={isOpening}
+                disabled={isOpening || intent === undefined}
                 onClick={togglePlay}
               >
                 <PlayerIcon name={isPaused ? "play" : "pause"} className="size-6" />
