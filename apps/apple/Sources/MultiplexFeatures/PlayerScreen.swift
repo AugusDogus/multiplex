@@ -110,6 +110,8 @@ private struct PlayerContent: View {
             }
             VStack(spacing: theme.gap / 2) {
                 if chromeVisible { topBar.transition(.opacity) }
+                // The pages that say it otherwise are behind the player, and a room goes on in here.
+                if app.room.isActive { NoticeBanner().frame(maxWidth: theme.posterWidth * 5) }
                 Spacer(minLength: 0)
                 prompts
                 if chromeVisible { bottomBar.transition(.opacity) }
@@ -397,6 +399,8 @@ private struct PlayerContent: View {
         case let .correcting(rate):
             Label(rate >= 1 ? WatchTogetherCopy.catchingUp : WatchTogetherCopy.easingBack, systemImage: "arrow.triangle.2.circlepath")
                 .foregroundStyle(theme.palette.warning.color)
+        case .gathering:
+            Label(WatchTogetherCopy.gathering, systemImage: "person.2.fill")
         case .reconnecting:
             Label(WatchTogetherCopy.reconnecting, systemImage: "arrow.triangle.2.circlepath")
                 .foregroundStyle(theme.palette.warning.color)
@@ -468,7 +472,8 @@ private struct PlayerContent: View {
             if app.player.shouldShowUpNext, let next = app.player.upNextItem {
                 UpNextCard(
                     episode: next,
-                    countdownSeconds: app.player.upNextCountdownSeconds,
+                    countdownSeconds: app.upNextCountdown,
+                    isOpening: app.room.goingOn.isOpening,
                     onPlay: { app.player.playUpNext() },
                     onDismiss: { app.player.dismissUpNext() }
                 )

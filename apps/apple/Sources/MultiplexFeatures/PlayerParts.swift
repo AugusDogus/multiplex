@@ -139,10 +139,21 @@ struct SkipMarkerPill: View {
     }
 }
 
+/// A spinner in the color of the label around it. A system one is white, as the focused button on Apple TV is.
+struct ButtonSpinner: View {
+    var body: some View {
+        Image(systemName: "progress.indicator")
+            .symbolEffect(.variableColor.iterative, options: .repeating)
+            .accessibilityHidden(true)
+    }
+}
+
 /// The next episode, with a countdown when it starts by itself.
 struct UpNextCard: View {
     let episode: MediaItem
     let countdownSeconds: Int?
+    /// It is on its way, which can take a moment in a room.
+    var isOpening = false
     let onPlay: () -> Void
     let onDismiss: () -> Void
     @Environment(AppModel.self) private var app
@@ -176,11 +187,21 @@ struct UpNextCard: View {
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(2)
                 HStack(spacing: theme.gap / 2) {
-                    Button("Play Now", systemImage: "play.fill", action: onPlay)
-                        .multiplexButton(prominent: true)
-                    Button("Dismiss", systemImage: "xmark", action: onDismiss)
-                        .labelStyle(.iconOnly)
-                        .multiplexButton(shape: .circle)
+                    // Stays a button while it opens, so that focus does not leave the card.
+                    Button { if !isOpening { onPlay() } } label: {
+                        Label {
+                            Text("Play Now")
+                        } icon: {
+                            if isOpening { ButtonSpinner() } else { Image(systemName: "play.fill") }
+                        }
+                    }
+                    .multiplexButton(prominent: true)
+                    .accessibilityLabel(isOpening ? "Opening the next episode" : "Play Now")
+                    if !isOpening {
+                        Button("Dismiss", systemImage: "xmark", action: onDismiss)
+                            .labelStyle(.iconOnly)
+                            .multiplexButton(shape: .circle)
+                    }
                 }
                 .font(theme.font(.caption))
             }
@@ -241,6 +262,19 @@ struct RoomPanel: View {
 }
 
 extension AppModel {
+    /// Seconds until the next episode starts by itself. None while it opens, or when that failed.
+    var upNextCountdown: Int? { room.goingOn == .staying ? player.upNextCountdownSeconds : nil }
+
+    /// What the lobby says once the others have gone on to the next episode.
+    var goneOnHint: String? {
+        room.goingOn.next.map { WatchTogetherCopy.goneOn(to: $0, someoneStayed: room.roster.count > 1) }
+    }
+
+    /// Follow, in the lobby that the others have left.
+    func followRoom() {
+        if let next = room.goingOn.next { room.goOn(to: next, why: .asked) }
+    }
+
     /// Everyone invited to the room, and anyone else who is in it.
     var roomParticipants: [LobbyParticipant] {
         guard let joined = room.room, let user = session?.user else { return [] }

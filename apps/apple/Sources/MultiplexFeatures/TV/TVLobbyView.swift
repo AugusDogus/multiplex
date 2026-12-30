@@ -65,7 +65,7 @@ struct TVLobbyView: View {
         case .reconnecting: WatchTogetherCopy.reconnecting
         case .disconnected: WatchTogetherCopy.disconnectedHint
         case .idle, .connected:
-            LobbyRoster.hint(
+            app.goneOnHint ?? LobbyRoster.hint(
                 participants: people, needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
@@ -73,6 +73,16 @@ struct TVLobbyView: View {
 
     private var actions: some View {
         HStack(spacing: theme.gap / 2) {
+            if app.room.goingOn.next != nil {
+                Button { if !app.room.goingOn.isOpening { app.followRoom() } } label: {
+                    Label {
+                        Text(WatchTogetherCopy.follow)
+                    } icon: {
+                        if app.room.goingOn.isOpening { ButtonSpinner() } else { Image(systemName: "play.fill") }
+                    }
+                }
+                .buttonStyle(TVActionStyle(isMain: true))
+            }
             mainAction
             if app.room.isHost {
                 Button("Invite", systemImage: "person.badge.plus") { app.router.sheet = .roomInvite }

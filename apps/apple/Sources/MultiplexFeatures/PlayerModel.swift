@@ -71,7 +71,7 @@ public final class PlayerModel {
     public private(set) var playbackSpeed: Double = 1.0
     public private(set) var quality: PlaybackQuality = .original
     /// The episode after this one, in its season or the next.
-    private var followingEpisode: MediaItem?
+    private(set) var followingEpisode: MediaItem?
     public var upNextDismissed = false
     public private(set) var upNextPostEndRemaining: Int?
     /// Whether the next episode starts by itself. Remembered between launches.
@@ -88,6 +88,9 @@ public final class PlayerModel {
     public private(set) var sidecarSubtitles: SubtitleTrack?
     public private(set) var isBurningSubtitles = false
     public var isRoomActive = false
+
+    /// Takes the active room along to its next episode, instead of playing that for this viewer alone.
+    @ObservationIgnored var goOnInRoom: (@MainActor (MediaItem, GoOn) -> Void)?
 
     @ObservationIgnored var server: VerifiedServer?
     @ObservationIgnored weak var downloads: DownloadsManager?
@@ -255,7 +258,7 @@ public final class PlayerModel {
 
     /// Shows the Up Next card during credits, within the last 30 seconds, or right after ending.
     public var shouldShowUpNext: Bool {
-        guard !isRoomActive, !upNextDismissed, upNextItem != nil, case let .video(item) = presentation, item.playable != .live else {
+        guard !upNextDismissed, upNextItem != nil, case let .video(item) = presentation, item.playable != .live else {
             return false
         }
         if upNextPostEndRemaining != nil || controller.state.status == .ended {
@@ -271,8 +274,10 @@ public final class PlayerModel {
 
     /// Loads a Watch Together room's item paused at `atMs`, where the room is. The room, not
     /// personal resume state or autoplay, decides where playback is; `RoomModel` applies it.
-    /// - Parameter presenting: Whether the player opens now, or stays behind the room's lobby.
-    func prepareForRoom(_ item: MediaItem, atMs: UInt64, presenting: Bool) {
+    /// - Parameters:
+    ///   - presenting: Whether the player opens now, or stays behind the room's lobby.
+    ///   - keepsQuality: Whether it follows by itself on what played, with the quality picked there.
+    func prepareForRoom(_ item: MediaItem, atMs: UInt64, presenting: Bool, keepsQuality: Bool = false) {
         if let previous = snapshotCurrentTimeline(), previous.item.ratingKey != item.ratingKey {
             flushStopped(previous)
         }
@@ -286,7 +291,7 @@ public final class PlayerModel {
         resetTrackSwitchState()
         activeDownloadKey = nil
         sidecarSubtitles = nil
-        startAtDefaultQuality(on: server)
+        if !keepsQuality { startAtDefaultQuality(on: server) }
         start(item, presentation: .video(item), resumeAtMs: atMs, autoplay: false)
         isFullScreen = presenting
         updateRemoteControls(for: item)
@@ -1091,9 +1096,13 @@ public final class PlayerModel {
         cancelUpNextCountdown()
     }
 
-    /// Plays what the viewer queued next, else the following episode.
+    /// Plays what the viewer queued next, else the following episode. In a room everybody goes along.
     public func playUpNext() {
         guard let next = upNextItem else { return }
+        if isRoomActive {
+            goOnInRoom?(next, .asked)
+            return
+        }
         if queuedVideo != nil {
             playQueued(at: 0)
         } else {
@@ -1660,8 +1669,9 @@ public final class PlayerModel {
                 if snapshot.isWatched { onWatched?(item) }
                 flushStopped(snapshot)
             }
-            if upNextItem != nil, !upNextDismissed, !isRoomActive {
-                startUpNextPostEndCountdown()
+            if let next = upNextItem, !upNextDismissed {
+                // A room counted down before the end, and whoever stays there waits for nobody.
+                if !isRoomActive { startUpNextPostEndCountdown() } else if autoPlaysNextEpisode { goOnInRoom?(next, .due) }
             }
             // Nothing follows, and there is no player open to say so on.
             if isMinimized, upNextCountdownTask == nil { stop() }

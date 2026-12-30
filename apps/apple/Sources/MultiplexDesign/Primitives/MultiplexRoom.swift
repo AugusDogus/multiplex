@@ -60,7 +60,7 @@ public struct MultiplexRoom: View {
     private var isDisconnected: Bool {
         switch sync {
         case .disconnected, .reconnecting: true
-        case .solo, .inSync, .correcting: false
+        case .solo, .inSync, .correcting, .gathering: false
         }
     }
 
@@ -140,6 +140,10 @@ public struct MultiplexRoom: View {
             Label(rate >= 1 ? "Catching up" : "Easing back", systemImage: "arrow.triangle.2.circlepath")
                 .font(theme.font(.caption).weight(.medium))
                 .foregroundStyle(theme.palette.warning.color)
+        case .gathering:
+            Label("Starts when the others are here", systemImage: "person.2.fill")
+                .font(theme.font(.caption).weight(.medium))
+                .foregroundStyle(theme.palette.textSecondary.color)
         case .reconnecting:
             Label("Reconnecting", systemImage: "arrow.triangle.2.circlepath")
                 .font(theme.font(.caption).weight(.medium))

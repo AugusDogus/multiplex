@@ -348,6 +348,13 @@ struct ParityTogetherTests {
         #expect(!body.contains("leave"))
     }
 
+    @Test func theLobbySaysWhereTheOthersHaveGone() throws {
+        let next = try JSONDecoder().decode(MediaItem.self, from: Data(#"{"ratingKey":"204","key":"/library/metadata/204","type":"episode","title":"Orbit 2","parentIndex":1,"index":2}"#.utf8))
+        let code = try #require(next.episodeCode)
+        #expect(WatchTogetherCopy.goneOn(to: next, someoneStayed: false) == "The others have gone on to \(code).")
+        #expect(WatchTogetherCopy.goneOn(to: next, someoneStayed: true) == "Others have gone on to \(code).")
+    }
+
     @Test func startingBeforeTheVideoHasLoadedHereKeepsTheRoomsPlace() {
         let room = SyncplayMachine(localDeviceID: "augie", commandID: 3, paused: true, positionMs: 60_000, lastUpdateMs: 0)
         func start(_ player: PlayerReading?) -> UInt64 { WatchTogether.startPositionMs(player: player, room: room, nowMs: 5_000) }

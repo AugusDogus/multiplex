@@ -212,6 +212,10 @@ public final class AppModel {
         room.onRoomServer = { [weak self] server in
             await self?.switchServer(server)
         }
+        room.onNotice = { [weak self] problem in
+            if let problem { self?.presentNotice(problem) } else { self?.dismissNotice() }
+        }
+        player.goOnInRoom = { [weak self] next, why in self?.room.goOn(to: next, why: why) }
         room.onJoined = { [weak self] in self?.router.showLobby() }
         room.onLeft = { [weak self] in self?.router.closeLobby() }
         connectivity.onReconnect = { [weak self] in
