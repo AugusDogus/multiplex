@@ -34,7 +34,7 @@ test("a library that cannot be read says once that the server is gone, and fills
   await click(movies);
   await until(isGone("Haus"), "nothing says that Haus is gone");
   expect(banner()).toContain("It may still be starting.");
-  expect(banner()).toContain("What is missing here comes as soon as it answers.");
+  expect(banner()).toContain("What is missing here comes as soon as it is back.");
   // The page is a skeleton, and says nothing of its own.
   expect(says()).toEqual(["Cannot reach Haus"]);
   expect(page()).not.toContain("Could not load");
@@ -143,7 +143,7 @@ test("the page of a title waits for its server after a reload, and opens when it
   await pause(100);
   expect(window.location.pathname).toBe("/item/301");
   expect(says()).toEqual(["Cannot reach Haus"]);
-  expect(banner()).toContain("What is missing here comes as soon as it answers.");
+  expect(banner()).toContain("What is missing here comes as soon as it is back.");
   servers.haus.mode = "Up";
   await press("Try Again");
   await until(() => document.querySelector("main h1") !== null, "the title did not open");

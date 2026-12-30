@@ -146,7 +146,7 @@ fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() ->
     for words in [
         "Cannot reach Haus",
         "It does not answer.",
-        "What is missing here comes as soon as it answers.",
+        "What is missing here comes as soon as it is back.",
         "Trying again in 3 s",
         "Choose Server",
     ] {
