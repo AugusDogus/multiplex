@@ -18,7 +18,12 @@ import { type Channel, Library, type LiveStream, type MediaItem } from "../clien
 import { type PlaybackIntent, Quality, type TrackDelivery } from "../client/playback";
 import { Preferences } from "../client/playbackPreferences";
 import { type Described, Problem } from "../client/problem";
-import { Progress, type ProgressEvent, type ProgressState } from "../client/progress";
+import {
+  Progress,
+  type ProgressEvent,
+  type ProgressReport,
+  type ProgressState,
+} from "../client/progress";
 import { Farewells } from "../client/farewells";
 import { Markers, Streams } from "../client/streams";
 import { type SubtitlePlan, Subtitles } from "../client/subtitles";
@@ -73,6 +78,7 @@ import { usePictures } from "./pictures";
 import { RoomNewsLine, useRoomNews } from "./RoomNewsLine";
 import { Route } from "./router";
 import { preloadEngine } from "./preloadEngine";
+import { UnsentPlaces } from "./unsentPlaces";
 import { runCancellable, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
@@ -223,7 +229,9 @@ export function prepare(
   // While the server plans, rather than after.
   return Effect.sync(() => preloadEngine(item.type)).pipe(
     Effect.andThen(full),
-    Effect.flatMap((loaded) => {
+    Effect.flatMap((answer) => {
+      // The place that the server is still to hear of is where the viewer was.
+      const loaded = UnsentPlaces.onto(server, answer);
       const atSeconds = options.atSeconds?.() ?? Library.resumeMs(loaded) / 1000;
       if (loaded.type === "movie" || loaded.type === "episode")
         return planPreferred(client, server, loaded, options.quality, atSeconds);
@@ -316,31 +324,65 @@ export function useProgress(
   const sending = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef({ client, server, item, notices });
   latest.current = { client, server, item, notices };
-
-  const dispatch = useCallback((event: ProgressEvent) => {
-    const current = latest.current;
-    if (!Library.tracksProgress(current.item)) return Promise.resolve();
-    const { next, reports } = Progress.step(state.current, event);
-    state.current = next;
-    for (const report of reports)
-      sending.current = sending.current.then(async () => {
-        const result = await runResult(
-          current.client.timeline(current.server, {
-            ratingKey: current.item.ratingKey,
-            key: current.item.key,
-            ...report,
-          }),
-        );
-        if (Result.isSuccess(result)) current.notices.settle("Progress");
-        else
-          current.notices.remind("Progress", {
-            text: "Your place is not being saved right now. Playback continues, and Multiplex keeps trying.",
-            details: result.failure.detail ?? result.failure.message,
-          });
-      });
-    if (event.kind === "Stopped" && reports.length > 0) Farewells.add(sending.current);
-    return sending.current;
+  /** The last place that the server took from here, by the title it was in. */
+  const reported = useRef<{ readonly ratingKey: string; readonly timeMs: number }>(undefined);
+  const ended = useRef(() => {});
+  /** While it plays, the server hears of it from here and nowhere else. */
+  const begin = useCallback(() => {
+    ended.current();
+    ended.current = UnsentPlaces.playing();
   }, []);
+  useEffect(() => {
+    begin();
+    return () => ended.current();
+  }, [begin]);
+  const keep = useCallback((of: typeof latest.current, report: ProgressReport, nowMs: number) => {
+    const { current: last } = reported;
+    UnsentPlaces.keep(of.server, of.item, {
+      timeMs: report.timeMs,
+      durationMs: report.durationMs,
+      watchedAtMs: nowMs,
+      reportedMs: last?.ratingKey === of.item.ratingKey ? last.timeMs : undefined,
+    });
+  }, []);
+
+  const dispatch = useCallback(
+    (event: ProgressEvent) => {
+      const current = latest.current;
+      if (!Library.tracksProgress(current.item)) return Promise.resolve();
+      const { next, reports } = Progress.step(state.current, event);
+      state.current = next;
+      for (const report of reports) {
+        const isLast = report.state === "stopped";
+        if (isLast) keep(current, report, event.nowMs);
+        sending.current = sending.current.then(async () => {
+          const result = await runResult(
+            current.client.timeline(current.server, {
+              ratingKey: current.item.ratingKey,
+              key: current.item.key,
+              ...report,
+            }),
+          );
+          if (Result.isSuccess(result)) {
+            const { ratingKey } = current.item;
+            reported.current = { ratingKey, timeMs: report.timeMs };
+            UnsentPlaces.arrived(current.server, ratingKey, event.nowMs);
+            current.notices.settle("Progress");
+          } else {
+            if (!isLast) keep(current, report, event.nowMs);
+            current.notices.remind("Progress", {
+              text: "Your place is not being saved right now. Playback continues, and Multiplex keeps trying.",
+              details: result.failure.detail ?? result.failure.message,
+            });
+          }
+        });
+      }
+      if (event.kind === "Stopped" && reports.length > 0) Farewells.add(sending.current);
+      if (event.kind === "Stopped") ended.current();
+      return sending.current;
+    },
+    [keep],
+  );
 
   const onSample = useCallback(
     (sample: PlaybackSample) => {
@@ -369,7 +411,8 @@ export function useProgress(
   /** Reports afresh: the viewer closed the player of a room, and comes back to it. */
   const restart = useCallback(() => {
     state.current = Progress.initial;
-  }, []);
+    begin();
+  }, [begin]);
   // Leaving by any route (close, next episode, sign out) ends the server session.
   useEffect(
     () => () => {
@@ -384,25 +427,25 @@ export function useProgress(
         flush: () => {
           const current = latest.current;
           if (!Library.tracksProgress(current.item)) return;
-          const { next, reports } = Progress.step(state.current, {
-            kind: "Stopped",
-            nowMs: Date.now(),
-          });
+          const nowMs = Date.now();
+          const { next, reports } = Progress.step(state.current, { kind: "Stopped", nowMs });
           state.current = next;
-          for (const report of reports)
-            // The page is going away; there is no one left to show the outcome to.
+          for (const report of reports) {
+            // The page is going away, and may never hear whether this arrives: the next one asks.
+            keep(current, report, nowMs);
             void current.client.timelineOnExit(current.server, {
               ratingKey: current.item.ratingKey,
               key: current.item.key,
               ...report,
             });
+          }
         },
         // Restored from the back/forward cache: playback goes on, so reporting starts afresh.
         resume: () => {
           state.current = Progress.initial;
         },
       }),
-    [],
+    [keep],
   );
   return { onSample, stop, handOver, restart };
 }

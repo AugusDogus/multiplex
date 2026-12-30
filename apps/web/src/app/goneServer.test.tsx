@@ -1,6 +1,9 @@
 /** What the app does while a server is stopped, and once it is back. */
 import { expect, test } from "bun:test";
+import { Effect } from "effect";
+import { Storage } from "./storage";
 import { testApp } from "./testApp";
+import { UnsentPlaces } from "./unsentPlaces";
 
 const {
   act,
@@ -131,4 +134,35 @@ test("the page of a title waits for its server after a reload, and opens when it
   await until(() => document.querySelector("main h1") !== null, "the title did not open");
   await until(() => banner() === undefined, "the banner does not go");
   expect(window.location.pathname).toBe("/item/301");
+});
+
+test("the place in a film that was closed while its server was away gets there afterwards", async () => {
+  servers.account.accessToken = () => servers.token;
+  const { client } = servers;
+  await openHome();
+  const haus = app.account?.current()?.catalog.server;
+  if (haus === undefined) throw new Error("Haus is not open.");
+  const film = await Effect.runPromise(client.details(haus, "101"));
+  UnsentPlaces.keep(haus, film, {
+    timeMs: 45_000,
+    durationMs: film.duration ?? 0,
+    watchedAtMs: Date.now(),
+    reportedMs: undefined,
+  });
+  servers.haus.mode = 503;
+  await reload("/");
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  servers.haus.mode = "Up";
+  await press("Try Again");
+  await until(() => !UnsentPlaces.has(haus), "the place was not sent");
+  expect((await Effect.runPromise(client.details(haus, "101"))).viewOffset).toBe(45_000);
+});
+
+test("signing out leaves no place behind, not even that of the film that closes with it", async () => {
+  await openHome();
+  await press("Play First Light");
+  await until(() => document.querySelector("video") !== null, "the player did not open");
+  await act(async () => app.account?.signOut());
+  await pause(50);
+  expect(Storage.unsentPlaces()).toBeNull();
 });

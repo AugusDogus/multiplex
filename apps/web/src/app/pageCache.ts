@@ -248,6 +248,10 @@ export function makePageCache(now?: () => number, reach: Reachability = alwaysTh
       if (Result.isSuccess(page)) noteList(listKey, index, page.success);
       return page;
     },
+    /** Puts every title in every copy through `change`. */
+    changeItems: (change: (item: MediaItem) => MediaItem) => {
+      for (const store of withItems) store.changeItems(change);
+    },
     /** A title was marked: every copy of it, of what it holds and of what holds it says so. */
     mark: (marked: MediaItem, watched: boolean) => {
       for (const store of withItems)

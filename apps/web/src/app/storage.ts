@@ -125,6 +125,7 @@ const keys = {
   speed: "mpx.speed",
   chosenTracks: "mpx.chosenTracks",
   captionSize: "mpx.captionSize",
+  unsentPlaces: "mpx.unsentPlaces",
 } as const;
 
 function read(key: string) {
@@ -208,6 +209,9 @@ export const Storage = {
   },
   captionSize: (): CaptionSize => CaptionSize.parse(read(keys.captionSize)) ?? CaptionSize.standard,
   saveCaptionSize: (size: CaptionSize) => write(keys.captionSize, size),
+  /** What `UnsentPlaces` keeps, as it wrote it. */
+  unsentPlaces: () => read(keys.unsentPlaces),
+  saveUnsentPlaces: (places: string | null) => write(keys.unsentPlaces, places),
   /** Machine identifier of the server last browsed, which the next start opens. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
@@ -271,11 +275,12 @@ export const Storage = {
   },
   /** Sign-out, a rejected token or a profile switch: the snapshot no longer describes the truth. */
   clearCachedCatalog: () => write(keys.catalog, null),
-  /** Sign-out: the sign-in, its server choice and its catalog snapshot all go together. */
+  /** Sign-out: the sign-in, its server choice, its catalog snapshot and its places go together. */
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);
     write(keys.remembered, null);
     write(keys.catalog, null);
+    write(keys.unsentPlaces, null);
   },
 } as const;

@@ -1,6 +1,6 @@
 /** The account: signing in, reaching its server, and the catalog that came back. */
 import { Result } from "effect";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { VerifiedServer } from "../client/discovery";
@@ -40,6 +40,7 @@ import { Route } from "./router";
 import { runCancellable, runResult } from "./run";
 import { makeServerWatch } from "./serverWatch";
 import { Storage } from "./storage";
+import { UnsentPlaces } from "./unsentPlaces";
 import type { Notices } from "./useNotice";
 
 /**
@@ -58,6 +59,12 @@ export type Edits = {
 /** Plex has approved the PIN before it sends the viewer back, so the wait is only for its answer. */
 const comeBackMs = 2_000;
 
+/** Nothing of the account stays in this browser, nor what a player that closes now has to say. */
+function forget() {
+  UnsentPlaces.of(undefined);
+  Storage.forget();
+}
+
 export function useAccount(page: Page, notices: Notices) {
   const [screen, setScreen] = useState<Screen>(boot);
   /** What the server or Plex left out of the pages, apart from anything the viewer did. */
@@ -72,6 +79,10 @@ export function useAccount(page: Page, notices: Notices) {
   const latest = useRef<Ready | undefined>(undefined);
   latest.current = screen.kind === "Ready" ? screen.ready : undefined;
   const [edits] = useState<Edits>(() => ({ pins: 0, watchlist: 0, removed: new Set() }));
+
+  // Before a page asks where the viewer was in a title.
+  const viewer = latest.current?.session.user.uuid;
+  useLayoutEffect(() => UnsentPlaces.of(viewer), [viewer]);
 
   /** A server that was opened, as it is known now. */
   const openedServer = (machineIdentifier: string) => {
@@ -131,7 +142,7 @@ export function useAccount(page: Page, notices: Notices) {
   function reject() {
     leave();
     watch.stop();
-    Storage.forget();
+    forget();
     setScreen({ kind: "Connect", error: rejectedSignIn });
   }
 
@@ -415,7 +426,7 @@ export function useAccount(page: Page, notices: Notices) {
       leave();
       reach.current?.stop();
       watch.stop();
-      Storage.forget();
+      forget();
       write(Route.home, "replace");
       notices.clear();
       setMissing(null);
