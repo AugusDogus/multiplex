@@ -1819,7 +1819,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun plan(h: Home, item: MediaItem, tunedId: String? = null): QueueEntry? {
-        // HLS starts at offset 0 so the player timeline is absolute; the engine seeks to the resume point.
+        // Where it starts is for the player to say, once it opens the stream.
         val planned = PlaybackPlanner.plan(graph.identity, h.server, item, decoders, 0, Viewport(1f, 1f), _quality.value, tunedId = tunedId)
         return when (planned) {
             is PlexResult.Err -> {

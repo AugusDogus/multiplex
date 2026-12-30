@@ -298,12 +298,21 @@ object PlaybackPlanner {
         return url.newBuilder().setPathSegment(last, "decision").build().toString()
     }
 
-    /** Whether [streamUrl] is a film or an episode whose video the server may send as it is, in pieces the playlist does not describe well. */
-    fun mayCopyVideo(streamUrl: String): Boolean {
-        val url = streamUrl.toHttpUrlOrNull() ?: return false
-        return url.encodedPath.endsWith("/video/:/transcode/universal/start.m3u8") && url.queryParameter("directStream") == "1" &&
-            url.queryParameter("path")?.startsWith(TUNED_SESSIONS) == false
+    /** [streamUrl], prepared by the server from [positionMs] on. What it does not make while it plays, and a live channel, stays as it is. */
+    fun preparedFrom(streamUrl: String, positionMs: Long): String {
+        val url = streamUrl.toHttpUrlOrNull()?.takeIf(::isPrepared) ?: return streamUrl
+        // The playlist lists the whole title on the same clock all the same, so positions stay what they are.
+        return url.newBuilder().setQueryParameter("offset", (maxOf(0, positionMs) / 1_000).toString()).build().toString()
     }
+
+    /** Whether the pieces of the stream at [streamUrl] tell their place in the film, which the playlist does not describe well for video that is sent as it is. */
+    fun tellsFilmTime(streamUrl: String): Boolean {
+        val url = streamUrl.toHttpUrlOrNull() ?: return false
+        return isPrepared(url) && url.encodedPath.endsWith("/video/:/transcode/universal/start.m3u8") && url.queryParameter("session") != null
+    }
+
+    private fun isPrepared(url: HttpUrl): Boolean =
+        url.encodedPath.endsWith("/:/transcode/universal/start.m3u8") && url.queryParameter("path")?.startsWith(TUNED_SESSIONS) == false
 
     /**
      * The selected subtitle a transcode of [item] must burn in: any embedded track (PGS, VobSub,

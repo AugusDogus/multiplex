@@ -106,9 +106,6 @@ class RoomFollower(
     private var holding = false
     private var rate = 1.0
 
-    /** Whether the video has opened. That takes more requests than a jump, and about twice the time or more. */
-    private var opened = false
-
     private val longestHoldMs get() = maxOf(MAX_HOLD_MS, costs.leadMs(loads = true))
 
     private val active get() = (engine.status.value as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == ratingKey }
@@ -166,12 +163,10 @@ class RoomFollower(
         val status = active ?: return
         if (status.error != null) return end()
         if (status.buffering) return
-        val opens = !opened
-        opened = true
         val landed = jump?.takeIf { it.hasLanded(status, elapsedMs()) } ?: return catchUp(status)
         jump = null
         val tookMs = elapsedMs() - landed.atMs
-        landed.loads?.let { costs.took(if (opens) tookMs / 2 else tookMs, it) }
+        landed.loads?.let { costs.took(tookMs, it) }
         val room = room ?: return
         if (room.paused || status.paused) return
         if (hold(status.positionAt(elapsedMs()), room.projectedPositionMs(wallMs()))) return

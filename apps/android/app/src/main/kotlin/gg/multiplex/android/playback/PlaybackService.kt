@@ -100,7 +100,11 @@ class PlaybackService : MediaSessionService() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setEnableDecoderFallback(true)
         val http = DefaultHttpDataSource.Factory()
-        val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec -> spec.also { decide(http, it) } }
+        val places = QueuedPlaces()
+        val openings = Openings(places)
+        val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
+            spec.withUri(openings.of(spec.uri)).also { decide(http, it) }
+        }
         val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(StreamSources(sources))
             // Without the keyframe before the playhead, a skip to a place before the next one can decode
@@ -113,7 +117,7 @@ class PlaybackService : MediaSessionService() {
         // A hold keeps every track, and goes on from the very picture it stood at.
         player.scrubbingModeParameters = ScrubbingModeParameters.Builder().setDisabledTrackTypes(emptySet()).build()
         val recovery = StreamRecovery(SystemClock::elapsedRealtime)
-        val places = QueuedPlaces()
+        openings.follow(player)
         player.addListener(object : Player.Listener {
             override fun onCues(cueGroup: CueGroup) {
                 PlaybackCueBridge.publishCues(
@@ -131,8 +135,7 @@ class PlaybackService : MediaSessionService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 transcodes.transition(mediaItem?.mediaId)
                 if (mediaItem == null) return
-                val place = mediaItem.mediaMetadata.extras?.getLong(PLACE) ?: 0
-                places.enter(mediaItem.mediaId, place, loaded = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)?.let(player::seekTo)
+                places.enter(mediaItem.mediaId, mediaItem.placeMs, loaded = reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)?.let(player::seekTo)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -165,7 +168,7 @@ class PlaybackService : MediaSessionService() {
         PlaybackCueBridge.bufferedPositionMs = player::getBufferedPosition
         // Tapping the media notification brings back the one activity, wherever it was left.
         val app = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, player).setSessionActivity(app).setCallback(Holds(player)).build()
+        session = MediaSession.Builder(this, ForeseenPlayer(player, openings)).setSessionActivity(app).setCallback(Holds(player)).build()
     }
 
     /**
@@ -250,3 +253,6 @@ class PlaybackService : MediaSessionService() {
         const val PLACE = "place"
     }
 }
+
+/** Where the title goes on from once the queue gets to it. */
+internal val MediaItem.placeMs: Long get() = mediaMetadata.extras?.getLong(PlaybackService.PLACE) ?: 0

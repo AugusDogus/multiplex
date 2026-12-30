@@ -82,6 +82,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android phones and TV: a film, an episode or a spoken book that the server converts starts sooner when it goes on in the middle. So it does after a change of quality or audio, and when you join a room that is far along.
 - Android phones and TV: a video this device fails to play goes on by itself, converted by your server, instead of stopping with an error.
 - Android phones and TV: Original quality keeps HEVC, 4K and HDR video and surround sound when only the file format or the sound has to be converted.
 - Android phones and TV: a film or an episode that goes on in the middle shows its captions, Skip Intro and place at the right time, and stays in step in a room, also when the server sends its video as it is.

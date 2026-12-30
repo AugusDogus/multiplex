@@ -71,7 +71,7 @@ class PieceClock(private val extractors: HlsExtractorFactory = DefaultHlsExtract
     }
 }
 
-/** Media3's own sources, but for streams whose video may be sent as it is: those go by [PieceClock]. */
+/** Media3's own sources, but for films and episodes the server converts: those go by [PieceClock]. */
 @OptIn(UnstableApi::class)
 class StreamSources(private val data: DataSource.Factory) : MediaSource.Factory by DefaultMediaSourceFactory(data) {
     private val usual = DefaultMediaSourceFactory(data)
@@ -79,7 +79,7 @@ class StreamSources(private val data: DataSource.Factory) : MediaSource.Factory 
 
     override fun createMediaSource(item: MediaItem): MediaSource {
         val stream = item.localConfiguration
-        if (stream == null || !PlaybackPlanner.mayCopyVideo(stream.uri.toString())) return usual.createMediaSource(item)
+        if (stream == null || !PlaybackPlanner.tellsFilmTime(stream.uri.toString())) return usual.createMediaSource(item)
         val video = copied.createMediaSource(item)
         val files = stream.subtitleConfigurations.map { subtitleFile(data, it) }
         return if (files.isEmpty()) video else MergingMediaSource(video, *files.toTypedArray())

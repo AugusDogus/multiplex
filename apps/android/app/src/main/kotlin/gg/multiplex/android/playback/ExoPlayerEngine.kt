@@ -49,8 +49,9 @@ import java.util.concurrent.ExecutionException
 /**
  * Media3 ExoPlayer through a `MediaController` bound to [PlaybackService]. HLS items are tagged
  * `application/x-mpegURL` so the HLS source is used even with `?waitForSegments=1` query strings.
- * Plans start HLS at offset 0 and seek to the resume point, so positions are always absolute
- * media-timeline positions and backward seeks before the resume point stay inside the playlist.
+ * Plans start HLS at offset 0 and the player starts at the resume point, so positions are always absolute
+ * media-timeline positions and backward seeks before the resume point stay inside the playlist. The
+ * server is told of that point when the stream opens, see [Openings].
  */
 class ExoPlayerEngine(private val context: Context) : PlaybackEngine {
     private val _status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
