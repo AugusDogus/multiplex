@@ -29,9 +29,14 @@ data class Room(
     val syncplayHost: String? = null,
     val syncplayPort: Int? = null,
     val users: List<RoomUser> = emptyList(),
-    /** The account that made the room; live Plex only. */
+    /** The account that made the room. */
     val createdBy: Long? = null,
+    /** When it was made, in whole seconds. */
+    val startsAt: Long? = null,
 ) {
+    /** Who made the room. Where nothing says so, they are listed first. */
+    val hostId: Long? get() = createdBy ?: users.firstOrNull()?.id
+
     /**
      * A room that everybody but the account [userId] has left. Plex keeps listing it to them until they leave
      * too, or it expires. In one that somebody else made there is nothing to join any more.

@@ -58,6 +58,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.GoingOn
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.playback.PlaybackStatus
@@ -183,10 +184,12 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     var scrub by remember(status.nowPlaying.ratingKey) { mutableStateOf<Scrub?>(null) }
     val latest by rememberUpdatedState(status)
 
-    // In a room everyone plays the room's item, so nothing personal follows it.
-    val prompt = playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next.takeUnless { synced }) } ?: PlayerPrompt.None
-    val countdown = (autoPlay as? AutoPlay.Countdown)?.takeUnless { synced }
-    val prompts = promptItems(prompt, countdown ?: AutoPlay.Idle)
+    val goingOn by viewModel.goingOn.collectAsStateWithLifecycle()
+    val opening = (goingOn as? GoingOn.Opening)?.next
+    val ending = playing?.next?.takeIf { synced && GoingOn.isEnding(status) }?.let(PlayerPrompt::UpNext)
+    val prompt = ending ?: playing?.let { PlayerPrompt.at(it.item, status.positionMs, status.durationMs, it.next) } ?: PlayerPrompt.None
+    val countdown = autoPlay as? AutoPlay.Countdown
+    val prompts = if (opening != null) emptyList() else promptItems(prompt, countdown ?: AutoPlay.Idle)
     val below = belowPlayer(playing?.item, server, synced, viewModel, nav) {
         scrub = null
         focus.go(FocusSpot(SCRUBBER, SCRUBBER))
@@ -281,7 +284,8 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
         if (room != null) Fade(controls || status.paused, Modifier.align(Alignment.TopEnd)) { RoomChip(room, viewModel) }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
             SubtitleOverlay(cues, Modifier.align(Alignment.CenterHorizontally).padding(bottom = if (controls) Tv.half else Tv.safeX))
-            Prompt(prompt, countdown, prompts, viewModel, Modifier.padding(end = Tv.inset, bottom = if (controls) Tv.half else Tv.inset))
+            val corner = Modifier.padding(end = Tv.inset, bottom = if (controls) Tv.half else Tv.inset)
+            if (opening != null) OpeningNext(opening, corner) else Prompt(prompt, countdown, prompts, viewModel, corner)
             Fade(controls) {
                 Column(
                     Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Multiplex.palette.canvas.copy(alpha = 0f), Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity)))).padding(top = Tv.gap, bottom = Tv.safeY),
@@ -474,6 +478,18 @@ internal fun Scrubber(status: PlaybackStatus.Active, live: LiveView?, scrub: Scr
             }
         }
         Text("-${formatClock((duration - at).coerceAtLeast(0))}", style = type.titleSmall, color = palette.textSecondary, maxLines = 1)
+    }
+}
+
+/** The next episode on its way, which can take a moment in a room. Back calls it off, with the player. */
+@Composable
+private fun OpeningNext(next: MediaItem, modifier: Modifier) {
+    Row(modifier.width(Tv.panel).background(Multiplex.palette.surface2, Tv.panelShape).padding(Tv.gap).semantics(mergeDescendants = true) { contentDescription = "Opening the next episode" }, Arrangement.spacedBy(Tv.gap), Alignment.CenterVertically) {
+        BusySpinner(Modifier.size(Tv.gap))
+        Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+            Text("Up Next", style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary)
+            Text(listOfNotNull(episodeNumber(next), next.title).joinToString(" · "), style = MaterialTheme.typography.titleMedium, color = Multiplex.palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

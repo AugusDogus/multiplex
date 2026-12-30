@@ -25,14 +25,24 @@ object SeatName {
     fun isStructured(name: String): Boolean = name.startsWith("{")
 
     /** The Plex account in [name], if it says. */
-    fun account(name: String): Long? {
+    fun account(name: String): Long? = text(name, "userID")?.toLongOrNull()
+
+    /**
+     * Whether the seat goes on to the next episode by itself, as every app of ours does. They join as
+     * "Multiplex Android", "Multiplex Web" and so on, and consoles as "Multiplex".
+     */
+    fun goesOn(name: String): Boolean = text(name, "deviceName")?.let { it == "Multiplex" || it.startsWith("Multiplex ") } == true
+
+    /** [name] without the underscores SyncPlay appends to one already taken. */
+    fun bare(name: String): String = name.trimEnd('_')
+
+    private fun text(name: String, key: String): String? {
         if (!isStructured(name)) return null
         val identity = try {
-            // SyncPlay appends underscores to a name already taken.
-            PlexJson.parseToJsonElement(name.trimEnd('_'))
+            PlexJson.parseToJsonElement(bare(name))
         } catch (_: SerializationException) {
             return null
         }
-        return ((identity as? JsonObject)?.get("userID") as? JsonPrimitive)?.content?.toLongOrNull()
+        return ((identity as? JsonObject)?.get(key) as? JsonPrimitive)?.content
     }
 }

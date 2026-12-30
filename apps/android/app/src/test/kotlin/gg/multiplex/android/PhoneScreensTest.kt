@@ -121,6 +121,15 @@ class PhoneScreensTest {
     }
 
     @Test
+    fun `Up Next shows that the room is on its way to the next episode, and cannot be pressed twice`() {
+        val next = MediaItem("3", "/library/metadata/3", "episode", "Freedom Day", parentIndex = 1, index = 2)
+        compose.setContent { MultiplexTheme { UpNextCard(next, seconds = null, onDismiss = {}, onPlay = {}, isOpening = true) } }
+        compose.onNodeWithContentDescription("Opening the next episode").assertExists()
+        compose.onAllNodesWithText("Play Now").assertCountEquals(0)
+        compose.onAllNodesWithText("Dismiss").assertCountEquals(0)
+    }
+
+    @Test
     fun `the player's room panel says who is here, and has Invite and Leave`() {
         val you = PlexUser(37, "u37", "augie", "Augie")
         val room = Room("r1", "Heat", users = listOf(RoomUser(37, "Augie"), RoomUser(81, "Sam"), RoomUser(82, "Robin")))

@@ -49,7 +49,7 @@ private fun playerSettings(viewModel: AppViewModel): PlayerSettings? {
         quality = quality.takeIf { !now.nowPlaying.live && !now.nowPlaying.local },
         speed = now.rate.toDouble().takeIf { personal },
         tracks = tracks,
-        autoPlay = autoPlay.takeIf { personal },
+        autoPlay = autoPlay.takeIf { personal || item?.type == "episode" },
     )
 }
 

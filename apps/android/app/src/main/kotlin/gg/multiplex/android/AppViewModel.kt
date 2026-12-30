@@ -48,6 +48,7 @@ import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
+import gg.multiplex.core.net.map
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.DownloadTicket
@@ -75,9 +76,14 @@ import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayEvent
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
+import gg.multiplex.core.together.GoOn
+import gg.multiplex.core.together.NextRoom
+import gg.multiplex.core.together.NextRoomTimes
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.SeatName
+import gg.multiplex.core.together.Seated
 import gg.multiplex.core.together.SourceUri
+import gg.multiplex.core.together.Succession
 import gg.multiplex.tokens.MultiplexTokens
 import java.util.Locale
 import java.util.UUID
@@ -99,6 +105,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -201,6 +208,8 @@ sealed interface TogetherState {
         val itemRatingKey: String?,
         // Whether this account made the room. The roster does not say: a successful create does, or live Plex naming the creator.
         val hosting: Boolean,
+        /** Whether the viewer came here from the episode before, as the others do. */
+        val arriving: Boolean = false,
     ) : TogetherState
 }
 
@@ -382,6 +391,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** What Auto Play is about to do for the playing episode. */
     private val _autoPlay = MutableStateFlow<AutoPlay>(AutoPlay.Idle)
     val autoPlay: StateFlow<AutoPlay> = _autoPlay.asStateFlow()
+
+    /** What this viewer does about the next episode of the room they are in. */
+    private val _goingOn = MutableStateFlow<GoingOn>(GoingOn.Staying)
+    val goingOn: StateFlow<GoingOn> = _goingOn.asStateFlow()
+
+    /** What is under way there, until the player closes or the room is left. */
+    private var goingOnJob: Job? = null
+
+    /** Whether the player shows. In a room's lobby nobody is taken along to the next episode. */
+    private val playerShown = MutableStateFlow(false)
 
     /** The episode whose Up Next was cancelled, or already followed, so it is not offered twice. */
     private var autoPlaySettled: String? = null
@@ -1478,7 +1497,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _autoPlay.value = AutoPlay.Idle
     }
 
-    fun playNext(next: MediaItem) {
+    /** Plays [next], and takes the room along when its episode is what plays. */
+    fun playNext(next: MediaItem) = playNext(next, GoOn.Asked)
+
+    private fun playNext(next: MediaItem, why: GoOn) {
+        val room = _together.value as? TogetherState.InRoom
+        if (room != null && isPlayingRoomMedia(room)) return goOn(room, next, why)
         val server = playbackServer ?: return
         autoPlaySettled = _playing.value?.item?.ratingKey
         _autoPlay.value = AutoPlay.Idle
@@ -1487,16 +1511,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * In a room everyone plays the room's item, so nothing starts by itself there. Auto Play decides
-     * about the show's next episode, not about what the viewer queued.
+     * Auto Play decides about the show's next episode, not about what the viewer queued. In a room it
+     * takes along whoever has the player open.
      */
     private fun stepAutoPlay(status: PlaybackStatus, playing: PlayingDetails?, enabled: Boolean) {
         val active = status as? PlaybackStatus.Active
         val room = _together.value as? TogetherState.InRoom
         val current = playing?.takeIf { it.item.ratingKey == active?.nowPlaying?.ratingKey }
-        val allowed = (enabled || videoQueue.value.isNotEmpty()) && current != null && current.item.ratingKey != autoPlaySettled && active?.error == null && (room == null || !isPlayingRoomMedia(room))
+        val allowed = (enabled || videoQueue.value.isNotEmpty()) && current != null && current.item.ratingKey != autoPlaySettled && active?.error == null && (room == null || !isPlayingRoomMedia(room) || playerShown.value)
         val step = AutoPlay.at(current?.next, active?.positionMs ?: 0, active?.durationMs, allowed)
-        if (step is AutoPlay.PlayNow) playNext(step.next) else _autoPlay.value = step
+        if (step is AutoPlay.PlayNow) playNext(step.next, GoOn.Due) else _autoPlay.value = step
     }
 
     // Queue
@@ -2060,12 +2084,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         roomsJob?.cancel()
         closeRoom()
         videoQueue.value = emptyList()
-        val url = when (val resolved = graph.together.syncplayUrl(room)) {
-            is PlexResult.Err -> return run { notify(resolved.error) }
-            is PlexResult.Ok -> resolved.value
+        val session = when (val seat = seatIn(h, room, item)) {
+            is PlexResult.Err -> return run { notify(seat.error) }
+            is PlexResult.Ok -> seat.value
         }
-        if (home?.scope != h.scope) return
-        val session = SyncPlaySession(
+        val (inside, following) = take(TogetherState.InRoom(room, session, item?.ratingKey, hosting), media)
+        inside.launch {
+            // The room is open; connecting to SyncPlay shows in the room itself.
+            _roomRequest.value = null
+            val connected = session.connect()
+            // Prepare the room's item paused; the room, not personal resume state, decides where to play. Opened
+            // anywhere else, the player would have to load that place before it could leave it.
+            if (media != null) {
+                playbackRequests.open(Opening.Title(media.item.ratingKey)) {
+                    startAtDefaultQuality(media.server)
+                    val startMs = if (session.hasAuthoritativeState) following.startMs(session.state.value.machine) else 0
+                    play(media.item, listOf(media.item), autoPlay = false, startMs = startMs, server = media.server)
+                    if (connected is PlexResult.Ok) rejoinTimeline(session)
+                }?.join()
+            }
+            if (connected is PlexResult.Err) notify(connected.error)
+        }.join()
+    }
+
+    /** A seat in [room] for the player of [item], not connected yet. */
+    private fun seatIn(h: Home, room: Room, item: MediaItem?): PlexResult<SyncPlaySession> = graph.together.syncplayUrl(room).map { url ->
+        SyncPlaySession(
             SyncPlayOptions(
                 url = url,
                 // Live SyncPlay never receives the Plex token; only the emulator checks membership.
@@ -2078,8 +2122,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
             localPositionMs = { WatchTogether.measuredPositionMs(engine.status.value, item?.ratingKey, SystemClock.elapsedRealtime()) },
         )
-        val inRoom = TogetherState.InRoom(room, session, item?.ratingKey, hosting)
-        if (media != null) _roomMedia.value += room.id to media
+    }
+
+    /** Makes [inRoom] the room this device is in, and keeps the player with it for as long as it is. */
+    private fun take(inRoom: TogetherState.InRoom, media: RoomMedia?): Pair<CoroutineScope, RoomFollower> {
+        val session = inRoom.session
+        if (media != null) _roomMedia.value += inRoom.room.id to media
         _together.value = inRoom
         // Leaving cancels all of this: a video still loading must not open, nor its room be joined, afterwards.
         val inside = CoroutineScope(viewModelScope.coroutineContext + Job(viewModelScope.coroutineContext[Job]))
@@ -2101,22 +2149,137 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        inside.launch {
-            // The room is open; connecting to SyncPlay shows in the room itself.
-            _roomRequest.value = null
-            val connected = session.connect()
-            // Prepare the room's item paused; the room, not personal resume state, decides where to play. Opened
-            // anywhere else, the player would have to load that place before it could leave it.
-            if (media != null) {
-                playbackRequests.open(Opening.Title(media.item.ratingKey)) {
-                    startAtDefaultQuality(media.server)
-                    val startMs = if (session.hasAuthoritativeState) following.startMs(session.state.value.machine) else 0
-                    play(media.item, listOf(media.item), autoPlay = false, startMs = startMs, server = media.server)
-                    if (connected is PlexResult.Ok) rejoinTimeline(session)
-                }?.join()
+        if (media != null) {
+            inside.launch { goAlong(inRoom, media) }
+            inside.launch { noticeGone(inRoom, media) }
+        }
+        return inside to following
+    }
+
+    // The next episode of a room
+
+    /** Tells whether the player shows. Closing it calls off a next episode that is still on its way. */
+    fun showPlayer(shown: Boolean) {
+        playerShown.value = shown
+        if (!shown) stay()
+    }
+
+    private fun stay() {
+        goingOnJob?.cancel()
+        goingOnJob = null
+        _goingOn.value = GoingOn.Staying
+    }
+
+    /**
+     * Takes this viewer to the room of [next], which this seat or another one makes. They stay where they are
+     * until it is there and its video too, so a failure leaves them in a room that works.
+     */
+    private fun goOn(from: TogetherState.InRoom, next: MediaItem, why: GoOn) {
+        val h = home ?: return
+        val server = _roomMedia.value[from.room.id]?.server ?: return
+        if (goingOnJob?.isActive == true) return
+        cancelAutoPlay()
+        // What went wrong before no longer holds.
+        if (_goingOn.value is GoingOn.Failed) dismissNotice()
+        _goingOn.value = GoingOn.Opening(next)
+        goingOnJob = viewModelScope.launch {
+            var seat: SyncPlaySession? = null
+            var isTaken = false
+            fun failed(error: PlexError) {
+                _goingOn.value = GoingOn.Failed(next)
+                notify("The next episode did not open for the room, and you are still in this one.", error)
             }
-            if (connected is PlexResult.Err) notify(connected.error)
-        }.join()
+            try {
+                val snapshot = from.session.state.value
+                val seated = Seated(from.room, snapshot.seats.keys.toList(), snapshot.machine.localDeviceId)
+                // Before anybody has left for the next one.
+                val awaited = Succession.others(seated.names, seated.own)
+                val opened = when (val found = nextRoom(h).open(seated, next, SourceUri(server.machineIdentifier, next.key), why)) {
+                    is PlexResult.Err -> return@launch failed(found.error)
+                    is PlexResult.Ok -> found.value
+                }
+                val session = when (val made = seatIn(h, opened.room, next)) {
+                    is PlexResult.Err -> return@launch failed(made.error)
+                    is PlexResult.Ok -> made.value
+                }
+                seat = session
+                val connected = session.connect()
+                if (connected is PlexResult.Err) return@launch failed(connected.error)
+                val startMs = follower?.takeIf { session.hasAuthoritativeState }?.startMs(session.state.value.machine) ?: 0
+                play(next, listOf(next), autoPlay = false, startMs = startMs, server = server)
+                if ((engine.status.value as? PlaybackStatus.Active)?.nowPlaying?.ratingKey != next.ratingKey) {
+                    // Why it does not play has been said already.
+                    _goingOn.value = GoingOn.Failed(next)
+                    return@launch
+                }
+                isTaken = true
+                arrive(h, from.room, opened, session, RoomMedia(server, next), awaited)
+            } finally {
+                if (!isTaken) seat?.close()
+            }
+        }
+    }
+
+    /** The video of the next episode is in the player: moves to its room, and leaves the one before it. */
+    private fun arrive(h: Home, before: Room, opened: NextRoom.Opened, session: SyncPlaySession, media: RoomMedia, awaited: List<String>) {
+        goingOnJob = null
+        roomsJob?.cancel()
+        closeRoom()
+        videoQueue.value = emptyList()
+        val room = opened.room
+        val inRoom = TogetherState.InRoom(room, session, media.item.ratingKey, hosting = room.hostId == h.session.user.id, arriving = true)
+        val (inside, _) = take(inRoom, media)
+        rejoinTimeline(session)
+        inside.launch {
+            if (NextRoom.awaitStart(session.state, { session.hasAuthoritativeState }, room, awaited)) play(inRoom, 0)
+        }
+        if (opened.leftOut.isNotEmpty()) {
+            notify("${opened.leftOut.joinToString()} could not be invited to this episode, because Plex did not let you. Somebody who is friends with them on Plex has to start it for them.")
+        }
+        graph.appScope.launch(Dispatchers.Main.immediate) {
+            val left = graph.together.leave(h.session, before.id)
+            if (left is PlexResult.Err && home?.scope == h.scope) notify("The room of the last episode is still in your list.", left.error)
+        }
+    }
+
+    private fun nextRoom(h: Home) = NextRoom(AccountRooms(h.session, graph.together, graph.friends))
+
+    /** The room that others have made for the next episode of [room], if they have. A look that fails finds none. */
+    private suspend fun lookForNext(room: TogetherState.InRoom, media: RoomMedia, next: MediaItem): Room? {
+        val h = home ?: return null
+        return nextRoom(h).look(room.room, SourceUri(media.server.machineIdentifier, next.key)).valueOrNull()
+    }
+
+    private fun nextOf(room: TogetherState.InRoom): MediaItem? = playing.value?.takeIf { it.item.ratingKey == room.itemRatingKey }?.next
+
+    /**
+     * With Auto Play on, goes along when somebody goes on while Up Next is up here too, and when the room has
+     * played out while this player still loads.
+     */
+    private suspend fun goAlong(room: TogetherState.InRoom, media: RoomMedia) {
+        while (true) {
+            delay(NextRoomTimes().lookMs)
+            val details = _playing.value?.takeIf { it.item.ratingKey == room.itemRatingKey } ?: continue
+            val next = details.next ?: continue
+            val dismissed = autoPlaySettled == details.item.ratingKey && _goingOn.value !is GoingOn.Failed
+            if (dismissed || !playerShown.value || !autoPlayEnabled.value || goingOnJob?.isActive == true) continue
+            val machine = room.session.state.value.machine
+            val durationMs = (engine.status.value as? PlaybackStatus.Active)?.durationMs ?: details.item.duration
+            val roomMs = machine.projectedPositionMs(System.currentTimeMillis())
+            val isOver = _goingOn.value !is GoingOn.Failed && room.session.hasAuthoritativeState && !machine.paused && GoingOn.isOver(roomMs, durationMs)
+            val positionMs = (engine.status.value as? PlaybackStatus.Active)?.positionMs ?: roomMs
+            val hasOthers = Succession.others(room.session.state.value.seats.keys, machine.localDeviceId).isNotEmpty()
+            if (isOver || (hasOthers && GoingOn.isOffered(details.item, next, positionMs, durationMs) && lookForNext(room, media, next) != null)) goOn(room, next, GoOn.Due)
+        }
+    }
+
+    /** Offers to follow while this viewer sits in the lobby. Whoever goes on leaves the room, so one less in it can mean that. */
+    private suspend fun noticeGone(room: TogetherState.InRoom, media: RoomMedia) {
+        combine(room.session.state.map { it.seats.size }.distinctUntilChanged(), playerShown, playing.map { nextOf(room) }.distinctUntilChanged()) { _, shown, next -> next.takeUnless { shown } }
+            .collectLatest { next ->
+                if (goingOnJob?.isActive == true) return@collectLatest
+                _goingOn.value = if (next != null && lookForNext(room, media, next) != null) GoingOn.LeftBehind(next) else GoingOn.Staying
+            }
     }
 
     /** The lobby's Reconnect, for a link that dropped and did not come back by itself. */
@@ -2180,7 +2343,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = room.session.state.value
         if (WatchTogether.start(snapshot.link) != RoomStart.Ready) return
         val position = WatchTogether.startPositionMs(snapshot, engine.status.value, room.itemRatingKey, System.currentTimeMillis(), SystemClock.elapsedRealtime())
-        when (val sent = room.session.setPaused(false, position)) {
+        play(room, position)
+    }
+
+    /** Plays [room] for everyone in it. */
+    private fun play(room: TogetherState.InRoom, positionMs: Long) {
+        when (val sent = room.session.setPaused(false, positionMs)) {
             is PlexResult.Err -> notify(sent.error)
             is PlexResult.Ok -> if (isPlayingRoomMedia(room)) engine.play()
         }
@@ -2205,6 +2373,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Gives up the seat only. The room stays among this account's rooms, to come back to. */
     private fun closeRoom(): Room? {
         val current = _together.value as? TogetherState.InRoom ?: return null
+        stay()
         roomScope?.cancel()
         follower?.end()
         follower = null

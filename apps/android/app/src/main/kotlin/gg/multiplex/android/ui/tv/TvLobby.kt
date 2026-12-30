@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.GoingOn
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomStart
@@ -33,14 +34,18 @@ import gg.multiplex.android.Seat
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.WatchTogether
 import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.FOLLOW
+import gg.multiplex.android.ui.screens.nextOutOfReach
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.tokens.MultiplexTokens
 
-/** The lobby's actions in order: a dropped room is rejoined first, only a room with a video can be started, and Plex lets only the host invite. */
-internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean, hosting: Boolean): List<String> = listOfNotNull(
+/** The lobby's actions in order: a dropped room is rejoined first, only a room with a video can be started, and Plex lets only the host invite.
+ * Following those who [haveGoneOn] to the next episode comes first. */
+internal fun lobbyActions(start: RoomStart, playing: Boolean, hasVideo: Boolean, hosting: Boolean, haveGoneOn: Boolean = false): List<String> = listOfNotNull(
+    FOLLOW.takeIf { haveGoneOn },
     when {
         start == RoomStart.Reconnect -> "Reconnect"
         !hasVideo -> null
@@ -63,8 +68,10 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
     val playing = snapshot.link == LinkState.Open && !snapshot.machine.paused
     val people = Seat.of(room.room, snapshot, home.session.user, (friends as? Remote.Loaded)?.value.orEmpty())
     val start = WatchTogether.start(snapshot.link)
-    val hint = WatchTogether.lobbyHint(start, people, playing)
-    val actions = lobbyActions(start, playing, hasVideo = shown != null, hosting = room.hosting)
+    val goingOn by viewModel.goingOn.collectAsStateWithLifecycle()
+    val following = nextOutOfReach(goingOn)
+    val hint = following?.let { next -> WatchTogether.goneOnHint(next, snapshot.seats.size > 1) } ?: WatchTogether.lobbyHint(start, people, playing)
+    val actions = lobbyActions(start, playing, hasVideo = shown != null, hosting = room.hosting, haveGoneOn = following != null)
     val stage = shown?.let { TvStage.of(it.server, it.item, page = true) } ?: TvStage(null, room.room.title.ifBlank { WATCH_TOGETHER }, summary = "This room's video is not available to you, so playback cannot open here.")
     OnStage(stage)
     val openPlayer = {
@@ -81,7 +88,8 @@ internal fun TvLobbyPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                         "Invite" -> TvButton(spot, action, { nav.openPanel(TvPanel.Invite) }, icon = Icons.Default.PersonAdd)
                         "Leave" -> TvButton(spot, action, viewModel::leaveRoom, icon = Icons.AutoMirrored.Filled.Logout)
                         "Reconnect" -> TvButton(spot, action, viewModel::reconnectRoom, icon = Icons.Default.Refresh)
-                        "Start" -> TvButton(spot, action, viewModel::startRoom, icon = Icons.Default.PlayArrow, busy = start == RoomStart.Connecting)
+                        FOLLOW -> TvButton(spot, action, { following?.let(viewModel::playNext) }, icon = Icons.Default.PlayArrow, busy = goingOn is GoingOn.Opening)
+                        "Start" -> TvButton(spot, action, { viewModel.startRoom(); if (room.arriving) openPlayer() }, icon = Icons.Default.PlayArrow, busy = start == RoomStart.Connecting)
                         else -> TvButton(spot, action, openPlayer, icon = Icons.Default.PlayArrow)
                     }
                 }
