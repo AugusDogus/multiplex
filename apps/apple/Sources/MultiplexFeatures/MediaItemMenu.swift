@@ -99,6 +99,10 @@ private struct DownloadMenuItems: View {
             Button("Resume Download", systemImage: "arrow.down.circle") {
                 if let entry { app.downloads.retryDownload(key: entry.key) }
             }
+        case .removed?:
+            Button("Download Again", systemImage: "arrow.down.circle") {
+                if let entry { app.downloads.retryDownload(key: entry.key) }
+            }
         case nil:
             if item.playable == .video || item.playable == .audio, let server = app.server {
                 Button("Download", systemImage: "arrow.down.circle") {

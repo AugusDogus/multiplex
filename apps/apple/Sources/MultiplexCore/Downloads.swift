@@ -8,17 +8,23 @@ public enum DownloadStatus: Codable, Sendable, Equatable {
     case downloading(progress: Double)
     case completed(fileName: String, byteCount: Int64)
     case failed(message: String)
+    /// It was here, until the system took the file away to make room. Only Apple TV does that.
+    case removed
 
     /// How much of it is done, while it is under way.
     public var progress: Double? {
         switch self {
         case let .queued(progress), let .preparing(progress), let .downloading(progress): progress
-        case .completed, .failed: nil
+        case .completed, .failed, .removed: nil
         }
     }
 
+    /// Whether it takes the viewer to get it, or to get it again.
     public var isFailed: Bool {
-        if case .failed = self { true } else { false }
+        switch self {
+        case .failed, .removed: true
+        case .queued, .preparing, .downloading, .completed: false
+        }
     }
 
     /// Where the copy stands, in the words every screen uses. `wait` is what holds it up.
@@ -31,6 +37,7 @@ public enum DownloadStatus: Codable, Sendable, Equatable {
         case .downloading: return "\(wait?.summary ?? "Downloading"), \(percent)"
         case .completed: return "Downloaded to this device"
         case let .failed(message): return message
+        case .removed: return "Apple TV removed this to make room. Download it again to watch it offline."
         }
     }
 }
@@ -45,6 +52,39 @@ public enum DownloadWait: Sendable, Equatable {
         case .network: "Waiting for a network"
         case .server: "Waiting for your Plex server"
         }
+    }
+}
+
+/// What is remembered of a download apart from its file and all that belongs to it. An Apple TV gives an app
+/// next to no room that the system does not clear, so this is only what names the title and finds it again.
+public struct DownloadRecord: Codable, Sendable, Equatable {
+    /// The settings of an app on Apple TV may hold 500 kB, and it is ended at 1 MB.
+    public static let limit = 200_000
+
+    public let key: DownloadKey
+    public let serverName: String?
+    public let item: MediaItem
+    public let addedAt: Date
+    /// Whether the whole file was there.
+    public let wasComplete: Bool
+
+    public init(key: DownloadKey, serverName: String?, item: MediaItem, addedAt: Date, wasComplete: Bool) {
+        self.key = key
+        self.serverName = serverName
+        self.item = item.outlined()
+        self.addedAt = addedAt
+        self.wasComplete = wasComplete
+    }
+
+    /// As many as there is room for, the newest first.
+    public static func encoded(_ records: [DownloadRecord]) -> Data? {
+        var records = records.sorted { $0.addedAt > $1.addedAt }
+        while !records.isEmpty {
+            guard let data = try? JSONEncoder().encode(records) else { return nil }
+            if data.count <= limit { return data }
+            records.removeLast(max(1, records.count / 10))
+        }
+        return nil
     }
 }
 

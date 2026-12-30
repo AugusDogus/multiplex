@@ -117,6 +117,9 @@ pictures beside them. What was not used for the longest time goes first, and sig
 written to either: the last account with its servers' tokens is in the Keychain. The system's own web cache is off,
 because it stores addresses with their tokens.
 
+Downloads are in Application Support on iPhone and iPad. On Apple TV everything beyond 500 kB of settings has to be the
+system's to clear, so they are in Caches there, and a record in the settings names those the system took.
+
 ## Known gaps
 
 - EPG grid filters (`beginsAt<`, `endsAt>`) follow Plex's filter syntax but are only exercised

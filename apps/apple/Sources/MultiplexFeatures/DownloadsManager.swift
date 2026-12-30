@@ -32,9 +32,10 @@ public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Stores verified Plex media parts under `Application Support/Multiplex/Downloads/`
-/// scoped strictly by `(profileUUID, serverMachineIdentifier, ratingKey)`, plus
-/// persisted offline playback resume positions flushed on reconnect. `DownloadQueue.swift` fetches them.
+/// Stores verified Plex media parts under `Application Support/Multiplex/Downloads/`, and on Apple TV under
+/// `Caches/Multiplex/Downloads/`: everything an app keeps there has to be the system's to clear while the app
+/// is not running. They are told apart by `(profileUUID, serverMachineIdentifier, ratingKey)`. It also keeps
+/// the places in what was watched, until their servers know them. `DownloadQueue.swift` fetches the files.
 @MainActor
 @Observable
 public final class DownloadsManager {
@@ -78,7 +79,12 @@ public final class DownloadsManager {
 
     init(context: PlexContext) {
         self.context = context
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        #if os(tvOS)
+        let place = FileManager.SearchPathDirectory.cachesDirectory
+        #else
+        let place = FileManager.SearchPathDirectory.applicationSupportDirectory
+        #endif
+        let base = FileManager.default.urls(for: place, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = base
             .appendingPathComponent("Multiplex", isDirectory: true)
@@ -89,6 +95,7 @@ public final class DownloadsManager {
         self.progressURL = dir.appendingPathComponent("offline-progress.json", isDirectory: false)
         ensureDirectoryExists()
         loadManifest()
+        noticeRemovedFiles()
         loadPendingProgress()
         removeStrayParts()
         openQueue()
@@ -269,10 +276,14 @@ public final class DownloadsManager {
         do {
             let data = try Data(contentsOf: manifestURL)
             let decoded = try JSONDecoder().decode([Entry].self, from: data)
+            #if os(tvOS)
+            allEntries = decoded
+            #else
             allEntries = decoded.filter { entry in
                 guard case let .completed(fileName, _) = entry.status else { return true }
                 return FileManager.default.fileExists(atPath: downloadsDirectory.appendingPathComponent(fileName, isDirectory: false).path)
             }
+            #endif
         } catch {
             // Pre-scoping manifests without profileUUID/serverMachineIdentifier are intentionally not loaded
             // so restricted profiles never inherit unscoped items.
@@ -281,7 +292,43 @@ public final class DownloadsManager {
         }
     }
 
+    #if os(tvOS)
+    private static let recordsKey = "gg.multiplex.downloads.records"
+    private static let progressKey = "gg.multiplex.downloads.progress"
+    #endif
+
+    /// Says so of every download whose file the system took to make room, also when it took the list of them.
+    func noticeRemovedFiles() {
+        #if os(tvOS)
+        if allEntries.isEmpty, let data = UserDefaults.standard.data(forKey: Self.recordsKey),
+           let records = try? JSONDecoder().decode([DownloadRecord].self, from: data) {
+            allEntries = records.map {
+                Entry(key: $0.key, serverName: $0.serverName, item: $0.item, status: $0.wasComplete ? .removed : .queued(progress: 0), addedAt: $0.addedAt)
+            }
+        }
+        var hasLost = false
+        for (index, entry) in allEntries.enumerated() {
+            guard case let .completed(fileName, _) = entry.status,
+                  !FileManager.default.fileExists(atPath: downloadsDirectory.appendingPathComponent(fileName, isDirectory: false).path)
+            else { continue }
+            allEntries[index].status = .removed
+            hasLost = true
+        }
+        if hasLost { saveManifest() }
+        #endif
+    }
+
     func saveManifest() {
+        #if os(tvOS)
+        let records = allEntries.map { entry in
+            let wasComplete = switch entry.status {
+            case .completed, .removed: true
+            case .queued, .preparing, .downloading, .failed: false
+            }
+            return DownloadRecord(key: entry.key, serverName: entry.serverName, item: entry.item, addedAt: entry.addedAt, wasComplete: wasComplete)
+        }
+        UserDefaults.standard.set(DownloadRecord.encoded(records), forKey: Self.recordsKey)
+        #endif
         do {
             ensureDirectoryExists()
             let data = try JSONEncoder().encode(allEntries)
@@ -292,6 +339,11 @@ public final class DownloadsManager {
     }
 
     private func loadPendingProgress() {
+        #if os(tvOS)
+        // Not with the files: a place must outlast them.
+        pendingProgress = UserDefaults.standard.data(forKey: Self.progressKey)
+            .flatMap { try? JSONDecoder().decode([OfflinePlaybackProgress].self, from: $0) } ?? []
+        #else
         guard FileManager.default.fileExists(atPath: progressURL.path) else { return }
         do {
             let data = try Data(contentsOf: progressURL)
@@ -300,9 +352,13 @@ public final class DownloadsManager {
             Self.log.error("Failed to read offline playback progress: \(error.localizedDescription, privacy: .public)")
             pendingProgress = []
         }
+        #endif
     }
 
     private func savePendingProgress() {
+        #if os(tvOS)
+        UserDefaults.standard.set(try? JSONEncoder().encode(pendingProgress), forKey: Self.progressKey)
+        #else
         do {
             ensureDirectoryExists()
             let data = try JSONEncoder().encode(pendingProgress)
@@ -310,6 +366,7 @@ public final class DownloadsManager {
         } catch {
             Self.log.error("Failed to save offline playback progress: \(error.localizedDescription, privacy: .public)")
         }
+        #endif
     }
 
     /// What arrived just as the app was ended, and was never matched to its download.

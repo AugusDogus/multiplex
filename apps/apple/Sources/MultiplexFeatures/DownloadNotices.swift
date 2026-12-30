@@ -78,7 +78,7 @@ final class DownloadNotices: NSObject {
         case let .failed(message):
             content.title = "Download failed"
             content.body = message
-        case .queued, .preparing, .downloading: return
+        case .queued, .preparing, .downloading, .removed: return
         }
         content.sound = .default
         post(content, as: entry.id)

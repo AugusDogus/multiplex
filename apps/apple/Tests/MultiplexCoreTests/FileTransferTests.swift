@@ -38,6 +38,30 @@ import Testing
         #expect(!version(nil, nil).goesOn(with: version(nil, nil, 500)))
     }
 
+    /// The most an app on Apple TV may keep for good is little, and going over it ends the app.
+    @Test func whatIsLeftOfADownloadNamesItAndStaysSmall() throws {
+        let summary = String(repeating: "long ", count: 400)
+        let json = #"{"ratingKey":"7","key":"/library/metadata/7","type":"movie","title":"Heat","year":1995,"thumb":"/t/1","duration":100000,"summary":"\#(summary)","#
+            + #""Media":[{"id":1,"Part":[{"id":2,"key":"/library/parts/2/file.mkv"}]}]}"#
+        let item = try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+        #expect(item.firstPart != nil)
+        let records = (0..<900).map { number in
+            DownloadRecord(
+                key: DownloadKey(profileUUID: "u", serverMachineIdentifier: "haus", ratingKey: "\(number)"), serverName: "Haus", item: item,
+                addedAt: Date(timeIntervalSince1970: Double(number)), wasComplete: true
+            )
+        }
+        let few = try JSONDecoder().decode([DownloadRecord].self, from: #require(DownloadRecord.encoded(Array(records.prefix(3)))))
+        #expect(few.map(\.key.ratingKey) == ["2", "1", "0"])
+        #expect(few[0].item.title == "Heat" && few[0].item.year == 1995 && few[0].item.firstPart == nil && few[0].item.summary == nil)
+        let data = try #require(DownloadRecord.encoded(records))
+        #expect(data.count <= DownloadRecord.limit)
+        #expect(try JSONDecoder().decode([DownloadRecord].self, from: data).first?.key.ratingKey == "899")
+        #expect(DownloadStatus.removed.isFailed && DownloadStatus.removed.progress == nil)
+        #expect(DownloadStatus.removed.summary(waitingFor: .server).contains("Download it again"))
+        #expect(DownloadRecord.encoded([]) == nil)
+    }
+
     @Test func aFileIsJudgedByAllItsAnswers() {
         func whole(_ version: FileVersion) -> FileAnswer { FileAnswer(isWhole: true, version: version) }
         func rest(_ version: FileVersion) -> FileAnswer { FileAnswer(isWhole: false, version: version) }
