@@ -271,7 +271,10 @@ public final class RoomModel {
             player?.isRoomActive = true
             error = nil
             if let player {
-                player.prepareForRoom(item, presenting: false)
+                // Joining waited for the room to say where it is.
+                let machine = await syncPlay.machine
+                try entry.check(attempt)
+                open(item, in: player, at: machine, presenting: false)
                 awaitReadiness(of: player, then: syncPlay)
                 reportReadiness(of: player, to: syncPlay)
             }
@@ -308,8 +311,19 @@ public final class RoomModel {
             player.isFullScreen = true
             return
         }
-        player.prepareForRoom(roomItem, presenting: true)
-        awaitReadiness(of: player, then: syncPlay)
+        readiness?.cancel()
+        readiness = Task { [weak self] in
+            let machine = await syncPlay.machine
+            guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
+            self.open(roomItem, in: player, at: machine, presenting: true)
+            self.awaitReadiness(of: player, then: syncPlay)
+        }
+    }
+
+    /// Loads the room's video from where the room is, so that the server prepares no other part of it.
+    private func open(_ item: MediaItem, in player: PlayerModel, at machine: SyncplayMachine, presenting: Bool) {
+        let start = follower.reopening(machine, durationMs: item.duration.map { UInt64(max(0, $0)) }, nowMs: SyncPlaySession.wallClockMs())
+        player.prepareForRoom(item, atMs: start.positionMs, presenting: presenting)
     }
 
     /// Opens the room's video again where the room is now, after its stream was lost. Returns whether
