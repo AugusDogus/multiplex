@@ -801,6 +801,7 @@ typedef struct MpxApp {
    * nearest to live playback can go, and how far behind the broadcast it is. */
   uint64_t live_oldest_ms, live_edge_ms, live_behind_ms;
   MpxPlayerFailure player_failed;
+  bool player_goes_on; /* The runner tries again by itself. */
   uint64_t failed_ms; /* When, in a lobby, which tries again a while later. */
   uint8_t prompt_col; /* The focused button of a card. */
   bool stay; /* Up Next was called off for this title. */

@@ -12,6 +12,7 @@ static inline void mpx_console_server_back(MpxConsoleAppState *s) {
   printf("MPX_PLEX server_back=1\n");
   s->server_gone = false;
   s->next_place_ms = 0u;
+  s->again_tries = 0u;
   s->loader.retry_ms = 0u;
   for (size_t i = 0u; i < mpx_app_art_slots(app->tier); ++i) {
     if (!app->art[i].ready) {
@@ -42,6 +43,21 @@ static inline void mpx_console_look_for_server(MpxConsoleAppState *s) {
   }
   if (!s->plex.server_away && s->server_gone) {
     mpx_console_server_back(s);
+  }
+}
+
+/* The film that stopped with the server, at its place, unless the viewer left. */
+static inline void mpx_console_go_on(MpxConsoleAppState *s) {
+  MpxApp *app = &s->app;
+  if (!app->player_goes_on) {
+    return;
+  }
+  if (s->now_ms >= s->again_until_ms) {
+    app->player_goes_on = false;
+  } else if (!s->plex.server_away && s->now_ms >= s->next_again_ms) {
+    ++s->again_tries;
+    printf("MPX_MEDIA goes_on=%u\n", s->again_tries);
+    mpx_app_retry_player(app);
   }
 }
 

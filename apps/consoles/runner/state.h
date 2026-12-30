@@ -110,6 +110,12 @@ enum {
    * how long. */
   MPX_CONSOLE_LOOK_MS = 5000,
   MPX_CONSOLE_LOOK_TIMEOUT_MS = 5000,
+  /* A film that stopped with it goes on by itself, for so long. If the server is
+   * there and it still does not play, that is tried a few times, each after twice
+   * as long as the one before. */
+  MPX_CONSOLE_AGAIN_MAX_MS = 600000,
+  MPX_CONSOLE_AGAIN_MS = 3000,
+  MPX_CONSOLE_AGAIN_TRIES = 3,
   /* It answers, but not when it is told where a title stopped. */
   MPX_CONSOLE_PLACE_RETRY_MS = 60000,
   /* How long the network may take to come up before the card says so. */
@@ -211,6 +217,11 @@ typedef struct MpxConsoleAppState {
   /* plex.server_away, and it did not answer when asked for it either. */
   bool server_gone;
   uint64_t next_look_ms;
+  /* The film that waits to go on (app.player_goes_on). again_until_ms is 0 while
+   * none does. */
+  char again_key[MPX_APP_KEY_MAX];
+  uint64_t again_until_ms, next_again_ms;
+  unsigned again_tries;
   /* What is open: a rating key, or a tuned live session. */
   char playing_key[96];
   bool playing_music;

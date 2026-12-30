@@ -165,6 +165,25 @@ static inline bool mpx_console_lost_server(const MpxConsoleAppState *s,
          (st == MPX_ERR_PROTOCOL && s->player->last_status >= 500u);
 }
 
+/* A film whose server went away plays on once it is back. A channel has no place
+ * to go on from, and music would start behind any page. */
+static inline void mpx_console_will_go_on(MpxConsoleAppState *s) {
+  MpxApp *app = &s->app;
+  if (app->screen != MPX_SCREEN_PLAYER || app->player_kind == MPX_MEDIA_LIVE_TV) {
+    return;
+  }
+  if (s->again_until_ms == 0u ||
+      strcmp(s->again_key, app->playing.rating_key) != 0) {
+    memcpy(s->again_key, app->playing.rating_key, sizeof(s->again_key));
+    s->again_until_ms = s->now_ms + MPX_CONSOLE_AGAIN_MAX_MS;
+    s->again_tries = 0u;
+  }
+  s->next_again_ms =
+      s->now_ms + ((uint64_t)MPX_CONSOLE_AGAIN_MS << s->again_tries);
+  app->player_goes_on = s->again_tries < MPX_CONSOLE_AGAIN_TRIES &&
+                        s->now_ms < s->again_until_ms;
+}
+
 /* Closes media after a failure. A 401 (from playback or the stopped report)
  * returns to PIN auth; the pending transcode stop picks up the new token on
  * the next open of the same server. */
@@ -202,11 +221,16 @@ static inline void mpx_console_media_failed(MpxConsoleAppState *s,
     mpx_app_stop_player(&s->app);
     return;
   }
+  /* Whoever paused it goes on when they like. */
+  const bool goes_on = lost && (s->app.in_room || !s->app.player_paused);
   mpx_app_fail_player(&s->app,
                       away ? MPX_FAILURE_LINK
                       : reason == MPX_ERR_UNSUPPORTED || reason == MPX_ERR_PARSE
                           ? MPX_FAILURE_PICTURE
                           : MPX_FAILURE_SERVER);
+  if (goes_on) {
+    mpx_console_will_go_on(s);
+  }
 }
 
 static inline MpxStatus mpx_console_decoder_status(const MpxConsoleAppState *s) {
@@ -270,6 +294,7 @@ static inline MpxStatus mpx_console_open_media(MpxConsoleAppState *s,
     s->playing_dur_ms = 0u;
     s->next_timeline_ms = s->now_ms;
     s->stall_end_ms = 0u;
+    s->again_until_ms = 0u;
   }
   return st;
 }

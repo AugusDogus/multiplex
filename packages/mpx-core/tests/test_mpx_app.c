@@ -1612,6 +1612,10 @@ static void test_playback_failed(void) {
                                 : "Playback stopped because "),
              "says so and what can be done, tier %u", (unsigned)tiers[t]);
     }
+    EXPECT(!says_part("itself"), "nor does it promise more");
+    app.player_goes_on = true;
+    render("going on by itself");
+    EXPECT(says_part("itself"), "unless the console tries again");
     press(MPX_BTN_PLAY_PAUSE);
     press(MPX_BTN_R1);
     EXPECT(app.player_failed != MPX_FAILURE_NONE && !app.scrubbing,

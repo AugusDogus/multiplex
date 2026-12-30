@@ -375,6 +375,7 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
   }
   if (s->link == MPX_CONSOLE_LINK_ONLINE) {
     mpx_console_look_for_server(s);
+    mpx_console_go_on(s);
     if (!mpx_console_tell_place(s)) {
       mpx_console_browse(s);
       mpx_console_find_zone(s);

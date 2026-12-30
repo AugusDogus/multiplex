@@ -213,6 +213,18 @@ static void eventually(Goal goal, const char *what) {
         (int)app()->screen);
 }
 
+/* What plays waits for its server first, for MPX_CONSOLE_STALL_MAX_MS. */
+static void gives_up(Goal goal, const char *what) {
+  uint32_t ms = 0u, once = PATIENCE_MS;
+  while (once == PATIENCE_MS && ms < MPX_CONSOLE_STALL_MAX_MS + PATIENCE_MS) {
+    once = until(goal);
+    ms += once;
+  }
+  printf("  %5u ms  %s (gives the server up)\n", (unsigned)ms, what);
+  CHECK(once < PATIENCE_MS, "%s never happened (screen %d)", what,
+        (int)app()->screen);
+}
+
 static void post(const char *url, const char *body) {
   static uint8_t buf[8192];
   MpxHttpResponse response = {0};
@@ -976,7 +988,8 @@ static void journey_trouble(void) {
   CHECK(g_player.position_ms < 40000u, "and not further");
   for (int i = 0; i < 2; ++i) {
     server("{\"broken\":true}");
-    eventually(asks, "it stops and asks");
+    eventually(spinner, "it waits for the server");
+    gives_up(asks, "it stops and asks");
     const uint64_t at = app()->player_pos_ms;
     CHECK(at >= 2500u, "at its place: %u", (unsigned)at);
     server("{\"broken\":false}");
@@ -1076,7 +1089,7 @@ static void journey_music(void) {
   press(MPX_BTN_R1);
   eventually(plays_third, "R1 goes on to the next");
   server("{\"broken\":true}");
-  eventually(song_stopped, "a track that breaks off says so");
+  gives_up(song_stopped, "a track that breaks off says so");
   server("{\"broken\":false}");
   press(MPX_BTN_ACCEPT);
   eventually(plays_third, "Play goes on with it");
@@ -1606,7 +1619,7 @@ static void journey_live(void) {
   g_mark_ms = g_player.position_ms + 1500u;
   eventually(played_on, "and plays on from there");
   server("{\"broken\":true}");
-  eventually(asks, "a channel that breaks off asks");
+  gives_up(asks, "a channel that breaks off asks");
   server("{\"broken\":false}");
   char before_it[sizeof(app()->stream_path)];
   memcpy(before_it, app()->stream_path, sizeof(before_it));
@@ -1667,7 +1680,7 @@ static void journey_room(void) {
   g_mark_ms = 1500u;
   eventually(played_on, "Start plays it");
   server("{\"broken\":true}");
-  eventually(asks, "a video that breaks off asks");
+  gives_up(asks, "a video that breaks off asks");
   server("{\"broken\":false}");
   const uint64_t at = app()->player_pos_ms;
   run_ms(1500);
@@ -1675,7 +1688,7 @@ static void journey_room(void) {
   g_mark_ms = at + 1500u;
   eventually(played_on, "it joins the room where that is by now");
   server("{\"broken\":true}");
-  eventually(asks, "it asks again");
+  gives_up(asks, "it asks again");
   server("{\"broken\":false}");
   press(MPX_BTN_RIGHT);
   press(MPX_BTN_RIGHT);
@@ -1693,6 +1706,8 @@ static bool demo(void) { return app()->is_demo_mode; }
 static bool complains(void) {
   return app()->message_ms > app()->now_ms && says("could not be reached");
 }
+
+static bool all_told(void) { return state()->places.count == 0u; }
 
 static void journey_away(void) {
   puts("The server goes away and comes back");
@@ -1728,10 +1743,12 @@ static void journey_away(void) {
   CHECK(on_detail(), "back on the title");
   CHECK(app()->item.view_offset_ms == 0u || app()->item.view_offset_ms + 1000u >= at,
         "with its place kept: %u", (unsigned)app()->item.view_offset_ms);
+  CHECK(!all_told(), "which the server has yet to hear");
   go(MPX_MENU_LIBRARY, shows());
   eventually(complains, "a page says the server is not answering");
   server("{\"away\":false}");
   eventually(has_shelves, "and fills in once it does");
+  eventually(all_told, "and the server knows where the title stopped");
 }
 
 static void journey_revoked(void) {
