@@ -53,6 +53,10 @@ MpxStatus mpx_px_collection(MpxPlexClient *c, const char *path,
                             uint32_t *total);
 MpxStatus mpx_px_catalog_next(CatalogCollection *arr, const char *tag,
                               MpxStrSlice *obj);
+/* The title an answer is about, by its key. A row without one will do if none
+ * has it. */
+MpxStatus mpx_px_catalog_title(const CatalogCollection *arr, const char *key,
+                               MpxStrSlice *obj);
 MpxStatus mpx_px_catalog_id(bool xml, MpxStrSlice obj, const char *key,
                             char *out, size_t cap);
 /* One row as an item. MPX_ERR_NOT_FOUND skips a row nothing can show. */

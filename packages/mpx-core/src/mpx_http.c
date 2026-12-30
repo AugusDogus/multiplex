@@ -972,6 +972,24 @@ MpxStatus mpx_json_array_next(MpxStrSlice *arr_cursor, bool *is_first,
   return MPX_OK;
 }
 
+MpxStatus mpx_json_find_list(MpxStrSlice obj, const char *key,
+                             MpxStrSlice *out_list) {
+  const MpxStatus st = mpx_json_find_value(obj, key, out_list);
+  return st == MPX_OK && out_list->ptr[0] != '[' ? MPX_ERR_PARSE : st;
+}
+
+MpxStatus mpx_json_find_first(MpxStrSlice obj, const char *key,
+                              MpxStrSlice *out_object) {
+  MpxStrSlice list;
+  bool first = true;
+  MpxStatus st = mpx_json_find_list(obj, key, &list);
+  while (st == MPX_OK &&
+         (st = mpx_json_array_next(&list, &first, out_object)) == MPX_OK)
+    if (out_object->ptr[0] == '{')
+      return MPX_OK;
+  return st;
+}
+
 MpxStatus mpx_json_object_next(MpxStrSlice *obj_cursor, bool *is_first,
                                char *out_key, size_t key_cap,
                                MpxStrSlice *out_val) {

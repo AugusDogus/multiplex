@@ -85,12 +85,9 @@ static bool is_photo(MpxItemType type) {
 
 /* The picture itself. Its thumbnail may be a small copy. */
 static void photo_file(MpxStrSlice obj, char out[MPX_APP_PATH_MAX]) {
-  MpxStrSlice medias, media, parts, part;
-  bool first = true, first_part = true;
-  if (mpx_json_find_value(obj, "Media", &medias) == MPX_OK &&
-      mpx_json_array_next(&medias, &first, &media) == MPX_OK &&
-      mpx_json_find_value(media, "Part", &parts) == MPX_OK &&
-      mpx_json_array_next(&parts, &first_part, &part) == MPX_OK)
+  MpxStrSlice media, part;
+  if (mpx_json_find_first(obj, "Media", &media) == MPX_OK &&
+      mpx_json_find_first(media, "Part", &part) == MPX_OK)
     (void)path_text(false, part, "key", out);
 }
 
@@ -357,7 +354,9 @@ static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
       return st;
     uint64_t all;
     if (mpx_json_find_value(body, "MediaContainer", &mc) != MPX_OK ||
-        mpx_json_find_u64(mc, "totalSize", &all) != MPX_OK || all > UINT32_MAX)
+        (mpx_json_find_u64_or_string(mc, "totalSize", &all) != MPX_OK &&
+         mpx_json_find_u64_or_string(mc, "size", &all) != MPX_OK) ||
+        all > UINT32_MAX)
       return MPX_ERR_PARSE;
     total = (uint32_t)all;
     rows = (CatalogCollection){.first = true};
@@ -368,18 +367,17 @@ static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
     if (st != MPX_OK)
       return st;
     if (!rows.xml) {
-      MpxStrSlice mc = rows.cursor, hubs, hub;
-      bool first = true;
+      MpxStrSlice mc = rows.cursor, hub;
       if (source == MPX_SOURCE_FIRST_HUB) {
-        if (mpx_json_find_value(mc, "Hub", &hubs) != MPX_OK ||
-            mpx_json_array_next(&hubs, &first, &hub) != MPX_OK) {
+        st = mpx_json_find_first(mc, "Hub", &hub);
+        if (st != MPX_OK) {
           *out_count = 0;
           *out_total = 0;
-          return MPX_OK;
+          return st == MPX_ERR_NOT_FOUND ? MPX_OK : st;
         }
         mc = hub;
         uint64_t in_hub = 0;
-        (void)mpx_json_find_u64(hub, "size", &in_hub);
+        (void)mpx_json_find_u64_or_string(hub, "size", &in_hub);
         total = in_hub > UINT32_MAX ? 0 : (uint32_t)in_hub;
       }
       if (mpx_json_find_value(mc, "Metadata", &rows.cursor) != MPX_OK &&
@@ -567,6 +565,15 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
   return MPX_OK;
 }
 
+/* As many as the server counts, or if that makes no sense, any that it sent. */
+static bool holds_rows(bool xml, MpxStrSlice hub) {
+  uint64_t size;
+  MpxStrSlice row;
+  return !xml && mpx_json_find_u64_or_string(hub, "size", &size) != MPX_OK
+             ? mpx_json_find_first(hub, "Metadata", &row) == MPX_OK
+             : number(xml, hub, "size") > 0;
+}
+
 MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
                              MpxPlexHub *hubs, size_t cap, size_t *out_count) {
   if (!c || !path || !hubs || !cap || !out_count)
@@ -592,7 +599,7 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
     read_text(arr.xml, obj, "type", type, sizeof(type));
     read_text(arr.xml, obj, "hubIdentifier", id, sizeof(id));
     /* "mixed" hubs hold movies and shows. Photo hubs do not. */
-    if (!number(arr.xml, obj, "size") ||
+    if (!holds_rows(arr.xml, obj) ||
         (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN) ||
         is_photo(type_of(type)))
       continue;
@@ -649,9 +656,15 @@ MpxStatus mpx_plex_load_letters(MpxPlexClient *c, const char *section,
     if (st != MPX_OK)
       return st;
     MpxLetter letter = {.offset = offset};
+    uint64_t size;
+    /* Without how many there are, no letter after it is where it seems. */
+    if (!arr.xml && (mpx_json_find_u64_or_string(obj, "size", &size) != MPX_OK ||
+                     size > UINT32_MAX - offset))
+      break;
+    if (arr.xml)
+      size = number(true, obj, "size");
     read_text(arr.xml, obj, "title", letter.label, sizeof(letter.label));
-    uint32_t size = number(arr.xml, obj, "size");
-    offset += size;
+    offset += (uint32_t)size;
     if (letter.label[0] && size)
       letters[(*out_count)++] = letter;
   }
@@ -750,10 +763,8 @@ void mpx_px_read_streams(MpxStrSlice streams, MpxDetail *detail) {
 }
 
 static void read_media(MpxStrSlice item, MpxDetail *detail) {
-  MpxStrSlice medias, media, parts, part, streams;
-  bool first = true;
-  if (mpx_json_find_value(item, "Media", &medias) != MPX_OK ||
-      mpx_json_array_next(&medias, &first, &media) != MPX_OK)
+  MpxStrSlice media, part, streams;
+  if (mpx_json_find_first(item, "Media", &media) != MPX_OK)
     return;
   char size[16];
   read_text(false, media, "videoResolution", size, sizeof(size));
@@ -762,9 +773,7 @@ static void read_media(MpxStrSlice item, MpxDetail *detail) {
              size[0] == '4' ? "4K" : "SD");
   else if (size[0])
     snprintf(detail->picture, sizeof(detail->picture), "%.12sp", size);
-  first = true;
-  if (mpx_json_find_value(media, "Part", &parts) != MPX_OK ||
-      mpx_json_array_next(&parts, &first, &part) != MPX_OK)
+  if (mpx_json_find_first(media, "Part", &part) != MPX_OK)
     return;
   detail->part_id = number(false, part, "id");
   if (!detail->part_id ||
@@ -887,7 +896,7 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   if (st != MPX_OK)
     return st;
   MpxStrSlice obj;
-  st = mpx_px_catalog_next(&arr, NULL, &obj);
+  st = mpx_px_catalog_title(&arr, key, &obj);
   if (st != MPX_OK || arr.xml)
     return st != MPX_OK ? st : MPX_ERR_UNSUPPORTED;
   if (item) {
@@ -1009,7 +1018,7 @@ MpxStatus mpx_plex_find_next(MpxPlexClient *c, const char *key,
   MpxStrSlice obj, deck, next;
   if (st != MPX_OK)
     return st;
-  if (!arr.xml && mpx_px_catalog_next(&arr, NULL, &obj) == MPX_OK &&
+  if (!arr.xml && mpx_px_catalog_title(&arr, key, &obj) == MPX_OK &&
       mpx_json_find_value(obj, "OnDeck", &deck) == MPX_OK &&
       mpx_json_find_value(deck, "Metadata", &next) == MPX_OK && next.len) {
     bool first = true;
@@ -1134,7 +1143,7 @@ MpxStatus mpx_plex_search(MpxPlexClient *c, MpxApp *app) {
       char type[16];
       read_text(false, hub, "type", type, sizeof(type));
       if (strcmp(type, groups[g].type) ||
-          (!people && mpx_json_find_value(hub, "Metadata", &rows) != MPX_OK))
+          (!people && mpx_json_find_list(hub, "Metadata", &rows) != MPX_OK))
         continue;
       const bool more = groups[g].heading == NULL && used > 0 &&
                         app->shelves[used - 1].list.shape == groups[g].shape;

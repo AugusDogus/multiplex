@@ -106,6 +106,10 @@ MpxStatus mpx_plex_load_values(MpxPlexClient *c, const MpxFilter *filter,
     if (!key[0] || strlen(key) + 1 >= sizeof(key) ||
         mpx_px_percent_encode(key, value->key, sizeof(value->key)) != MPX_OK)
       value->key[0] = '\0';
+    if (!value->title[0]) {
+      mpx_copy_text(value->title, sizeof(value->title), "Unavailable");
+      value->key[0] = '\0';
+    }
   }
   return MPX_OK;
 }

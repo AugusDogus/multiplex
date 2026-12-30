@@ -235,12 +235,10 @@ static MpxStatus add_on_now(MpxPlexClient *c, const char *epg, uint32_t now_s,
      * has every channel, so Home goes without this shelf. */
     return st == MPX_ERR_NOT_FOUND || st == MPX_ERR_BUFFER_TOO_SMALL ? MPX_OK
                                                                      : st;
-  MpxStrSlice obj, medias, media;
+  MpxStrSlice obj, media;
   while (shelf->list.total < 12 &&
          mpx_px_catalog_next(&arr, NULL, &obj) == MPX_OK && !arr.xml) {
-    bool first = true;
-    if (mpx_json_find_value(obj, "Media", &medias) != MPX_OK ||
-        mpx_json_array_next(&medias, &first, &media) != MPX_OK)
+    if (mpx_json_find_first(obj, "Media", &media) != MPX_OK)
       continue;
     MpxProgram program;
     read_program(obj, &program);
