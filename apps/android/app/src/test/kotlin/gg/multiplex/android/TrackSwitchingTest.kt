@@ -538,7 +538,7 @@ class TrackSwitcherTest {
                 val message = notice.await()
                 assertTrue(message.contains("audio"))
                 assertTrue(message.contains("retry"))
-                assertTrue(message.contains("ran into a problem"))
+                assertTrue(message.contains("answers, but only with an error"))
                 val current = checkNotNull(switcher.video.value)
                 assertEquals(Transport.Direct, current.transport)
                 assertEquals(5L, current.selection.audioStreamId)
@@ -821,7 +821,7 @@ class TrackSwitcherTest {
             pms.enqueue(MockResponse.Builder().code(500).build())
             rig(pms, movie(subtitle = embeddedText.id), PlaybackQuality.P720) {
                 val message = switcher.select(TrackRequest.SubtitlesOff, online = true)
-                assertTrue(message.orEmpty().contains("ran into a problem"))
+                assertTrue(message.orEmpty().contains("answers, but only with an error"))
                 assertTrue(message.orEmpty().contains("track was not switched"))
                 assertTrue(engine.loads.isEmpty())
                 assertEquals(embeddedText.id, switcher.video.value?.selection?.subtitleStreamId)
@@ -1009,7 +1009,7 @@ class TrackSwitcherTest {
                 assertEquals(StreamSelection(commentary.id, null), local.selection)
                 assertEquals(TrackSwitching.NEEDS_SERVER, switcher.changeQuality(PlaybackQuality.P720, false))
                 assertEquals(0, pms.requestCount)
-                assertTrue(switcher.changeQuality(PlaybackQuality.P720, true).orEmpty().contains("ran into a problem"))
+                assertTrue(switcher.changeQuality(PlaybackQuality.P720, true).orEmpty().contains("answers, but only with an error"))
                 assertEquals(local, switcher.video.value)
                 assertTrue(engine.loads.isEmpty())
                 assertNull(switcher.changeQuality(PlaybackQuality.P720, true))
@@ -1050,7 +1050,7 @@ class TrackSwitcherTest {
                 val failure = switcher.select(TrackRequest.Audio(commentary.id), true)
                 assertNull(first.await())
                 assertNull(skipped.await())
-                assertTrue(failure.orEmpty().contains("ran into a problem"))
+                assertTrue(failure.orEmpty().contains("answers, but only with an error"))
                 assertEquals(StreamSelection(english.id, embeddedText.id), switcher.video.value?.selection)
                 assertTrue(engine.loads.isEmpty())
             }
@@ -1072,7 +1072,7 @@ class TrackSwitcherTest {
                 assertEquals(1, pms.requestCount)
                 plan.run()
                 assertNull(first.await())
-                assertTrue(newer.await().orEmpty().contains("ran into a problem"))
+                assertTrue(newer.await().orEmpty().contains("answers, but only with an error"))
                 assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
                 assertTrue(engine.loads.isEmpty())
             }
@@ -1170,7 +1170,7 @@ class TrackSwitcherTest {
                 val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
                 val failure = switcher.select(TrackRequest.Audio(english.id), true)
                 assertNull(first.await())
-                assertTrue(failure.orEmpty().contains("ran into a problem"))
+                assertTrue(failure.orEmpty().contains("answers, but only with an error"))
                 assertEquals(StreamSelection(commentary.id, null), switcher.video.value?.selection)
                 assertTrue(engine.loads.isEmpty())
             }
@@ -1207,7 +1207,7 @@ class TrackSwitcherTest {
                 runCurrent()
                 engine.actions.clear()
                 val failure = switcher.select(TrackRequest.Audio(commentary.id), true)
-                assertTrue(failure.orEmpty().contains("ran into a problem"))
+                assertTrue(failure.orEmpty().contains("answers, but only with an error"))
                 assertEquals(StreamSelection(english.id, null), switcher.video.value?.selection)
                 assertTrue(engine.actions.isEmpty())
             }
@@ -1225,9 +1225,9 @@ class TrackSwitcherTest {
                 val first = async(start = CoroutineStart.UNDISPATCHED) { switcher.select(TrackRequest.SubtitlesOff, true) }
                 val failedPick = switcher.select(TrackRequest.Audio(commentary.id), true).orEmpty()
                 assertNull(first.await())
-                assertEquals("the pick and its restore both failed: $failedPick", 2, failedPick.split("ran into a problem").size - 1)
+                assertEquals("the pick and its restore both failed: $failedPick", 2, failedPick.split("answers, but only with an error").size - 1)
                 val failedQuality = switcher.changeQuality(PlaybackQuality.P480, true).orEmpty()
-                assertTrue(failedQuality.contains("ran into a problem"))
+                assertTrue(failedQuality.contains("answers, but only with an error"))
                 assertTrue(failedQuality.contains("try again", ignoreCase = true))
                 assertEquals(original, switcher.video.value)
                 assertTrue(engine.loads.isEmpty())
@@ -1502,7 +1502,7 @@ class TrackSwitcherTest {
                 val message = notice.await()
                 assertTrue(message.contains("Subtitles"))
                 assertTrue(message.contains("retry"))
-                assertTrue(message.contains("ran into a problem"))
+                assertTrue(message.contains("answers, but only with an error"))
                 assertEquals(original, switcher.video.value)
                 assertTrue(engine.loads.isEmpty())
 

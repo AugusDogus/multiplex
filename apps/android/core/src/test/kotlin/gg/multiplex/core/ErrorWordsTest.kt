@@ -40,7 +40,8 @@ class ErrorWordsTest {
             for (raw in listOf("/", "HTTP", "$status", "192", "plex.direct", "Exception", "{", "JSON", "Load", "secret")) {
                 assertFalse("$status says \"$raw\": ${error.message}", error.message.contains(raw))
             }
-            assertTrue(error.message, error.message.startsWith(if (url == plexTv) "Plex " else "Your Plex server ") || error.message.startsWith("The connection"))
+            val who = if (url == plexTv) listOf("Plex ", "Cannot reach plex.tv. ") else listOf("Your Plex server ", "Cannot reach your Plex server. ")
+            assertTrue(error.message, who.any(error.message::startsWith))
             val details = error.details.orEmpty()
             assertTrue(details, details.contains("Load /library/metadata/9"))
             if (status != null && status != 200) assertTrue(details, details.contains("HTTP $status"))
@@ -54,7 +55,7 @@ class ErrorWordsTest {
         for (status in listOf(403, 404)) {
             assertEquals("This Watch Together room has ended, or you are not invited to it. Ask the host for a new link.", failure(room, status).message)
         }
-        assertTrue(failure(room, 500).message.startsWith("Plex ran into a problem"))
+        assertTrue(failure(room, 500).message.startsWith("Cannot reach plex.tv. It answers only with an error."))
     }
 
     @Test
