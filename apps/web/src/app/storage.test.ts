@@ -3,6 +3,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import { CatalogCache, type Ready, titleOn } from "./catalogCache";
+import { PendingAuth } from "./pendingAuth";
 import { type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
 /** In-memory `localStorage`, so the real read/write paths run under bun:test. */
@@ -304,15 +305,15 @@ describe("coming back from Plex's sign-in page", () => {
 
   test("the PIN is there again, until it is used", () => {
     tabStorage(new MemoryStorage());
-    expect(Storage.savePendingAuth({ id: 7, code: "abc" })).toBe(true);
-    expect(Storage.pendingAuth()).toEqual({ id: 7, code: "abc" });
-    Storage.savePendingAuth(null);
-    expect(Storage.pendingAuth()).toBeUndefined();
+    expect(PendingAuth.save({ id: 7, code: "abc" })).toBe(true);
+    expect(PendingAuth.saved()).toEqual({ id: 7, code: "abc" });
+    PendingAuth.clear();
+    expect(PendingAuth.saved()).toBeUndefined();
   });
 
   test("a browser that keeps nothing says so before anyone is sent to Plex", () => {
     tabStorage(undefined);
-    expect(Storage.savePendingAuth({ id: 7, code: "abc" })).toBe(false);
+    expect(PendingAuth.save({ id: 7, code: "abc" })).toBe(false);
   });
 });
 

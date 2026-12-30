@@ -1,18 +1,37 @@
 # Pictures
 
-These are the real apps, showing a private library of open films. They were taken on 2026-12-28
-against the local Plex emulator with `MPX_EMULATE_FILMS` (see `packages/emulate/README.md`). The
-console pictures were drawn on a computer with `apps/consoles/host-sim`, not on a console. The
-`android-`, `iphone-`, `ipad-` and `apple-tv-` pictures come from the Android emulator and Apple's
-simulators, not from real devices.
+## The paintings
+
+`sky.webp`, `roof.webp`, `bricks.webp`, `beam.webp`, `train.webp`, the six `room-*.webp` and the eight `den-*.webp`
+were painted by an image model (Google's Nano Banana, in Antigravity) in December 2026 and then cut to
+size. Nobody drew them. The house and the people are made up; the consoles are meant to look like
+the real ones, without their logos.
+
+The film on the screens is `film.webm`, `film.mp4` and its first picture `film.webp`: 22.6 seconds of
+Caminandes: Llamigos from 1:10.4 on, made smaller, with its sound.
+
+## The apps
+
+These are the real apps, showing a private library of open films. They were taken on 2026-12-29
+against the local Plex emulator with `MPX_EMULATE_FILMS` (see `packages/emulate/README.md`).
+
+- `app-*.webp`: the live app at the top of the page, until it has loaded. It is the web app itself,
+  with the twelve films of `../demo` instead of a server. The viewer in it is made up, and the
+  viewer's picture is by the image model too.
+- `download-phone.webp`: the iPhone app in Apple's simulator.
+- `console-*.webp`: Home of the console app in Flycast, Dolphin, PCSX2, xemu, RPCS3, Ryujinx and
+  shadPS4. The Wii's is as wide as a widescreen TV shows it.
 
 ## Films
 
+The posters and stills in `../demo/films` are from the films below too.
+
 Every film is under a Creative Commons Attribution license. Whoever uses these pictures elsewhere has
 to credit the films in them. Posters were cropped to 2:3 without their bottom edge, and stills were
-scaled. The four `room-` pictures and `.github/readme/hero.webp`, which is made of them and of the film, show only Caminandes: Llamigos.
-The other pictures in `.github/readme/` are the desktop and Apple TV ones from here, cropped or scaled. So does
-`apps/web/public/link-preview.jpg`, the picture that links to the site show, which is made of them.
+scaled. The house here and `.github/readme/hero.webp` have only Caminandes: Llamigos on their screens.
+`apps/web/public/link-preview.jpg`, the picture that links to the site show, has Big Buck Bunny and both
+Caminandes films. The other pictures in
+`.github/readme/` are the desktop library and Apple TV's Home.
 
 | Film                     | Credit                                                                               | License                                                   | Stated on                                                                                             |
 | ------------------------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |

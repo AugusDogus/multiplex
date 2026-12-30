@@ -223,6 +223,19 @@ test("PIN polling reports expiry instead of hanging", async () => {
   expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PinExpired);
 });
 
+test("a PIN Plex has dropped says that the sign-in ran out and how to go on", async () => {
+  const client = createWebClient({ endpoints, identity: ClientIdentity.make("late-browser") });
+  const result = await run(
+    Effect.result(client.waitForToken(987_654_321, { intervalMs: 10, timeoutMs: 2000 })),
+  );
+  if (Result.isSuccess(result)) throw new Error("A PIN that does not exist gave a token.");
+  expect(result.failure).toBeInstanceOf(PinExpired);
+  expect(result.failure.message).toBe(
+    "This sign-in ran out or was already used. Nothing was saved. Sign in with Plex again to get a new one.",
+  );
+  expect(result.failure.detail).toContain("HTTP 404");
+});
+
 const titles = (pins: readonly { readonly title?: string }[]) => pins.map((p) => p.title);
 
 test("sidebar pins sync through the emulator's clients API: read, pin, unpin", async () => {

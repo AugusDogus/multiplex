@@ -18,6 +18,38 @@ const hlsEngineUrl = (): Plugin => ({
   },
 });
 
+/**
+ * Names in the page what its first script fetches early: the app's own files, or the pictures at the
+ * top of the front door. Before that script, which reads them.
+ */
+const earlyFiles = (): Plugin => ({
+  name: "multiplex-early-files",
+  transformIndexHtml: {
+    order: "post",
+    handler: (_html, { bundle, chunk: entry }) => {
+      const files = Object.values(bundle ?? {});
+      const app = files.flatMap((file) =>
+        file.type === "chunk" && file.facadeModuleId?.endsWith("/src/app/start.tsx")
+          ? [file.fileName, ...file.imports.filter((name) => name !== entry?.fileName)]
+          : [],
+      );
+      const pictures = files.flatMap((file) =>
+        file.type === "asset" && /\/(sky|app-wide)-[^/]*\.webp$/.test(file.fileName)
+          ? [file.fileName]
+          : [],
+      );
+      return Object.entries({ app, front: pictures }).map(([page, names]) => ({
+        tag: "meta",
+        attrs: {
+          name: `mpx-${page}-files`,
+          content: names.map((name) => `/${name}`).join(" "),
+        },
+        injectTo: "head-prepend" as const,
+      }));
+    },
+  },
+});
+
 /** Says in the page that this build may talk to the local emulator, which `serve.ts` then allows. */
 const markEmulatorBuild = (): Plugin => {
   let marked = false;
@@ -33,7 +65,7 @@ const markEmulatorBuild = (): Plugin => {
 
 // Static SPA: no proxy and no server routes. Every request goes from the browser to Plex.
 export default defineConfig({
-  plugins: [tailwindcss(), react(), hlsEngineUrl(), markEmulatorBuild()],
+  plugins: [tailwindcss(), react(), hlsEngineUrl(), earlyFiles(), markEmulatorBuild()],
   resolve: {
     alias: {
       "~": fileURLToPath(new URL("./src", import.meta.url)),

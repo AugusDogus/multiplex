@@ -5,6 +5,7 @@ import { PinnedSource } from "../client/pinnedSources";
 import { CaptionSize } from "../components/ui/captionSize";
 import { PlaybackPreferences, Preferences } from "../client/playbackPreferences";
 import { WatchlistEntry } from "../client/watchlist";
+import { clientIdentifier } from "./clientId";
 import { Route } from "./router";
 
 /**
@@ -97,8 +98,6 @@ export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session
 
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
-const PendingAuth = S.Struct({ id: S.Int, code: S.String });
-export type PendingAuth = typeof PendingAuth.Type;
 /** Whose sign-in is saved and where it opens, to name both before Plex answers. */
 const Remembered = S.Struct({ user: S.String, server: S.String });
 type Remembered = typeof Remembered.Type;
@@ -111,12 +110,10 @@ const Sound = S.Struct({
 });
 type Sound = typeof Sound.Type;
 const decodeSound = S.decodeUnknownResult(S.fromJsonString(Sound));
-const decodePendingAuth = S.decodeUnknownResult(S.fromJsonString(PendingAuth));
 
 type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 
 const keys = {
-  clientId: "mpx.clientId",
   session: "mpx.session",
   server: "mpx.server",
   remembered: "mpx.remembered",
@@ -128,7 +125,6 @@ const keys = {
   speed: "mpx.speed",
   chosenTracks: "mpx.chosenTracks",
   captionSize: "mpx.captionSize",
-  pendingAuth: "mpx.pendingAuth",
 } as const;
 
 function read(key: string) {
@@ -162,13 +158,7 @@ export const CatalogScope = {
 } as const;
 
 export const Storage = {
-  clientIdentifier: () => {
-    const existing = read(keys.clientId);
-    if (existing) return existing;
-    const created = crypto.randomUUID();
-    write(keys.clientId, created);
-    return created;
-  },
+  clientIdentifier,
   session: (): SavedSession | undefined => {
     const raw = read(keys.session);
     if (raw === null) return undefined;
@@ -282,26 +272,6 @@ export const Storage = {
   /** Sign-out, a rejected token or a profile switch: the snapshot no longer describes the truth. */
   clearCachedCatalog: () => write(keys.catalog, null),
   /** Sign-out: the sign-in, its server choice and its catalog snapshot all go together. */
-  pendingAuth: (): PendingAuth | undefined => {
-    try {
-      const raw = sessionStorage.getItem(keys.pendingAuth);
-      if (!raw) return undefined;
-      const decoded = decodePendingAuth(raw);
-      return Result.isSuccess(decoded) ? decoded.success : undefined;
-    } catch {
-      return undefined;
-    }
-  },
-  /** Whether it was kept. */
-  savePendingAuth: (pending: PendingAuth | null): boolean => {
-    try {
-      if (pending === null) sessionStorage.removeItem(keys.pendingAuth);
-      else sessionStorage.setItem(keys.pendingAuth, JSON.stringify(pending));
-      return true;
-    } catch {
-      return false;
-    }
-  },
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);

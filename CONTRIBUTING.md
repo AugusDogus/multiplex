@@ -3,7 +3,7 @@
 Thank you for looking. The most useful things right now:
 
 - **Try it and say what went wrong.** [Open an issue](https://github.com/AugusDogus/multiplex/issues/new/choose). What is known to be missing is under [Not there yet](docs/status.md#not-there-yet), and on the pages it links to.
-- **Run a console app on a real console.** Nobody has yet. [How](apps/consoles/README.md).
+- **Run a console app on a real console.** Version 1 ran on a GameCube, and version 2 is waiting for its first. [How](apps/consoles/README.md).
 - **Fix a bug.** For something larger, open an issue first, so that nobody works for nothing.
 
 Security problems go to [a private report](SECURITY.md), not to an issue.

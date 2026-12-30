@@ -1,9 +1,9 @@
-import { CircleAlert, Command } from "lucide-react";
+import { Command } from "lucide-react";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import type { Problem } from "~/client/problem";
 import { Input } from "~/components/ui/input";
-import { ProblemDetails } from "~/components/ui/problem";
+import { PlexTerms, SignInWithPlex } from "./SignIn";
 
 export interface LoginFormProps {
   readonly defaultEmulatorOrigin: string;
@@ -45,69 +45,23 @@ export function LoginForm({
               </div>
             </div>
 
-            <div className="flex flex-col gap-4">
-              {error ? (
-                <div
-                  className="border-destructive/24 bg-destructive/8 flex items-start gap-3 rounded-lg border p-3 text-sm"
-                  role="alert"
-                >
-                  <CircleAlert
-                    aria-hidden="true"
-                    className="text-destructive mt-0.5 size-4 shrink-0"
-                  />
-                  <div>
-                    <p className="font-medium">{error.title ?? "Couldn’t connect to Plex"}</p>
-                    <p className="text-muted-foreground mt-0.5 text-xs leading-5 text-pretty">
-                      {error.text}
-                    </p>
-                    <ProblemDetails problem={error} />
-                  </div>
-                </div>
-              ) : null}
-
-              <Button
-                type="button"
-                onClick={onPlexSignIn}
-                loading={signingIn}
-                className="w-full"
-                size="lg"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  className="size-4"
-                  fill="currentColor"
-                  aria-hidden="true"
-                >
-                  <path d="M11.643 0H4.68l7.679 12L4.68 24h6.963l7.677-12z" />
-                </svg>
-                Sign in with Plex
-              </Button>
-            </div>
+            <SignInWithPlex error={error} signingIn={signingIn} onSignIn={onPlexSignIn} />
           </div>
 
-          <div className="text-muted-foreground text-center text-xs text-balance">
-            By continuing, you agree to the{" "}
-            <a
-              href="https://www.plex.tv/about/privacy-legal/plex-terms-of-service/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-primary underline underline-offset-4"
-            >
-              Terms of Service
-            </a>{" "}
-            and{" "}
-            <a
-              href="https://www.plex.tv/about/privacy-legal/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-primary underline underline-offset-4"
-            >
-              Privacy Policy
-            </a>
-            .
-          </div>
+          <PlexTerms className="text-center" />
         </div>
+
+        <nav
+          aria-label="About Multiplex"
+          className="text-muted-foreground flex justify-center gap-6 text-xs"
+        >
+          <a href="/about" className="hover:text-foreground underline-offset-4 hover:underline">
+            What is Multiplex?
+          </a>
+          <a href="/privacy" className="hover:text-foreground underline-offset-4 hover:underline">
+            Privacy
+          </a>
+        </nav>
 
         {showEmulator ? (
           <form

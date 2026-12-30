@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="description" content="Multiplex: client-direct Plex and Watch Together." />
+    <meta
+      name="description"
+      content="A third-party Plex client for watching TV shows and movies with your friends, without the ads."
+    />
     <link
       rel="preload"
       href="/src/fonts/inter-latin.woff2"
@@ -11,24 +14,71 @@
       type="font/woff2"
       crossorigin
     />
+    <!-- link preview -->
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Multiplex</title>
     <script>
       (() => {
-        try {
-          const mode = localStorage.getItem("multiplex-theme-mode");
-          const prefersLight =
-            window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
-          const resolved =
-            mode === "light" || mode === "dark" ? mode : prefersLight ? "light" : "dark";
-          document.documentElement.classList.remove("light", "dark");
-          document.documentElement.classList.add(resolved);
-          document.documentElement.style.colorScheme = resolved;
-        } catch {}
+        const light = window.matchMedia("(prefers-color-scheme: light)");
+        const applyTheme = () => {
+          try {
+            const mode = localStorage.getItem("multiplex-theme-mode");
+            const resolved =
+              mode === "light" || mode === "dark" ? mode : light.matches ? "light" : "dark";
+            document.documentElement.classList.remove("light", "dark");
+            document.documentElement.classList.add(resolved);
+            document.documentElement.style.colorScheme = resolved;
+          } catch {}
+        };
+        applyTheme();
+        // The app follows the system by itself; the pages before it have only this.
+        light.addEventListener("change", applyTheme);
+
+        // Who needs the app at once, and who gets a page of this site first. The files either one
+        // needs are fetched from here, before the script that asks for them has even arrived.
+        const { pathname, search } = window.location;
+        const asked = new URLSearchParams(search);
+        const hasSignIn = () => {
+          try {
+            return (
+              localStorage.getItem("mpx.session") !== null ||
+              sessionStorage.getItem("mpx.pendingAuth") !== null
+            );
+          } catch {
+            return false;
+          }
+        };
+        const isFront =
+          pathname === "/" && !asked.has("roomId") && !asked.has("emulator") && !hasSignIn();
+        const page = /^\/(about|privacy)\/?$/.exec(pathname)?.[1] ?? (isFront ? "front" : "app");
+        document.documentElement.dataset.page = page;
+        const files = document.querySelector(`meta[name="mpx-${page}-files"]`)?.content ?? "";
+        for (const file of files.split(" ").filter(Boolean)) {
+          const link = document.createElement("link");
+          link.rel = page === "app" ? "modulepreload" : "preload";
+          if (page === "front") link.as = "image";
+          link.href = file;
+          document.head.append(link);
+        }
       })();
     </script>
   </head>
   <body>
+    <noscript>
+      <div class="mx-auto flex max-w-xl flex-col gap-4 px-5 py-16 text-lg leading-8">
+        <p>
+          Multiplex is a third-party Plex client for watching TV shows and movies with your friends,
+          without the ads.
+        </p>
+        <p>
+          It is an app that runs in the browser, so it needs JavaScript, which is off here. The
+          source is on
+          <a class="underline underline-offset-4" href="https://github.com/AugusDogus/multiplex"
+            >GitHub</a
+          >. Multiplex is not affiliated with or endorsed by Plex.
+        </p>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
