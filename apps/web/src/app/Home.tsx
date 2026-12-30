@@ -168,6 +168,8 @@ export interface HomeProps {
   readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
+  /** Plays from the start, whatever was watched. */
+  readonly onRestart: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
   readonly onOpenHub: (hub: HubPage) => void;
@@ -320,7 +322,9 @@ export function Home(props: HomeProps) {
             onOpenChange={(open) => {
               if (!open) setDrawerItem(null);
             }}
+            serverName={catalog.server.name}
             onPlay={props.onPlay}
+            onRestart={props.onRestart}
             onWatchTogether={props.onWatchTogether}
             onViewDetails={props.onSelect}
             onRemove={props.onRemoveFromContinueWatching}

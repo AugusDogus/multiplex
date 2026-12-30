@@ -12,6 +12,9 @@ import { preloadEngine } from "./preloadEngine";
 import { runResult } from "./run";
 import { type Planned, prepare, prepareLive } from "./Watch";
 
+/** A title as if it had never been begun. */
+const anew = (item: MediaItem): MediaItem => ({ ...item, viewOffset: 0 });
+
 export function playing({ client, catalog }: Ready, page: Page, nav: Navigation, items: ItemPages) {
   const { server } = catalog;
 
@@ -67,9 +70,14 @@ export function playing({ client, catalog }: Ready, page: Page, nav: Navigation,
   }
 
   return {
-    play: (item: MediaItem) => {
+    /** From where it was left, or from its start. */
+    play: (item: MediaItem, from: "Resume" | "Start" = "Resume") => {
       items.remember(item);
-      return open({ item }, prepare(client, server, item), "push");
+      if (from === "Resume") return open({ item }, prepare(client, server, item), "push");
+      const load = prepare(client, server, item, { atSeconds: () => 0 }).pipe(
+        Effect.map((planned): Planned => ({ ...planned, item: anew(planned.item) })),
+      );
+      return open({ item: anew(item) }, load, "push");
     },
 
     /** Plays what the address names, over `view`. */

@@ -39,6 +39,7 @@ export interface SettingsViewProps {
 type OpenDialog =
   | { readonly kind: "None" }
   | { readonly kind: "Add" }
+  | { readonly kind: "Reset" }
   | { readonly kind: "Remove"; readonly theme: VsCodeTheme };
 
 /** Appearance or Playback. Wide windows list them in the sidebar, phones above the page. */
@@ -126,7 +127,7 @@ function Appearance(props: SettingsViewProps) {
           <p role="alert" className="text-destructive text-sm">
             {snapshot.error}
           </p>
-          <Button type="button" variant="outline" onClick={() => ThemeStore.reset()}>
+          <Button type="button" variant="outline" onClick={() => setDialog({ kind: "Reset" })}>
             Reset saved themes
           </Button>
         </div>
@@ -171,38 +172,66 @@ function Appearance(props: SettingsViewProps) {
 
       {dialog.kind === "Add" ? <AddThemeDialog onClose={close} /> : null}
       {dialog.kind === "Remove" ? (
-        <Dialog
-          open
-          onOpenChange={(open) => {
-            if (!open) close();
+        <Confirm
+          title={`Remove ${dialog.theme.name}?`}
+          text="Multiplex will use its default palette instead. You can import this theme again later. Your files are unchanged."
+          action="Remove theme"
+          onConfirm={() => save((current) => ThemePreferences.remove(current, dialog.theme.id))}
+          onClose={close}
+        />
+      ) : null}
+      {dialog.kind === "Reset" ? (
+        <Confirm
+          title="Reset saved themes?"
+          text="This removes every theme you added to this browser, and Multiplex uses its default palettes again. Your files are unchanged."
+          action="Reset themes"
+          onConfirm={() => {
+            const reset = ThemeStore.reset();
+            setError(reset.ok ? null : reset.error);
           }}
-        >
-          <DialogPopup className="sm:max-w-lg">
-            <DialogHeader>
-              <DialogTitle>Remove {dialog.theme.name}?</DialogTitle>
-              <DialogDescription>
-                Multiplex will use its default palette instead. You can import this theme again
-                later. Your files are unchanged.
-              </DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={close}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  save((current) => ThemePreferences.remove(current, dialog.theme.id));
-                  close();
-                }}
-              >
-                Remove theme
-              </Button>
-            </DialogFooter>
-          </DialogPopup>
-        </Dialog>
+          onClose={close}
+        />
       ) : null}
     </>
+  );
+}
+
+/** Asks once more before something is gone. */
+function Confirm(props: {
+  readonly title: string;
+  readonly text: string;
+  readonly action: string;
+  readonly onConfirm: () => void;
+  readonly onClose: () => void;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogPopup className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{props.title}</DialogTitle>
+          <DialogDescription>{props.text}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={props.onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => {
+              props.onConfirm();
+              props.onClose();
+            }}
+          >
+            {props.action}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

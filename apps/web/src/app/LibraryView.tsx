@@ -1,12 +1,7 @@
 import { Effect, Result } from "effect";
 import { ArrowLeft, Check, Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import {
-  BrowseQuery,
-  type BrowseType,
-  type BrowseValue,
-  LibraryPivot,
-} from "../client/browse";
+import { BrowseQuery, type BrowseType, type BrowseValue, LibraryPivot } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { Format } from "../client/format";
 import type { WebClient } from "../client/index";

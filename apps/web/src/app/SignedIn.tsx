@@ -172,6 +172,7 @@ export function SignedIn(props: {
     onSelect: (item) => items.open(item),
     onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
     onPlay: play,
+    onRestart: (item) => void player.play(item, "Start"),
     onWatchTogether: watchTogether,
     onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
     onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
@@ -540,6 +541,7 @@ export function SignedIn(props: {
                       onSelect={pageActions.onSelect}
                       onSelectWatchlist={pageActions.onSelectWatchlist}
                       onPlay={pageActions.onPlay}
+                      onRestart={pageActions.onRestart}
                       onWatchTogether={pageActions.onWatchTogether}
                       onRemoveFromContinueWatching={pageActions.onRemoveFromContinueWatching}
                       onOpenHub={pageActions.onOpenHub}

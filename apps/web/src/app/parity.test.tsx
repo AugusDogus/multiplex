@@ -520,6 +520,7 @@ const screens: readonly Screen[] = [
         onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
+        onRestart={noop}
         onWatchTogether={noop}
         onOpenHub={noop}
         onOpenWatchlist={noop}

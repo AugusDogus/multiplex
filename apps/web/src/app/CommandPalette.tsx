@@ -209,6 +209,43 @@ function Row(props: {
   );
 }
 
+/** How the search goes, in the middle where its results will stand. */
+export function SearchNews(props: {
+  readonly results: Results;
+  readonly query: string;
+  /** Whether nothing at all is listed, not even an action. */
+  readonly isEmpty: boolean;
+}) {
+  const { results, query } = props;
+  const box = "text-muted-foreground shrink-0 px-4 py-5 text-center text-sm";
+  if (query === "") return null;
+  // Typing goes on before the next search is sent.
+  if (results.kind === "Idle" || results.kind === "Searching" || results.query !== query)
+    return (
+      <div className={cn(box, "flex items-center justify-center gap-2")}>
+        <Spinner label="Searching your servers" />
+        <span aria-hidden="true">Searching</span>
+      </div>
+    );
+  if (results.kind === "Failed")
+    return (
+      <ProblemText
+        problem={{ ...results.problem, text: `Could not search. ${results.problem.text}` }}
+        className={cn(box, "text-destructive")}
+      />
+    );
+  const missing =
+    results.failed.length > 0 ? `Could not search ${results.failed.join(", ")}.` : undefined;
+  if (!props.isEmpty && missing === undefined) return null;
+  return (
+    <p role="status" className={box}>
+      {props.isEmpty ? `No results for “${query}”` : null}
+      {props.isEmpty && missing !== undefined ? <br /> : null}
+      {missing}
+    </p>
+  );
+}
+
 export function CommandPalette(props: {
   readonly client: WebClient;
   /** Every connected server; all of them are searched. */
@@ -291,10 +328,6 @@ export function CommandPalette(props: {
     }
   }
 
-  const hasNews =
-    results.kind === "Searching" ||
-    results.kind === "Failed" ||
-    (results.kind === "Found" && (rows.length === 0 || results.failed.length > 0));
   const position = new Map(rows.map((row, i) => [row.id, i]));
   return (
     <KeyDialog label="Search and actions" onClose={props.onClose}>
@@ -336,7 +369,10 @@ export function CommandPalette(props: {
       </div>
 
       <div
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2",
+          rows.length === 0 && "hidden",
+        )}
         role="listbox"
         id={listId}
         aria-label="Results"
@@ -368,45 +404,23 @@ export function CommandPalette(props: {
         ))}
       </div>
 
-      <footer
-        className={cn(
-          "text-muted-foreground flex items-center justify-between gap-3 border-t px-4 py-2.5 text-xs",
-          // A phone has no keys to tell of.
-          !hasNews && "max-md:hidden",
-        )}
-      >
-        <div className="flex items-center gap-3">
-          {results.kind === "Searching" ? (
-            <Spinner label="Searching your servers" />
-          ) : results.kind === "Failed" ? (
-            <ProblemText
-              problem={{ ...results.problem, text: `Could not search. ${results.problem.text}` }}
-              className="text-xs"
-            />
-          ) : results.kind === "Found" && rows.length === 0 ? (
-            <span role="status">No results for “{results.query}”</span>
-          ) : results.kind === "Found" && results.failed.length > 0 ? (
-            <span role="status">Could not search {results.failed.join(", ")}.</span>
-          ) : (
-            <span className="flex items-center gap-3">
-              <span className="inline-flex items-center gap-1">
-                <kbd className="bg-muted rounded border p-0.5">
-                  <ArrowUp className="size-3" />
-                </kbd>
-                <kbd className="bg-muted rounded border p-0.5">
-                  <ArrowDown className="size-3" />
-                </kbd>
-                Navigate
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <kbd className="bg-muted rounded border px-1 py-0.5 font-mono text-[10px]">
-                  Enter
-                </kbd>
-                Select
-              </span>
-            </span>
-          )}
-        </div>
+      <SearchNews results={results} query={query} isEmpty={rows.length === 0} />
+
+      {/* A phone has no keys to tell of. */}
+      <footer className="text-muted-foreground flex items-center gap-3 border-t px-4 py-2.5 text-xs max-md:hidden">
+        <span className="inline-flex items-center gap-1">
+          <kbd className="bg-muted rounded border p-0.5">
+            <ArrowUp className="size-3" />
+          </kbd>
+          <kbd className="bg-muted rounded border p-0.5">
+            <ArrowDown className="size-3" />
+          </kbd>
+          Navigate
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <kbd className="bg-muted rounded border px-1 py-0.5 font-mono text-[10px]">Enter</kbd>
+          Select
+        </span>
       </footer>
     </KeyDialog>
   );

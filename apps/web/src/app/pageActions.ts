@@ -5,7 +5,13 @@ import type { PosterActionsContextValue } from "./posterActions";
 /** What Home and its cards can do. */
 export type PageActions = Pick<
   HomeProps,
-  "onSelect" | "onSelectWatchlist" | "onPlay" | "onWatchTogether" | "onOpenHub" | "onOpenWatchlist"
+  | "onSelect"
+  | "onSelectWatchlist"
+  | "onPlay"
+  | "onRestart"
+  | "onWatchTogether"
+  | "onOpenHub"
+  | "onOpenWatchlist"
 > &
   Pick<
     PosterActionsContextValue,
@@ -24,6 +30,7 @@ const PageActions = {
     onSelect: (item) => latest.current?.onSelect(item),
     onSelectWatchlist: (entry) => latest.current?.onSelectWatchlist(entry),
     onPlay: (item) => latest.current?.onPlay(item),
+    onRestart: (item) => latest.current?.onRestart(item),
     onWatchTogether: (item) => latest.current?.onWatchTogether(item),
     onOpenHub: (hub) => latest.current?.onOpenHub(hub),
     onOpenWatchlist: () => latest.current?.onOpenWatchlist(),

@@ -82,6 +82,7 @@ const home = (watchlist: WatchlistState) =>
       onSelect={noop}
       onSelectWatchlist={noop}
       onPlay={noop}
+      onRestart={noop}
       onWatchTogether={noop}
       onOpenHub={noop}
       onOpenWatchlist={noop}
