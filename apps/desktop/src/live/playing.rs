@@ -34,6 +34,8 @@ impl Worker {
                 return Err(self.abandon_switch(error.into()));
             }
             if self.fallback {
+                self.direct_failed = true;
+                self.tell_converted();
                 self.change_quality(crate::quality::Quality::Original, true)?;
                 (self.send)(Update::Status(
                     "Direct playback failed. Playing a Plex transcode.".into(),
@@ -184,6 +186,7 @@ impl Worker {
         player.volume(self.volume, self.muted)?;
         let video = matches!(item, MediaItem::Movie(_) | MediaItem::Tv(_));
         self.missing_audio = None;
+        self.direct_failed = false;
         self.picking = false;
         self.server_tracks = ServerTracks::from_details(&details);
         self.details = details.clone();
@@ -246,6 +249,7 @@ impl Worker {
                 if !self.fallback {
                     return Err(error.into());
                 }
+                self.direct_failed = true;
                 let hls = self.plan(&details, quality, true, at_ms)?;
                 player.load(hls.as_str(), item.media_kind(), duration)?;
             }
@@ -265,6 +269,8 @@ impl Worker {
         self.underway = false;
         self.flows_anew();
         (self.send)(Update::Details(details, surface));
+        self.told_converted = false;
+        self.tell_converted();
         if video {
             (self.send)(Update::Setting(Setting::Quality(self.quality)));
         }

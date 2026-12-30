@@ -54,10 +54,20 @@ impl Worker {
         result
     }
 
+    /// Tells the app when it changes whether the server has to convert this title in any case.
+    pub(super) fn tell_converted(&mut self) {
+        let audio = self.details.effective_audio().map(|s| s.id);
+        let converted = self.direct_failed || (audio.is_some() && self.missing_audio == audio);
+        if std::mem::replace(&mut self.told_converted, converted) != converted {
+            (self.send)(Update::Converted(converted));
+        }
+    }
+
     fn commit_streams(&mut self, candidate: PlaybackDetails) {
         let audio = self.details.selected_index(2);
         let subtitle = self.details.selected(3).map(|s| s.id);
         self.details.streams = candidate.streams;
+        self.tell_converted();
         if let Some(index) = self.details.selected_index(2)
             && Some(index) != audio
         {
@@ -1150,6 +1160,35 @@ mod tests {
             })?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn the_app_hears_when_the_server_has_to_convert_a_title_in_any_case() -> TestResult {
+        with_fixture(|worker, fx| {
+            let told = || -> Vec<bool> {
+                let updates = fx.updates.try_iter();
+                let converted = |update| match update {
+                    Update::Converted(converted) => Some(converted),
+                    _ => None,
+                };
+                updates.filter_map(converted).collect()
+            };
+            // An image subtitle alone says nothing about the file.
+            worker.switch_track(Setting::Subtitle(Some(0)))?;
+            worker.switch_track(Setting::Subtitle(None))?;
+            assert!(told().is_empty());
+            worker.missing_audio = worker.details.effective_audio().map(|s| s.id);
+            worker.tell_converted();
+            assert_eq!(told(), [true]);
+            // This player has the other track.
+            worker.switch_track(Setting::Audio(2))?;
+            assert_eq!(told(), [false]);
+            worker.fallback = true;
+            worker.direct_failed = true;
+            worker.switch_track(Setting::Audio(1))?;
+            assert_eq!(told(), [true]);
+            Ok(())
+        })
     }
 
     #[test]

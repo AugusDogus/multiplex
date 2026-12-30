@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     live::{Controller, Update},
     metadata::Metadata,
+    quality::Quality,
     state::{
         Menu, WatchTogetherState,
         tests::{TestResult, deliver, online},
@@ -146,6 +147,48 @@ fn queue_actions_wait_for_something_of_the_same_kind_to_play() -> TestResult {
     tel.media_kind = MediaKind::Music;
     rt.state.player = Some(("Time".into(), tel));
     assert!(!rt.state.can_queue(&movie));
+    Ok(())
+}
+
+#[test]
+fn the_settings_say_what_a_subtitle_costs_that_the_server_draws_in() -> TestResult {
+    let (mut rt, _commands, updates) = online()?;
+    rt.state.room = WatchTogetherState::empty("desktop", &[]);
+    let mut tel = rt.state.video.telemetry();
+    tel.media_kind = MediaKind::Movie;
+    rt.state.player = Some(("Heat".into(), tel));
+    rt.state.expand_player();
+    rt.state.cinema.details.streams = serde_json::from_value(serde_json::json!([
+        {"id": 1, "streamType": 2, "codec": "truehd", "channels": 8},
+        {"id": 2, "streamType": 2, "codec": "aac", "channels": 6},
+        {"id": 3, "streamType": 2, "codec": "ac3", "channels": 2},
+        {"id": 4, "streamType": 3, "codec": "pgs"}, {"id": 5, "streamType": 3, "codec": "srt"},
+        {"id": 6, "streamType": 3, "codec": "vobsub", "key": "/library/streams/6"}
+    ]))?;
+    let mut notes = |audio, subtitle: Setting, quality| {
+        for setting in [Setting::Audio(audio), subtitle, Setting::Quality(quality)] {
+            updates.send(Update::Setting(setting))?;
+        }
+        let mut shown = |pane| {
+            rt.update(|state, _| state.panel = Panel::Menu(Menu::Player(pane)));
+            rt.frame(0.);
+            rt.find("subtitle-loss").is_some()
+        };
+        let both = (shown(PlayerPane::Root), shown(PlayerPane::Subtitles));
+        assert!(!shown(PlayerPane::Quality));
+        assert_eq!(both.0, both.1);
+        Ok::<_, Box<dyn std::error::Error>>(both.0)
+    };
+    let image = Setting::Subtitle(Some(0));
+    assert!(notes(0, image, Quality::Original)?);
+    assert!(notes(0, Setting::External(6), Quality::Original)?);
+    assert!(!notes(1, image, Quality::Original)?, "AAC is passed on");
+    assert!(!notes(2, image, Quality::Original)?, "it was stereo");
+    assert!(!notes(0, Setting::Subtitle(Some(1)), Quality::Original)?);
+    assert!(!notes(0, Setting::Subtitle(None), Quality::Original)?);
+    assert!(!notes(0, image, Quality::P1080)?);
+    updates.send(Update::Converted(true))?;
+    assert!(!notes(0, image, Quality::Original)?, "converted anyway");
     Ok(())
 }
 
