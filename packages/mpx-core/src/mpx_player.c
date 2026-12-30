@@ -70,6 +70,7 @@ static MpxStatus request(MpxMediaPlayer *p, const char *url, const char *headers
   MpxStatus st = p->net.http_request(p->net.ctx, "GET", url, headers, NULL, 0,
                                      p->net_buf, p->net_buf_cap, response);
   p->silent = st == MPX_ERR_TIMEOUT;
+  p->last_status = response->status_code;
   return st;
 }
 
@@ -127,6 +128,7 @@ static MpxStatus fetch(MpxMediaPlayer *p, const char *url, BodyKind kind) {
     st = p->net.http_stream(p->net.ctx, "GET", url, headers, NULL, 0, consume,
                             &sink, &response);
     p->silent = st == MPX_ERR_TIMEOUT;
+    p->last_status = response.status_code;
   } else {
     st = request(p, url, headers, &response);
     if (st == MPX_OK &&
