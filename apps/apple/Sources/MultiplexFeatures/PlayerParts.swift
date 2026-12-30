@@ -203,8 +203,8 @@ struct UpNextCard: View {
     }
 }
 
-/// Active Watch Together room: SyncPlay status, roster with automatic buffer readiness, host
-/// Start, Plex friend invites, reconnect after a drop, and leave. The host presents the friend
+/// Active Watch Together room: SyncPlay status, roster with automatic buffer readiness, Start,
+/// Plex friend invites, reconnect after a drop, and leave. The view around it presents the friend
 /// picker, so it survives the panel closing when playback starts.
 struct RoomPanel: View {
     let onInvite: () -> Void
@@ -220,8 +220,8 @@ struct RoomPanel: View {
                 seats: app.roomSeats,
                 notice: app.room.inviteConfirmation,
                 isActive: app.room.isActive,
-                startControl: app.roomStartControl,
-                onInvite: onInvite,
+                onStart: app.startRoom,
+                onInvite: app.room.isHost ? onInvite : nil,
                 onReconnect: { Task { await app.room.reconnect() } },
                 onLeave: { app.leaveRoom() }
             )
@@ -252,12 +252,10 @@ extension AppModel {
         roomParticipants.filter { $0.status != .invited }.map { .init(id: $0.id, name: $0.name, isReady: $0.isReady, isHost: $0.isHost, photo: profilePhoto($0.thumb)) }
     }
 
-    /// Start shows while the room is paused: enabled for the host once everyone is ready,
-    /// a waiting hint for guests.
-    var roomStartControl: MultiplexRoom.StartControl {
-        guard room.link == .connected, !room.isRoomPlaying, player.controller.state.status != .playing else { return .hidden }
-        guard room.isHost else { return .waitingForHost }
-        return .host(enabled: room.canStart, start: { self.room.startForEveryone() })
+    /// Start, for anyone, while the room is paused.
+    var startRoom: (() -> Void)? {
+        guard room.canStart, !room.isRoomPlaying, player.controller.state.status != .playing else { return nil }
+        return { self.room.startForEveryone() }
     }
 }
 

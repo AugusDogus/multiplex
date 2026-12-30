@@ -10,7 +10,7 @@ struct TVLobbyView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    /// How often the invite list is re-read, since friends can invite friends.
+    /// How often the invite list is re-read, since the host can invite more friends.
     private static let refreshInterval = Duration.seconds(10)
 
     /// What the room played, for the moment between leaving it and this page closing.
@@ -66,8 +66,7 @@ struct TVLobbyView: View {
         case .disconnected: WatchTogetherCopy.disconnectedHint
         case .idle, .connected:
             LobbyRoster.hint(
-                participants: people, isHost: app.room.isHost,
-                needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
+                participants: people, needsRejoin: needsRejoin, isPlaying: app.room.isRoomPlaying
             )
         }
     }
@@ -75,7 +74,9 @@ struct TVLobbyView: View {
     private var actions: some View {
         HStack(spacing: theme.gap / 2) {
             mainAction
-            Button("Invite", systemImage: "person.badge.plus") { app.router.sheet = .roomInvite }
+            if app.room.isHost {
+                Button("Invite", systemImage: "person.badge.plus") { app.router.sheet = .roomInvite }
+            }
             Button(WatchTogetherCopy.leave, systemImage: "rectangle.portrait.and.arrow.right") { app.leaveRoom() }
         }
         .buttonStyle(TVActionStyle())
@@ -89,9 +90,9 @@ struct TVLobbyView: View {
         } else if app.room.isRoomPlaying || needsRejoin {
             Button("Join", systemImage: "play.fill") { app.room.reopenPlayer() }
                 .buttonStyle(TVActionStyle(isMain: true))
-        } else if app.room.isHost {
+        } else {
             let canStart = app.room.canStart
-            // Stays focusable while others get ready, so focus does not jump when it unlocks.
+            // Stays focusable while the room reconnects, so focus does not jump when it unlocks.
             Button { if canStart { app.room.startForEveryone() } } label: {
                 Label {
                     Text(WatchTogetherCopy.start)
@@ -100,7 +101,7 @@ struct TVLobbyView: View {
                 }
             }
             .buttonStyle(TVActionStyle(isMain: true))
-            .accessibilityHint(canStart ? "Starts playback for everyone" : "Unlocks once the stream is ready for everyone here")
+            .accessibilityHint(canStart ? "Starts playback for everyone" : "Unlocks once this Apple TV is connected to the room")
         }
     }
 

@@ -1,17 +1,19 @@
 import Foundation
 
 /// Watch Together room rules shared by the iPhone, iPad and Apple TV shells, matching Web and
-/// Desktop: the room's creator is the host, the host starts once everyone present is ready,
-/// and a departing host deletes the room on Plex.
+/// Desktop: anyone starts the room and nobody is waited for, as in Plex's own apps. The room's
+/// creator is the host, who alone can invite, and whose leaving deletes the room on Plex.
 public enum WatchTogether {
     /// Whether `userID` hosts `room` (live Plex says who made it; otherwise the first user is the host).
     public static func isHost(of room: Room, userID: Int) -> Bool {
         (room.createdBy ?? room.users.first?.id) == userID
     }
 
-    /// The host may start once at least one viewer is seated and every seat is ready.
-    public static func canStart(seats: [Seat]) -> Bool {
-        !seats.isEmpty && seats.allSatisfy { $0.isReady == true }
+    /// Where Start plays the room from: where this player is, or where the room is while the video
+    /// loads here, so that starting early never sends the others back.
+    public static func startPositionMs(player: PlayerReading?, room: SyncplayMachine, nowMs: UInt64) -> UInt64 {
+        guard let player, !player.isLoading else { return room.projectedPositionMs(at: nowMs) }
+        return player.positionMs
     }
 
     /// Rooms to list on Home: what Plex returned, led by the active room when Plex left it out.
@@ -74,7 +76,6 @@ public enum WatchTogetherCopy {
     public static let joining = "Joining"
     public static let noRooms = "Not in a Watch Together room. Start one from any movie or episode, or join an active room from Home."
     public static let waitingForViewers = "Waiting for viewers to join this room."
-    public static let waitingForHost = "Waiting for the host to start"
     public static let start = "Start"
     public static let createRoom = "Create room"
     public static let copyRoomLink = "Copy Room Link"
@@ -187,7 +188,7 @@ public enum AppleScreenCopy {
                 WatchTogetherCopy.createRoom, WatchTogetherCopy.copyRoomLink, "Invite", "Leave", "Join", "Participants",
                 LobbyParticipant.Status.inLobby.label, LobbyParticipant.Status.invited.label,
                 WatchTogetherCopy.inviteFriends, WatchTogetherCopy.noFriends, WatchTogetherCopy.waitingForViewers,
-                WatchTogetherCopy.waitingForHost, WatchTogetherCopy.start, WatchTogetherCopy.seatReady,
+                WatchTogetherCopy.start, WatchTogetherCopy.seatReady,
                 WatchTogetherCopy.seatBuffering, WatchTogetherCopy.seatJoining, WatchTogetherCopy.leave, WatchTogetherCopy.reconnect,
                 WatchTogetherCopy.reconnecting, WatchTogetherCopy.inSync, WatchTogetherCopy.connected,
                 WatchTogetherCopy.disconnectedHint, WatchTogetherCopy.disconnected(reason: nil),

@@ -501,6 +501,26 @@ struct LobbyRosterTests {
         #expect(list.map(\.status) == [.invited, .inLobby, .inLobby])
     }
 
+    @Test func aDeviceJoinsByAccountAndDeviceAndIsFoundByThatAgain() throws {
+        let name = try SeatName.of(userID: 37, identity: ClientIdentity(clientIdentifier: "phone-1", platform: "iOS", device: "iPhone"))
+        #expect(name == #"{"deviceIdentifier":"phone-1","deviceName":"Multiplex iOS","userID":"37"}"#)
+        #expect(SeatName.account(name) == 37)
+        #expect(SeatName.account(name + "__") == 37)
+        #expect(SeatName.account(#"{"userID":37}"#) == 37)
+        for unknown in ["viewer37", "{", #"{"userID":"me"}"#, #"{"deviceName":"TV"}"#] { #expect(SeatName.account(unknown) == nil) }
+    }
+
+    @Test func nobodyIsEverCalledByTheJSONTheyJoinedWith() throws {
+        func seat(_ id: Int, _ device: String) -> Seat { Seat(username: #"{"userID":"\#(id)","deviceIdentifier":"\#(device)"}"#, isReady: true) }
+        let seats = [seat(37, "phone"), seat(37, "tv"), seat(90, "tv"), seat(90, "phone"), seat(91, "tv"), Seat(username: #"{"userID":"92","devi"#, isReady: nil)]
+        let list = LobbyRoster.participants(
+            room: try room(""), seats: seats, localUser: Self.me, friends: [PlexFriend(id: 90, title: "Pat", username: "pat", thumb: "/pat")]
+        )
+        #expect(list.map(\.name) == ["Viewer 37", "Pat", "Plex user", "Plex user"])
+        #expect(list.map(\.isLocal) == [true, false, false, false])
+        #expect(Set(list.map(\.id)).count == list.count)
+    }
+
     @Test func whoeverIsHereWatchesOnceTheRoomPlays() throws {
         func standings(isPlaying: Bool) throws -> [String] {
             LobbyRoster.participants(
@@ -514,22 +534,19 @@ struct LobbyRosterTests {
 
     @Test func hintSaysWhatWillHappen() throws {
         let me = Seat(username: "viewer37", isReady: true)
-        func hint(_ users: String, seats: [Seat] = [], host: Bool = true, needsRejoin: Bool = false, playing: Bool = false) throws -> String {
+        func hint(_ users: String, seats: [Seat] = [], needsRejoin: Bool = false, playing: Bool = false) throws -> String {
             LobbyRoster.hint(
                 participants: LobbyRoster.participants(room: try room(users), seats: seats, localUser: Self.me),
-                isHost: host, needsRejoin: needsRejoin, isPlaying: playing
+                needsRejoin: needsRejoin, isPlaying: playing
             )
         }
         let both = #"{"id":37,"title":"Viewer 37"},{"id":81,"title":"Sam"}"#
         let sam = [Seat(username: "Sam", isReady: true)]
         #expect(try hint(#"{"id":37,"title":"Viewer 37"}"#, seats: [me]) == "Nobody else is invited yet. Invite friends, or start alone.")
         #expect(try hint(both, seats: [me]) == "Sam has not joined yet. You can start without them.")
-        #expect(try hint(both, seats: [me] + sam) == "Everyone you invited is ready. Start when you like.")
-        #expect(try hint(both, seats: sam) == "Waiting for you to buffer")
+        #expect(try hint(both, seats: [me] + sam) == "Everyone is here. Start when you like.")
+        #expect(try hint(both, seats: [Seat(username: "Sam", isReady: false)]) == "Everyone is here. Start when you like.")
         #expect(try hint(both, seats: sam, needsRejoin: true) == "Join to open the player again.")
-        #expect(try hint(both, seats: [me, Seat(username: "Sam", isReady: false)]) == "Waiting for Sam to buffer")
-        #expect(try hint(both, seats: [Seat(username: "Sam", isReady: false)]) == "Waiting for everyone to buffer")
-        #expect(try hint(both, seats: sam, host: false) == WatchTogetherCopy.waitingForHost)
         #expect(try hint(both, playing: true).contains("Join"))
     }
 }

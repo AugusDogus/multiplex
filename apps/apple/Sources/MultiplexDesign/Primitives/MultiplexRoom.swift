@@ -3,7 +3,7 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// Watch Together room: SyncPlay status, participant roster with each seat's automatic buffer
-/// readiness, host Start, invites, reconnect and leave, on one floating glass panel with solid
+/// readiness, Start, invites, reconnect and leave, on one floating glass panel with solid
 /// controls inside it. Value types only, so the primitive stays independent of the protocol core.
 public struct MultiplexRoom: View {
     public struct Seat: Identifiable, Sendable, Equatable {
@@ -23,20 +23,12 @@ public struct MultiplexRoom: View {
         }
     }
 
-    /// Who may start playback, matching Web and Desktop: the host's Start unlocks once everyone
-    /// present is ready; guests wait for the host.
-    public enum StartControl {
-        case hidden
-        case waitingForHost
-        case host(enabled: Bool, start: () -> Void)
-    }
-
     let title: String?
     let sync: MultiplexSyncState
     let seats: [Seat]
     let notice: String?
     let isActive: Bool
-    let startControl: StartControl
+    let onStart: (() -> Void)?
     let onInvite: (() -> Void)?
     let onReconnect: (() -> Void)?
     let onLeave: (() -> Void)?
@@ -49,7 +41,7 @@ public struct MultiplexRoom: View {
         seats: [Seat],
         notice: String? = nil,
         isActive: Bool = true,
-        startControl: StartControl = .hidden,
+        onStart: (() -> Void)? = nil,
         onInvite: (() -> Void)? = nil,
         onReconnect: (() -> Void)? = nil,
         onLeave: (() -> Void)? = nil
@@ -59,7 +51,7 @@ public struct MultiplexRoom: View {
         self.seats = seats
         self.notice = notice
         self.isActive = isActive
-        self.startControl = startControl
+        self.onStart = onStart
         self.onInvite = onInvite
         self.onReconnect = onReconnect
         self.onLeave = onLeave
@@ -186,23 +178,15 @@ public struct MultiplexRoom: View {
     }
 
     @ViewBuilder private var startAction: some View {
-        switch startControl {
-        case .hidden:
-            EmptyView()
-        case .waitingForHost:
-            Text("Waiting for the host to start")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.textTertiary.color)
-        case let .host(enabled, start):
-            Button(action: start) {
+        if let onStart {
+            Button(action: onStart) {
                 Label("Start", systemImage: "play.fill")
                     .font(theme.font(.caption).weight(.semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .multiplexButton(prominent: enabled)
-            .disabled(!enabled)
-            .accessibilityHint(enabled ? "Starts playback for everyone" : "Unlocks once everyone is ready")
+            .multiplexButton(prominent: true)
+            .accessibilityHint("Starts playback for everyone")
         }
     }
 

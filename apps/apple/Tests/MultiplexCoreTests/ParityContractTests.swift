@@ -349,11 +349,15 @@ struct ParityTogetherTests {
         #expect(!body.contains("leave"))
     }
 
-    @Test func hostStartUnlocksOnlyWhenEveryoneIsReady() {
-        #expect(!WatchTogether.canStart(seats: []))
-        #expect(!WatchTogether.canStart(seats: [Seat(username: "augie", isReady: true), Seat(username: "sam", isReady: nil)]))
-        #expect(!WatchTogether.canStart(seats: [Seat(username: "augie", isReady: true), Seat(username: "sam", isReady: false)]))
-        #expect(WatchTogether.canStart(seats: [Seat(username: "augie", isReady: true), Seat(username: "sam", isReady: true)]))
+    @Test func startingBeforeTheVideoHasLoadedHereKeepsTheRoomsPlace() {
+        let room = SyncplayMachine(localDeviceID: "augie", commandID: 3, paused: true, positionMs: 60_000, lastUpdateMs: 0)
+        func start(_ player: PlayerReading?) -> UInt64 { WatchTogether.startPositionMs(player: player, room: room, nowMs: 5_000) }
+        func reading(_ positionMs: UInt64, isLoading: Bool) -> PlayerReading {
+            PlayerReading(positionMs: positionMs, durationMs: nil, isLoading: isLoading, isPaused: true, bufferedMs: [])
+        }
+        #expect(start(nil) == 60_000)
+        #expect(start(reading(0, isLoading: true)) == 60_000)
+        #expect(start(reading(59_800, isLoading: false)) == 59_800)
     }
 
     @Test func roomMediaResolvesAcrossEveryDiscoveredServerOrFailsClearly() throws {
