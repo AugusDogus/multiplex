@@ -13,7 +13,7 @@ import { waitingFor } from "./firstScreen";
 import { unknownPage } from "./linkProblems";
 import { usePage } from "./page";
 import { Linking } from "./Linking";
-import { LoadingShell } from "./Loading";
+import { LoadingShell } from "./LoadingShell";
 import { SignedIn } from "./SignedIn";
 
 export function App() {
@@ -48,13 +48,14 @@ export function App() {
       <ReachPage
         state={screen.state}
         waiting={waitingFor(Storage.remembered())}
+        route={currentRoute()}
         {...account.reachActions(client, token)}
         onSignOut={account.signOut}
       />
     );
   }
 
-  if (screen.kind === "Returning") return <LoadingShell />;
+  if (screen.kind === "Returning") return <LoadingShell route={currentRoute()} />;
 
   if (screen.kind === "Linking")
     return (

@@ -23,12 +23,14 @@ export function itemPages(
     ...catalog.libraries.flatMap((library) => library.items),
   ];
 
+  /** An item that this tab has seen, without asking the server. */
+  const known = (ratingKey: string) =>
+    page.seen.get(ratingKey) ?? inCatalog().find((item) => item.ratingKey === ratingKey);
+
   /** An item for an address: from what this tab has seen, else from the server. */
   async function resolve(ratingKey: string) {
-    const seen =
-      page.seen.get(ratingKey) ?? inCatalog().find((item) => item.ratingKey === ratingKey);
+    const seen = known(ratingKey);
     if (seen) return Result.succeed(seen);
-    page.setStatus("Opening");
     const result = await runResult(client.details(server, ratingKey));
     if (Result.isSuccess(result)) remember(result.success);
     return result;
@@ -53,6 +55,7 @@ export function itemPages(
   /** Open an item known only by key, such as an episode's show. */
   async function openByKey(ratingKey: string, mode: "push" | "replace" = "push") {
     const turn = page.begin();
+    if (known(ratingKey) === undefined) page.setStatus("Opening");
     const result = await resolve(ratingKey);
     if (turn.isOver()) return;
     page.setStatus(null);
@@ -102,7 +105,7 @@ export function itemPages(
     );
   }
 
-  return { remember, resolve, stageOf, open, openByKey, openWatchlisted, closePhoto };
+  return { remember, known, resolve, stageOf, open, openByKey, openWatchlisted, closePhoto };
 }
 
 export type ItemPages = ReturnType<typeof itemPages>;

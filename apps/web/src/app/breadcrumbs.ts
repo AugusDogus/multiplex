@@ -70,6 +70,7 @@ export function breadcrumbs(
     return itemCrumbs(full, catalog, nav, items);
   }
   if (stage.kind === "Together") return [{ label: "Watch Together" }];
+  if (stage.kind === "Opening") return [];
   switch (view.kind) {
     case "Library":
     case "Section":

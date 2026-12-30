@@ -1,6 +1,6 @@
 /** Drawing what the address bar names: at the start, on Back and Forward, and when it is gone. */
 import { Result } from "effect";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { MediaKind } from "../client/library";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -60,8 +60,9 @@ export function useAddress(
     if (mode === "replace") write(Route.on(route, server.machineIdentifier), "replace");
     switch (route.kind) {
       case "Item":
+        return void drawItem(route.ratingKey, view, turn);
       case "Watch":
-        return void drawItem(route, view, turn);
+        return void drawPlayer(route.ratingKey, view, turn);
       case "Room":
         if (isRoom(page.latestStage(), route.roomId)) return;
         return void rooms.open(route.roomId, "replace", turn).then((opened) => {
@@ -72,16 +73,25 @@ export function useAddress(
     }
   }
 
-  async function drawItem(
-    route: Extract<Route, { readonly kind: "Item" | "Watch" }>,
-    view: View,
-    turn: ReturnType<Page["begin"]>,
-  ) {
-    const item = await items.resolve(route.ratingKey);
+  type Asked = ReturnType<Page["begin"]>;
+
+  /** The page itself at once, or a skeleton of it: never the one it was opened over. */
+  async function drawItem(ratingKey: string, view: View, turn: Asked) {
+    const known = items.known(ratingKey);
+    if (known !== undefined) return nav.settle(view, items.stageOf(known));
+    nav.settle(view, { kind: "Opening", ratingKey });
+    const item = await items.resolve(ratingKey);
     if (turn.isOver()) return;
     if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
-    if (route.kind === "Item" || item.success.type === "photo")
-      return nav.settle(view, items.stageOf(item.success));
+    nav.settle(view, items.stageOf(item.success));
+  }
+
+  async function drawPlayer(ratingKey: string, view: View, turn: Asked) {
+    page.setStatus("Opening");
+    const item = await items.resolve(ratingKey);
+    if (turn.isOver()) return;
+    if (Result.isFailure(item)) return nav.stay(deadLink(item.failure, server.name, onHome), view);
+    if (item.success.type === "photo") return nav.settle(view, items.stageOf(item.success));
     if (item.success.type === "track") {
       if (!to.music.isPlaying(item.success)) void to.music.play(item.success);
       return nav.settle(view, { kind: "Listening", ratingKey: item.success.ratingKey });
@@ -109,8 +119,9 @@ export function useAddress(
   }, []);
 
   // Restore the address once per sign-in, on the first frame the app can draw it. A room waits
-  // for the live server list, since it may play from a server the snapshot does not know.
-  useEffect(() => {
+  // for the live server list, since it may play from a server the snapshot does not know. Before
+  // the first frame, so that a title the snapshot has is on it.
+  useLayoutEffect(() => {
     if (isDrawn.current) return;
     const route = currentRoute();
     if (route?.kind === "Room" && freshness === "Cached") return;
