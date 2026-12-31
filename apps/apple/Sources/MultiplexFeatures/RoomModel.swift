@@ -68,6 +68,8 @@ public final class RoomModel {
     public private(set) var isGathering = false
     /// Loaded room media by `sourceUri`.
     private var mediaBySource: [String: Media] = [:]
+    /// Whether the picture stands because its server is away, or was until just now.
+    private var isStill = false
 
     @ObservationIgnored var session: PlexSession?
     @ObservationIgnored var server: VerifiedServer?
@@ -82,6 +84,7 @@ public final class RoomModel {
     /// The room was left or ended, so its lobby has nothing to show.
     @ObservationIgnored var onLeft: (@MainActor () -> Void)?
     @ObservationIgnored weak var player: PlayerModel?
+    @ObservationIgnored weak var watch: ServerWatch?
     @ObservationIgnored private let context: PlexContext
     @ObservationIgnored private var syncPlay: SyncPlaySession?
     /// Lets only the newest room finish joining.
@@ -96,6 +99,7 @@ public final class RoomModel {
     @ObservationIgnored private var readyReporter = ReadyReporter()
     /// Keeps the player with the room.
     @ObservationIgnored private var follower = RoomFollower()
+    @ObservationIgnored private var outage = RoomOutage()
     /// Waits for a jump to land, or for a hold or a nudge to be over.
     @ObservationIgnored private var settling: Task<Void, Never>?
     /// The way to the room of the next episode, until the player closes or the room does.
@@ -132,7 +136,7 @@ public final class RoomModel {
         case .solo, .gathering, .reconnecting, .disconnected: return sync
         case .inSync, .correcting:
             if case .failed = state.status { return .solo }
-            return state.status == .loading || state.isBuffering ? .correcting(rate: 1) : sync
+            return isStill || state.status == .loading || state.isBuffering ? .correcting(rate: 1) : sync
         }
     }
 
@@ -361,8 +365,8 @@ public final class RoomModel {
     /// A seat in `room` for the player of `item`, not connected yet.
     private func seat(in room: Room, playing item: MediaItem, source: SourceURI, session: PlexSession) throws(PlexError) -> SyncPlaySession {
         // Between two episodes the player can still hold the one before.
-        let probe: @Sendable () async -> UInt64? = { @MainActor [weak player = self.player] in
-            guard let player, player.current?.ratingKey == item.ratingKey else { return nil }
+        let probe: @Sendable () async -> UInt64? = { @MainActor [weak self, weak player = self.player] in
+            guard let player, player.current?.ratingKey == item.ratingKey, self?.outage.mayBeReady == true else { return nil }
             let reading = player.controller.reading
             return reading.isLoading ? nil : reading.positionMs
         }
@@ -550,15 +554,21 @@ public final class RoomModel {
         player.prepareForRoom(item, atMs: start.positionMs, presenting: presenting)
     }
 
-    /// Opens the room's video again where the room is now, after its stream was lost. Returns whether
-    /// there is a room to go by.
+    /// Opens the room's video again after its stream was lost: where the room is now, or where it goes back
+    /// to when nobody saw the rest. Returns whether there is a room to go by.
     func reopenStream() -> Bool {
         guard let player, let syncPlay, link == .connected, let roomItem, player.current?.ratingKey == roomItem.ratingKey else { return false }
         detachPlayer()
         readiness = Task { [weak self] in
             let machine = await syncPlay.machine
+            let backMs = await syncPlay.goesBackTo()
             guard !Task.isCancelled, let self, self.syncPlay === syncPlay else { return }
-            await player.reopen(at: self.follower.reopening(machine, durationMs: player.durationMs, nowMs: SyncPlaySession.wallClockMs()))
+            let place = if self.outage.isStill, let backMs {
+                LivePlaybackSnapshot(positionMs: backMs, autoplay: false)
+            } else {
+                self.follower.reopening(machine, durationMs: player.durationMs, nowMs: SyncPlaySession.wallClockMs())
+            }
+            await player.reopen(at: place)
             guard !Task.isCancelled, self.syncPlay === syncPlay else { return }
             self.awaitReadiness(of: player, then: syncPlay, isReopening: true)
         }
@@ -606,7 +616,8 @@ public final class RoomModel {
             self.playerReady = true
             self.follower.costs.opened(in: max(SyncPlaySession.wallClockMs(), beganAtMs) - beganAtMs)
             // Live rooms send counter-only State frames, so `commandID` can be 0 for a room already playing.
-            guard await syncPlay.hasAuthoritativeState else { return }
+            // After an outage `lookForOutage` decides where this seat goes.
+            guard await syncPlay.hasAuthoritativeState, !self.outage.isStill else { return }
             self.rejoin(machine)
         }
     }
@@ -620,7 +631,9 @@ public final class RoomModel {
         readySignal = Task { [weak self, weak player] in
             while !Task.isCancelled {
                 guard let self, let player, self.syncPlay === syncPlay else { return }
-                let playerReady = player.controller.state.isPlayerReady
+                await self.lookForOutage(of: player, in: syncPlay)
+                guard self.syncPlay === syncPlay else { return }
+                let playerReady = player.controller.state.isPlayerReady && self.outage.mayBeReady
                 if let isReady = self.readyReporter.next(playerReady: playerReady, connected: self.link == .connected) {
                     do throws(PlexError) {
                         try await syncPlay.setReady(isReady)
@@ -633,6 +646,54 @@ public final class RoomModel {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+    }
+
+    /// Keeps this seat out of the room while its picture stands because the server is away, and brings it
+    /// back once the picture is there again: the room goes to where it had one when nobody has had one since,
+    /// and otherwise this seat joins it where it is.
+    private func lookForOutage(of player: PlayerModel, in syncPlay: SyncPlaySession) async {
+        guard let roomItem, player.current?.ratingKey == roomItem.ratingKey else {
+            endOutage()
+            return
+        }
+        let controller = player.controller
+        let step = outage.look(
+            hasPicture: playerReady && controller.state.isPlayerReady && !controller.reading.isLoading,
+            isServerAway: controller.state.isAwaitingServer || watch?.away != nil, nowMs: SyncPlaySession.wallClockMs()
+        )
+        switch step {
+        case .nothing: break
+        case .asks: watch?.doubt()
+        case .stands:
+            isStill = true
+            carryOut(follower.end())
+        case .runs:
+            // Or the first jump in the room would count as another outage.
+            watch?.heardFromServer()
+            await comeBack(to: syncPlay)
+            if self.syncPlay === syncPlay { endOutage() }
+        }
+    }
+
+    private func comeBack(to syncPlay: SyncPlaySession) async {
+        // A room that is not connected is joined by `reconnect`.
+        guard link == .connected, await syncPlay.hasAuthoritativeState else { return }
+        if let backMs = await syncPlay.goesBackTo() {
+            do throws(PlexError) {
+                // The player follows it like any other jump of its viewer.
+                return try await syncPlay.seek(to: backMs)
+            } catch {
+                self.error = error
+            }
+        }
+        let machine = await syncPlay.machine
+        guard self.syncPlay === syncPlay else { return }
+        rejoin(machine)
+    }
+
+    private func endOutage() {
+        outage.end()
+        if isStill { isStill = false }
     }
 
     /// Re-opens SyncPlay after a drop, then snaps to the room's confirmed timeline.
@@ -654,7 +715,7 @@ public final class RoomModel {
         link = .connected
         sync = .inSync
         error = nil
-        guard playerReady, await syncPlay.hasAuthoritativeState else { return }
+        guard playerReady, !outage.isStill, await syncPlay.hasAuthoritativeState else { return }
         let machine = await syncPlay.machine
         rejoin(machine)
     }
@@ -736,6 +797,7 @@ public final class RoomModel {
         nextEpisode = nil
         readyReporter.reset()
         carryOut(follower.end())
+        endOutage()
         inviteReset?.cancel()
         inviteReset = nil
         inviteConfirmation = nil
@@ -811,7 +873,8 @@ public final class RoomModel {
                 if isRoomPlaying, !wasPlaying, let roomItem, player?.current?.ratingKey == roomItem.ratingKey { openPlayerOnStart() }
                 return
             }
-            apply(outcome)
+            // Without a picture there is nothing to correct.
+            if !outage.isStill { apply(outcome) }
         case let .protocolError(message):
             error = .syncPlay(.undecodableFrame(reason: message))
         case let .closed(reason):

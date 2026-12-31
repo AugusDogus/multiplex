@@ -237,6 +237,22 @@ private final class Answering: HTTPTransport {
 @Suite("Noticing that the server is gone or back", .timeLimit(.minutes(1)))
 @MainActor
 struct ServerWatchTests {
+    /// A film that runs again tells it sooner than the next try, which can be half a minute away.
+    @Test func whateverHeardFromTheServerEndsTheAsking() async {
+        let app = Watched()
+        app.watch.heardFromServer()
+        #expect(app.heard.isEmpty, "it was not in doubt")
+        app.watch.doubt()
+        await app.settle()
+        #expect(app.heard == ["away"] && app.watch.away != nil)
+        app.watch.heardFromServer()
+        #expect(app.heard == ["away", "back"] && app.watch.away == nil && !app.watch.isDoubted)
+        app.clock.advance(600)
+        await app.settle()
+        #expect(app.asked == 1)
+        #expect(await app.ask() == 200)
+    }
+
     @Test func aHealthyServerIsNeverAskedAndOneLostRequestIsNotTold() async {
         let app = Watched()
         app.why = nil
