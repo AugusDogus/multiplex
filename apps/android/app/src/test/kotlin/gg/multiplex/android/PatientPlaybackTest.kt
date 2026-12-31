@@ -28,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLooper
 
 /** The app's own player on a server that goes away. Nothing can be decoded here, so it never has anything left to play. */
 @RunWith(RobolectricTestRunner::class)
@@ -79,15 +80,39 @@ class PatientPlaybackTest {
         }
     }
 
-    /** Lets [ms] pass on the player's clock, or less once [until] holds. */
+    /**
+     * Lets [ms] pass on the player's clock, or less once [until] holds. The clock stands still while a
+     * request is under way: that takes real time, and on a busy machine would count as seconds here.
+     */
     private fun pass(ms: Long, until: () -> Boolean = { false }) {
         var left = ms
+        settle()
         while (left > 0 && !until()) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(STEP_MS))
             left -= STEP_MS
-            Thread.sleep(2)
+            settle()
         }
     }
+
+    /** Waits until all that is due has been done, and the player's loads are answered or wait for their next try. */
+    private fun settle() {
+        val deadline = System.nanoTime() + REAL_LIMIT_NS
+        var quiet = 0
+        while (quiet < QUIET_LOOKS) {
+            check(System.nanoTime() < deadline) { "still loading: ${loads().filterNot(::rests)}" }
+            // Loads report to the player's thread, which starts the next ones and tells the main one.
+            ShadowLooper.getAllLoopers().filter { it.thread.isAlive && it.thread.name.startsWith(PLAYER) }.forEach { shadowOf(it).idle() }
+            shadowOf(Looper.getMainLooper()).idle()
+            // One that was given work a moment ago can still look as if it had none.
+            quiet = if (loads().all(::rests)) quiet + 1 else 0
+            Thread.sleep(1)
+        }
+    }
+
+    private fun loads(): List<Thread> = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("${PLAYER}Loader") }
+
+    /** Whether a load's thread waits to be given something to do. */
+    private fun rests(thread: Thread): Boolean = thread.stackTrace.let { frames -> frames.isEmpty() || frames.any { it.className == "java.util.concurrent.ThreadPoolExecutor" && it.methodName == "getTask" } }
 
     @Test
     fun `a server that starts is asked again and again, and a film it has forgotten opens anew at its place`() = playing(paused = true) { player ->
@@ -108,10 +133,8 @@ class PatientPlaybackTest {
         assertFalse("the viewer had paused it", player.playWhenReady)
     }
 
-    /** A server that was away and starts: it answers everything with 503 until the player says that it waits. */
+    /** Lets a server that answers everything with 503, as one that starts does, be waited for. */
     private fun starting() {
-        beginning = 503
-        playlist = 503
         pass(60_000) { PlaybackCueBridge.waitsFor.value != null }
         assertEquals(ServerLoss.Failing, PlaybackCueBridge.waitsFor.value)
         asked.clear()
@@ -137,14 +160,23 @@ class PatientPlaybackTest {
         }
     }
 
-    private fun restarted(refusal: Int) = playing(paused = true) { player ->
-        starting()
+    private fun afterRestart(body: (Player) -> Unit) {
+        beginning = 503
+        playlist = 503
+        playing(paused = true) { player ->
+            starting()
+            body(player)
+        }
+    }
+
+    private fun restarted(refusal: Int) = afterRestart { player ->
         // It answers, but has no pieces of a new stream yet. Their beginning is the first thing it cannot send.
         beginning = refusal
         playlist = 200
         waits(player, 20_000) { opened.size == 3 }
         assertEquals("$refusal", 3, opened.size)
-        assertTrue("further apart each time: $opened", opened[2] - opened[1] > opened[1] - opened[0] + 2_000)
+        // Three quick tries of the piece, which take 3 s. Then the stream is opened at once, and the next time 3 s later.
+        assertTrue("$refusal: $opened", opened[1] - opened[0] >= 3_000 && opened[2] - opened[1] >= 6_000)
         assertEquals("decided on each time, at the same place", List(3) { listOf("decision 40", "start.m3u8 40") }.flatten(), asked.filter { "40" in it && !it.endsWith(".ts") })
         assertFalse("the viewer had paused it", player.playWhenReady)
         asked.clear()
@@ -154,8 +186,7 @@ class PatientPlaybackTest {
     }
 
     @Test
-    fun `a server that never makes the stream again is not asked forever`() = playing(paused = true) { player ->
-        starting()
+    fun `a server that never makes the stream again is not asked forever`() = afterRestart { player ->
         beginning = 404
         playlist = 200
         pass(90_000) { player.playerError != null }
@@ -199,5 +230,10 @@ class PatientPlaybackTest {
 
     private companion object {
         const val STEP_MS = 200L
+
+        /** What Media3 calls its threads. */
+        const val PLAYER = "ExoPlayer:"
+        const val QUIET_LOOKS = 2
+        const val REAL_LIMIT_NS = 60_000_000_000L
     }
 }
