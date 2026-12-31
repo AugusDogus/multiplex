@@ -98,7 +98,7 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
         },
     ) {
         val cover = song?.nowPlaying?.artworkUrl?.let(PictureAddress::parse)
-        TvBackdrop(dimmed = true) { width, height -> cover?.resized(width, height) }
+        TvBackdrop(Tv.px(0), MultiplexTokens.Primitive.HeroScrimOpacity) { width, height -> cover?.resized(width, height) }
         val art = Multiplex.viewport.height * ART_FRACTION
         Row(Modifier.fillMaxSize().padding(horizontal = Tv.inset), Arrangement.spacedBy(Tv.gap * 3), Alignment.CenterVertically) {
             Box(Modifier.size(art).clip(Tv.panelShape).background(palette.surface2)) { MultiplexArtwork(song?.nowPlaying?.artworkUrl, MultiplexTokens.Primitive.TileAlbum, contentDescription = null, modifier = Modifier.fillMaxSize()) }

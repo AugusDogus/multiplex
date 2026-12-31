@@ -65,7 +65,8 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
     val focus = nav.focus(TvPage.AllLibraries)
     val libraries = ServerShelf.libraries(shelves)
     val library = lastFocused(focus) { spot -> libraries.firstOrNull { it.ref.saved == spot.item } } ?: libraries.firstOrNull()
-    OnStage(library?.let { TvStage(it.server, it.title, art = it.section.picture) })
+    // The libraries have a ground of their own. Why a server does not answer stands on the picture.
+    OnStage(library?.let { TvStage(it.server, it.title, art = it.section.picture) }, namesFrom = Tv.px(0).takeIf { shelves.any { it.libraries is Remote.Failed } })
     TvFocusScope(focus, rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("All Libraries")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {

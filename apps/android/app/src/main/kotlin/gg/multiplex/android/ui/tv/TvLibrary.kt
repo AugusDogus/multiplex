@@ -286,7 +286,7 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
     val failed = (remote as? Remote.Failed)?.error?.takeUnless { isSaid(it) }
     val rows = categories.mapIndexed { index, line -> FocusRow("category:$index", line.map { it.key }, start = index == 0, line = true) }
     val category = lastFocused(focus) { spot -> categories.flatten().firstOrNull { it.key == spot.item } } ?: categories.firstOrNull()?.first()
-    OnStage(category?.let { TvStage(server, it.title, art = it.thumb) })
+    OnStage(category?.let { TvStage(server, it.title, art = it.thumb) }, namesFrom = Tv.px(0))
     TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (failed != null) MessageRows else waitingRows(remote is Remote.Failed) }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {

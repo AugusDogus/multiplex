@@ -102,7 +102,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val failed = details.error?.takeUnless { isSaid(it, lacks = details.children == null) }
     val focus = nav.focus(page)
     val stage = TvStage.of(server, item, page = true).let { stage -> contentsLine(details)?.let { stage.copy(facts = listOf(it)) } ?: stage }
-    OnStage(stage)
+    OnStage(stage, namesFrom = Tv.shelfTop.takeIf { tracks.isNotEmpty() || grid != null })
 
     val rows = listOfNotNull(actionsRow(actions).takeIf { actions.isNotEmpty() }) +
         listOfNotNull(FocusRow(RETRY, listOf(RETRY)).takeIf { failed != null }) +

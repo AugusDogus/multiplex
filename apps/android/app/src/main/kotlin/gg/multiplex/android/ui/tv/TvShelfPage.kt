@@ -37,9 +37,9 @@ import gg.multiplex.core.net.PlexError
 internal val LocalStage = staticCompositionLocalOf<(TvStage?) -> Unit> { {} }
 
 @Composable
-internal fun OnStage(stage: TvStage?) {
+internal fun OnStage(stage: TvStage?, namesFrom: Dp? = null) {
     val set = LocalStage.current
-    SideEffect { set(stage) }
+    SideEffect { set(stage?.copy(namesFrom = namesFrom)) }
 }
 
 /** What [find] says focus is on. While focus is beside it, on tabs or letters, that is what focus was on before. */

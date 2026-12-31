@@ -1,5 +1,9 @@
 package gg.multiplex.android.tv
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import gg.multiplex.android.Home
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.LibraryTab
@@ -22,6 +26,7 @@ import gg.multiplex.android.ui.tv.BackStep
 import gg.multiplex.android.ui.tv.CardShape
 import gg.multiplex.android.ui.tv.FocusSpot
 import gg.multiplex.android.ui.tv.GuideLine
+import gg.multiplex.android.ui.tv.NAMES_SCRIM
 import gg.multiplex.android.ui.tv.PLAYER_BUTTONS
 import gg.multiplex.android.ui.tv.PROMPT
 import gg.multiplex.android.ui.tv.PlayerBack
@@ -33,6 +38,7 @@ import gg.multiplex.android.ui.tv.TvItemAction
 import gg.multiplex.android.ui.tv.TvPage
 import gg.multiplex.android.ui.tv.TvSettings
 import gg.multiplex.android.ui.tv.TvStage
+import gg.multiplex.android.ui.tv.TvTier
 import gg.multiplex.android.ui.tv.VIDEO
 import gg.multiplex.android.ui.tv.asksWho
 import gg.multiplex.android.ui.tv.averageOf
@@ -85,6 +91,7 @@ import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.reach.Servers
 import gg.multiplex.core.reach.Unreached
 import gg.multiplex.core.together.Room
+import gg.multiplex.tokens.MultiplexTokens
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -217,6 +224,17 @@ class TvPagesTest {
     }
 
     // Titles
+
+    @Test
+    fun `names and years over dimmed artwork can be read, even when it is plain white`() {
+        val dark = MultiplexTokens.palette(TvTier, prefersLight = false)
+        fun ratio(text: Color, ground: Color) = (text.compositeOver(ground).luminance() + 0.05f) / (ground.luminance() + 0.05f)
+        val grounds = listOf(
+            dark.canvas.copy(alpha = NAMES_SCRIM).compositeOver(Color.White),
+            lerp(dark.canvas, Color.White, MultiplexTokens.Primitive.FrameAmbientTint),
+        )
+        grounds.forEach { ground -> assertTrue(ratio(dark.textSecondary, ground) >= 4.5f && ratio(dark.textPrimary, ground) >= 4.5f) }
+    }
 
     @Test
     fun `the title block shows time left in place of the runtime, and the rating apart`() {
