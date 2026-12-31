@@ -139,7 +139,11 @@ static uint32_t until(Goal goal) {
   while (g_goal_us == 0u && mpx_console_now_us() - from < PATIENCE_MS * 1000ull)
     frame();
   g_goal = NULL;
-  return g_goal_us == 0u ? PATIENCE_MS : (uint32_t)((g_goal_us - from) / 1000u);
+  if (g_goal_us == 0u)
+    return PATIENCE_MS;
+  /* The last frame can end a little late, and it did show the goal. */
+  const uint32_t ms = (uint32_t)((g_goal_us - from) / 1000u);
+  return ms < PATIENCE_MS ? ms : PATIENCE_MS - 1u;
 }
 
 /* A thumb does not wait for the frame to end: the press comes a little later,
