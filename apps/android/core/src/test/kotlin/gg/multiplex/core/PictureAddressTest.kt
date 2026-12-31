@@ -32,5 +32,6 @@ class PictureAddressTest {
         assertEquals(others[1].key, now.keyAt(400, 600))
         assertNotEquals("the same number elsewhere", now.picture, others[2].picture)
         assertNull(PictureAddress.parse("https://plex.tv/users/1/avatar"))
+        assertEquals(others[1].key, PictureAddress.parse(now.resized(400f, 600f))?.key)
     }
 }

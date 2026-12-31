@@ -229,7 +229,7 @@ private fun GuideGrid(tv: LiveTv, server: VerifiedServer, now: Long, viewModel: 
 private const val SLOTS_ACROSS = 3
 
 /** The token's channel column is a share of a page without a rail; this one starts right of it. */
-private const val CHANNEL_SHARE = 0.75f
+private const val CHANNEL_SHARE = 0.85f
 
 @Composable
 private fun ChannelCell(channel: Channel, server: VerifiedServer, modifier: Modifier) {

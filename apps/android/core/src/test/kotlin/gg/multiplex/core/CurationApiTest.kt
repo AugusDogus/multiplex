@@ -16,12 +16,15 @@ import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistTitle
 import gg.multiplex.core.media.PlaylistType
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
+import java.util.Collections
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -36,7 +39,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Collections
 
 /**
  * Round trips for Continue Watching removal, section hubs, collections, playlists, the Discover
@@ -157,6 +159,8 @@ class CurationApiTest {
         }
 
         private fun playlistRoute(method: String?, path: String, uri: String?): MockResponse {
+            val entry = Regex("""^/playlists/801/items/(\d+)(/move)?$""").matchEntire(path)?.groupValues
+            if (entry != null && entry[1] in titles && method == if (entry[2].isEmpty()) "DELETE" else "PUT") return status(200)
             val itemsOf = Regex("""^/playlists/(\d+)/items$""").matchEntire(path)?.groupValues?.get(1)
             val one = Regex("""^/playlists/(\d+)$""").matchEntire(path)?.groupValues?.get(1)
             return when {
@@ -277,6 +281,34 @@ class CurationApiTest {
         assertEquals("DELETE", fake.requests.last().method)
         assertEquals(listOf("801"), ok(library.playlists(pms)).map { it.ratingKey })
         assertEquals(404, (err(library.deletePlaylist(pms, created)) as PlexError.Http).status)
+    }
+
+    @Test
+    fun `an entry of a playlist is moved behind another or to the top, and taken out, by its own number`() = withFake { fake, pms, _ ->
+        ok(library.movePlaylistItem(pms, "801", id = 102, after = null))
+        ok(library.movePlaylistItem(pms, "801", id = 102, after = 101))
+        ok(library.removePlaylistItem(pms, "801", id = 101))
+        assertEquals(
+            listOf("PUT /playlists/801/items/102/move null", "PUT /playlists/801/items/102/move 101", "DELETE /playlists/801/items/101 null"),
+            fake.requests.map { "${it.method} ${it.url.encodedPath} ${it.url.queryParameter("after")}" },
+        )
+        assertEquals(404, (err(library.removePlaylistItem(pms, "801", id = 7)) as PlexError.Http).status)
+    }
+
+    @Test
+    fun `a playlist says whether it fills itself, and only when the server does`() = withFake { _, pms, _ ->
+        assertEquals(false, ok(library.playlists(pms)).single().asItem().smart)
+        assertNull(first.smart)
+        assertEquals(12L, PlexJson.decodeFromString(MediaItem.serializer(), """{"ratingKey":"1","key":"/k","type":"movie","title":"T","playlistItemID":12}""").playlistItemID)
+    }
+
+    @Test
+    fun `a library is known by its own picture, never by the stock one all of its type have`() {
+        val movies = Section("1", "movie", "Movies", art = "/:/resources/movie-fanart.jpg", composite = "/library/sections/1/composite/9")
+        assertEquals("/library/sections/1/composite/9", movies.picture)
+        assertEquals("/library/sections/1/art/9", movies.copy(art = "/library/sections/1/art/9").picture)
+        assertEquals("/:/resources/movie-fanart.jpg", movies.copy(composite = null).picture)
+        assertNull(Section("1", "movie", "Movies").picture)
     }
 
     @Test
