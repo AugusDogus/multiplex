@@ -309,7 +309,7 @@ mod tests {
         catalog::resume_ms,
         live::{
             Notify, support,
-            tests::{TestResult, films, with_fixture},
+            tests::{NOWHERE, TestResult, films, with_fixture},
         },
         net::{Client, Result},
         playback::{MockVideoSurface, PlaybackBackend},
@@ -349,12 +349,6 @@ mod tests {
         })
     }
 
-    /// An address where nobody answers.
-    fn nowhere() -> std::io::Result<String> {
-        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        Ok(format!("http://{address}"))
-    }
-
     #[test]
     fn a_title_left_while_the_server_is_gone_keeps_its_place() -> TestResult {
         with_fixture(|worker, fixture| {
@@ -365,7 +359,7 @@ mod tests {
             let [film, _] = films(worker)?;
             worker.load(&film, None)?;
             let uri = worker.session.endpoint.connection.uri.clone();
-            worker.session.endpoint.connection.uri = nowhere()?;
+            worker.session.endpoint.connection.uri = NOWHERE.to_owned();
             worker.player.as_mut().ok_or("player")?.seek_ms(60_000)?;
             worker.stop();
             worker.reports.finish();
@@ -399,7 +393,7 @@ mod tests {
             let [film, _] = films(worker)?;
             worker.load(&film, None)?;
             let uri = worker.session.endpoint.connection.uri.clone();
-            worker.session.endpoint.connection.uri = nowhere()?;
+            worker.session.endpoint.connection.uri = NOWHERE.to_owned();
             worker.player.as_mut().ok_or("player")?.seek_ms(60_000)?;
             worker.stop();
             worker.session.endpoint.connection.uri = uri;
