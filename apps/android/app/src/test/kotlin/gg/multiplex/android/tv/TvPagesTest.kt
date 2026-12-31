@@ -14,6 +14,7 @@ import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.android.playback.VideoPlayback
+import gg.multiplex.android.ui.screens.LocalCopy
 import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canInviteHere
 import gg.multiplex.android.ui.tv.BELOW
@@ -311,7 +312,7 @@ class TvPagesTest {
         val gone = DownloadTicket(DownloadRecord(DownloadKey("u1", "attic", "1"), "Attic", movie), addedAtMs = 0)
         val cards = downloadCards(
             listOf(ticket to DownloadState.Running(40, 100), gone to DownloadState.Waiting(DownloadState.Waiting.Why.Server)),
-            copies = listOf(den to movie),
+            copies = listOf(LocalCopy(den, movie, bytes = 3 * 1024L * 1024 * 1024)),
             servers = listOf(den),
         )
         assertEquals(listOf("Silo", "Heat", "Heat"), cards.map { it.label })

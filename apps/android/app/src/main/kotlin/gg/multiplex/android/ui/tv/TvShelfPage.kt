@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,12 +16,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.playback.PlaybackStatus
@@ -156,8 +159,8 @@ internal val MessageRows = listOf(FocusRow(MESSAGE, listOf(MESSAGE), start = tru
 /** A page with nothing to show says why, and still has something to hold focus. */
 @Composable
 internal fun TvMessage(message: String, onRetry: (() -> Unit)?, modifier: Modifier = Modifier, action: String = "Try Again") {
-    Column(modifier.padding(start = Tv.inset, top = gridRest, end = Tv.safeX), verticalArrangement = Arrangement.spacedBy(Tv.gap)) {
-        Text(message, Modifier.padding(end = Tv.gap), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary)
+    Column(modifier.fillMaxSize().padding(start = Tv.inset, end = Tv.safeX, bottom = Tv.safeY), Arrangement.spacedBy(Tv.gap, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Text(message, Modifier.widthIn(max = Tv.copyWidth), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
         TvButton(FocusSpot(MESSAGE, MESSAGE), if (onRetry == null) "OK" else action, onRetry ?: {})
     }
 }

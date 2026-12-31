@@ -72,7 +72,7 @@ internal fun UnfinishedDownload(ticket: DownloadTicket, state: DownloadState, wi
         }
         Box(Modifier.align(Alignment.TopEnd).size(MenuTarget)) {
             DropdownMenu(menu, { menu = false }, shape = Multiplex.sheetShape) {
-                if (failed) Text(downloadStatus(state), Modifier.widthIn(max = MenuWidth).padding(Multiplex.spacing.half), style = type.bodyMedium, color = palette.warning)
+                if (failed) Text(downloadStatus(state), Modifier.widthIn(max = MenuWidth).padding(horizontal = Multiplex.spacing.half + Multiplex.spacing.quarter, vertical = Multiplex.spacing.half), style = type.bodyMedium, color = palette.warning)
                 if (state.canRetry) DropdownMenuItem({ Text("Try Again") }, { menu = false; onResume() }, leadingIcon = { Icon(Icons.Default.Refresh, null) })
                 DropdownMenuItem({ Text(ItemAction.CancelDownload.label) }, { menu = false; onCancel() }, leadingIcon = { Icon(ItemAction.CancelDownload.icon, null) })
             }
