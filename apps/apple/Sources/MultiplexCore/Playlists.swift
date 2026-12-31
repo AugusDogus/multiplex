@@ -63,6 +63,17 @@ public struct PlexPlaylist: Codable, Sendable, Hashable, Identifiable {
         composite = try c.decodeIfPresent(String.self, forKey: .composite)
     }
 
+    /// Those of `all` that a library of `sectionType` lists: the ones that hold its kind of titles.
+    public static func listed(inSectionType sectionType: String, of all: [PlexPlaylist]) -> [PlexPlaylist] {
+        let kind: Kind? = switch MediaKind(sectionType: sectionType) {
+        case .movies, .tv: .video
+        case .music: .audio
+        case .photos: .photo
+        case .liveTV, nil: nil
+        }
+        return all.filter { $0.kind == kind }
+    }
+
     /// The playlist kind that holds `item`, or `nil` for containers (shows, albums) and Live TV.
     public static func kind(for item: MediaItem) -> Kind? {
         switch item.playable {

@@ -120,6 +120,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- iPhone, iPad and Apple TV: the Playlists tab of a library shows how much is in a playlist right after you change it, and no longer lists one you deleted.
 - Android phones and TV: a cover is no longer cut off at the sides after the same picture was shown in another shape.
 - Android phones and TV: a download that your server has to convert starts over by itself when the server stops or restarts in the middle of it, instead of failing.
 - Android TV: moving down the offline downloads no longer scrolls the ones above out of sight.

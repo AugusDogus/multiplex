@@ -333,6 +333,20 @@ struct PlaylistTests {
         }
     }
 
+    @Test func aLibraryListsThePlaylistsOfItsKind() {
+        func playlist(_ key: String, _ kind: PlexPlaylist.Kind, _ count: Int) -> PlexPlaylist {
+            PlexPlaylist(ratingKey: key, key: "/playlists/\(key)/items", title: key, kind: kind, leafCount: count)
+        }
+        let all = [playlist("Friday", .video, 7), playlist("Run", .audio, 30), playlist("Trip", .photo, 4), playlist("Winter", .video, 1)]
+        func listed(_ type: String) -> [PlexPlaylist] { PlexPlaylist.listed(inSectionType: type, of: all) }
+        #expect(listed("movie").map(\.title) == ["Friday", "Winter"])
+        #expect(listed("movie").map(\.leafCount) == [7, 1])
+        #expect(listed("show") == listed("movie"))
+        #expect(listed("artist").map(\.title) == ["Run"])
+        #expect(listed("photo").map(\.title) == ["Trip"])
+        #expect(listed("other").isEmpty)
+    }
+
     @Test func movesAnEntryBehindTheOneAboveItsNewPlace() throws {
         let items = try Self.entries([1, 2, 3, 4])
         func move(_ index: Int, _ gap: Int) -> PlaylistMove? { PlaylistMove(items, from: index, toGap: gap) }

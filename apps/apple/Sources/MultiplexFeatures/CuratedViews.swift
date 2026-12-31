@@ -86,7 +86,7 @@ struct CuratedListView: View {
                 case let .loaded(items):
                     let hasStills = items.contains(where: PlaylistPicture.isStill)
                     ForEach(Array(items.enumerated()), id: \.element.playlistPlace) { offset, item in
-                        PlaylistRow(item: item, number: offset + 1, hasStills: hasStills, remove: canChange ? { remove(at: offset, from: playlist) } : nil)
+                        PlaylistRow(item: item, number: offset + 1, hasStills: hasStills, remove: canChange ? { remove(item, from: playlist) } : nil)
                     }
                     .onMove { from, gap in if let index = from.first { move(from: index, toGap: gap, in: playlist) } }
                     .moveDisabled(!canChange)
@@ -109,9 +109,9 @@ struct CuratedListView: View {
         show(move.items) { await app.move(move, in: playlist) }
     }
 
-    private func remove(at index: Int, from playlist: PlexPlaylist) {
-        guard var left = items.value, left.indices.contains(index), let id = left[index].playlistItemID else { return }
-        let item = left.remove(at: index)
+    private func remove(_ item: MediaItem, from playlist: PlexPlaylist) {
+        guard var left = items.value, let id = item.playlistItemID else { return }
+        left.removeAll { $0.playlistItemID == id }
         show(left) { await app.remove(item, id: id, from: playlist) }
     }
 
