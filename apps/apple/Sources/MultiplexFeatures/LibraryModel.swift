@@ -225,6 +225,11 @@ final class LibraryModel {
         }
     }
 
+    /// One of the server's playlists has changed: lists those of this library as they are now.
+    func show(_ all: [PlexPlaylist]) {
+        if playlists.value != nil { playlists = .loaded(PlexPlaylist.listed(inSectionType: section.type, of: all)) }
+    }
+
     private func loadCategories() async {
         let key = section.key
         await read(.categories, into: \.categories) { ctx, server throws(PlexError) in

@@ -133,6 +133,8 @@ public final class AppModel {
     @ObservationIgnored private var watchlistTask: Task<Void, Never>?
     /// Counts reloads and Continue Watching refreshes, so one can tell a newer one has started.
     @ObservationIgnored private var homeLoads = 0
+    /// Counts the times the playlists were asked for.
+    @ObservationIgnored private var playlistLoads = 0
     @ObservationIgnored private let startupError: PlexError?
     #if DEBUG
     @ObservationIgnored private let debugToken: String?
@@ -1553,7 +1555,18 @@ public final class AppModel {
 
     public func refreshPlaylists() async {
         guard let server, let scope = serverScope else { return }
-        applyLoadedPlaylists(await Self.loadPlaylists(context, server), scope: scope)
+        playlistLoads += 1
+        let load = playlistLoads
+        let loaded = await Self.loadPlaylists(context, server)
+        // One asked for later knows of more changes.
+        guard load == playlistLoads else { return }
+        applyLoadedPlaylists(loaded, scope: scope)
+        if serverScope == scope, case .success = loaded { showPlaylists() }
+    }
+
+    /// Libraries that are open have lists of their own, with how much is in each playlist.
+    private func showPlaylists() {
+        for library in openLibraries.values { library.show(playlists) }
     }
 
     /// Creates a playlist named `title` holding `item`.
@@ -1594,7 +1607,10 @@ public final class AppModel {
         guard let server, let scope = serverScope else { return false }
         do throws(PlexError) {
             try await PlaylistClient.delete(context, server, playlist: playlist.ratingKey)
-            if serverScope == scope { playlists.removeAll { $0.ratingKey == playlist.ratingKey } }
+            if serverScope == scope {
+                playlists.removeAll { $0.ratingKey == playlist.ratingKey }
+                showPlaylists()
+            }
             return true
         } catch {
             guard serverScope == scope else { return false }
@@ -1623,7 +1639,8 @@ public final class AppModel {
         guard let server, let scope = serverScope else { return false }
         do throws(PlexError) {
             try await work(context, server)
-            if serverScope == scope { await refreshPlaylists() }
+            // Not waited for: the next change is on hold until this one is done.
+            if serverScope == scope { Task { await refreshPlaylists() } }
             return true
         } catch {
             if serverScope == scope { present(error, after: failure) }
