@@ -99,6 +99,8 @@ export const sections = [
   scanner: "Multiplex",
   agent: "multiplex",
   allowSync: true,
+  // Plex names no picture of a library here. Its mosaic is at `/library/sections/:key/composite/:updatedAt`.
+  ...(type === "livetv" ? {} : { updatedAt: 1700000000 }),
 }));
 export function item(id: string, type: string, title: string, parentRatingKey?: string) {
   return {

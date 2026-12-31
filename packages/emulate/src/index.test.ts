@@ -561,6 +561,16 @@ test("photo transcodes are deterministic PNGs at the requested size, distinct pe
   expect(size(Buffer.from(await direct.arrayBuffer()))).toEqual([400, 600]);
   expect((await request("/photo/:/transcode?width=0&height=55")).status).toBe(400);
 });
+test("a library names no picture, and has its mosaic at an address of its own", async () => {
+  const listing = (await (await request("/library/sections", await approve())).json())
+    .MediaContainer.Directory;
+  for (const { key, type, updatedAt, ...section } of listing) {
+    expect(section).not.toHaveProperty("art");
+    expect(section).not.toHaveProperty("composite");
+    const mosaic = await request(`/library/sections/${key}/composite/${updatedAt}`);
+    expect(mosaic.headers.get("Content-Type") === "image/png").toBe(type !== "livetv");
+  }
+});
 test("a movie lists its chapters when asked", async () => {
   const token = await approve();
   const chapters = async (query: string) =>
