@@ -439,6 +439,10 @@ static void render_letters(MpxUi *ui, int16_t top) {
   if (step > most && most >= least)
     step = most;
   top = (int16_t)((top + (room - (int16_t)fit * step) / 2) & ~1);
+  /* The backdrop reaches this far, so the letters stand on a strip. */
+  mpx_ui_fill(ui, (MpxRect){x, top, w, (int16_t)((int16_t)fit * (step & ~1))},
+              mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xE6u),
+              (int16_t)(w / 2));
   for (size_t i = first; i < count && i < first + fit; ++i) {
     MpxRect r = {x, (int16_t)((top + (int16_t)(i - first) * step) & ~1), w,
                  (int16_t)(step & ~1)};
@@ -452,14 +456,14 @@ static void render_letters(MpxUi *ui, int16_t top) {
     if (up || down) {
       /* More of the alphabet lies past this end. */
       mpx_ui_icon(ui, r, up ? MPX_ICON_UP : MPX_ICON_DOWN,
-                  MPX_COLOR_TEXT_TERTIARY_RGBA8);
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8);
       continue;
     }
     if (i == at && (here || !ui->sd))
       mpx_ui_fill(ui, r,
                   here ? MPX_COLOR_ACCENT_RGBA8
                        : mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xFFu),
-                  (int16_t)(r.h / 2));
+                  (int16_t)(r.h / (ui->sd ? 4 : 2)));
     mpx_ui_text(ui, r, app->letters[i].label,
                 i == at && here ? MPX_COLOR_ON_ACCENT_RGBA8
                 : i == at       ? MPX_COLOR_TEXT_PRIMARY_RGBA8

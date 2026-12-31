@@ -248,11 +248,12 @@ MpxStatus mpx_plex_fetch_pinned_sources(MpxPlexClient *client,
 MpxStatus mpx_plex_toggle_pinned_source(MpxPlexClient *client,
                                         const MpxPlexPinnedSource *source,
                                         bool pin);
-/* A JPEG that fills the size, or a logo: a PNG that fits in it, since a JPEG
+/* A JPEG that fills the size, blurred or not, or a logo: a PNG that fits in it, since a JPEG
  * would fill its clear background. */
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *client, const char *path,
-                                 bool logo, uint32_t width, uint32_t height,
-                                 uint8_t *out_buf, size_t cap, size_t *out_len);
+                                 MpxArtForm form, uint32_t width,
+                                 uint32_t height, uint8_t *out_buf, size_t cap,
+                                 size_t *out_len);
 /* A JPEG of all of a photo, within that size and in its own shape. */
 MpxStatus mpx_plex_fetch_photo(MpxPlexClient *client, const char *path,
                                uint32_t width, uint32_t height,

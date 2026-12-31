@@ -2678,6 +2678,15 @@ static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
   } else if (strstr(url, "/photo/:/transcode?")) {
     /* One that does not fit is asked for once more, with less detail. */
     enum { LESS = 64 };
+    if (strstr(url, "%2Fcomposite%2F")) {
+      EXPECT(!strcmp(url, "https://pms.test:32400/photo/:/transcode?width=240&"
+                          "height=136&minSize=1&upscale=1&format=jpg&blur=100&url="
+                          "%2Fplaylists%2F42%2Fcomposite%2F17"),
+             "a mosaic behind a page is asked for blurred: %s", url);
+      memcpy(out, jpeg_420, LESS);
+      *resp = (MpxHttpResponse){.status_code = 200, .body_len = LESS};
+      return MPX_OK;
+    }
     if (strstr(url, "format=jpg&quality=50&url=")) {
       if (cap < LESS)
         return MPX_ERR_BUFFER_TOO_SMALL;
@@ -2738,21 +2747,25 @@ static void run_artwork_tests(void) {
            count, (unsigned)total);
     const char *path = xml ? "https://img.test/a b" : items[0].art;
     size_t len;
-    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg,
+    EXPECT(mpx_plex_fetch_artwork(&client, path, MPX_ART_FILLS, 320, 180, jpg,
                                   sizeof(jpg), &len) == MPX_OK &&
                len == sizeof(jpg) && !memcmp(jpg, jpeg_420, len),
            "fetch binary JPEG into caller buffer");
-    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg, 1, &len) ==
+    EXPECT(mpx_plex_fetch_artwork(&client, path, MPX_ART_FILLS, 320, 180, jpg, 1, &len) ==
                    MPX_ERR_BUFFER_TOO_SMALL &&
                len == 0,
            "propagate small buffer");
-    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg,
+    EXPECT(mpx_plex_fetch_artwork(&client, path, MPX_ART_FILLS, 320, 180, jpg,
                                   sizeof(jpg) - 1u, &len) == MPX_OK &&
                len == 64u,
            "a picture too long for the buffer comes with less detail");
+    EXPECT(mpx_plex_fetch_artwork(&client, "/playlists/42/composite/17",
+                                  MPX_ART_BLURRED, 240, 136, jpg, sizeof(jpg),
+                                  &len) == MPX_OK,
+           "fetch a mosaic as a wash of its colors");
     EXPECT(!strcmp(items[0].logo, xml ? "" : "/logo/42") && !items[1].logo[0],
            "the title's logo among its pictures: %s", items[0].logo);
-    EXPECT(mpx_plex_fetch_artwork(&client, "/logo/42", true, 768, 100, io,
+    EXPECT(mpx_plex_fetch_artwork(&client, "/logo/42", MPX_ART_TITLE, 768, 100, io,
                                   sizeof(io), &len) == MPX_OK &&
                len == sizeof(png_clear),
            "fetch a logo");
