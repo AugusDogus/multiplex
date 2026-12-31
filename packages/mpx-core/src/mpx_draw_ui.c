@@ -597,6 +597,13 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
   ui->layer = layer;
 }
 
+void mpx_ui_ambient_beside(MpxUi *ui, int16_t words) {
+  const int16_t copy = ui->copy_w;
+  ui->copy_w = words;
+  mpx_ui_ambient(ui, true);
+  ui->copy_w = copy;
+}
+
 /* ---- Page parts ---------------------------------------------------------- */
 
 static void outline(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius) {
@@ -1230,10 +1237,20 @@ static void number_badge(MpxUi *ui, MpxRect r, char kind, uint32_t number) {
               ui->font.caption, MPX_ALIGN_CENTER);
 }
 
+/* Photos in a row are smaller than those of a grid, which fills the page. */
+static MpxRect shelf_tile(const MpxUi *ui, MpxTileShape shape) {
+  if (shape != MPX_SHAPE_PHOTO)
+    return mpx_ui_tile_size(ui, shape);
+  const int16_t w = (int16_t)(ui->list->layout.poster_w * 3 / 2);
+  return (MpxRect){0, 0, w,
+                   even(w * (int32_t)MPX_TILE_PHOTO_ASPECT_H /
+                        (int32_t)MPX_TILE_PHOTO_ASPECT_W)};
+}
+
 void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused) {
   const MpxApp *app = ui->app;
-  const MpxRect size = mpx_ui_tile_size(ui, list->shape);
+  const MpxRect size = shelf_tile(ui, list->shape);
   const int16_t head = mpx_ui_line(ui->font.title);
   /* Its lower letters stay clear of the light around a lifted tile. */
   const int16_t head_y = ui->sd ? y : (int16_t)(y - mpx_ui_px(ui, 4));
@@ -1303,6 +1320,8 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                        list->shape, item, here,
                        person ? MPX_ALIGN_CENTER : MPX_ALIGN_LEFT);
       }
+      if (list->shape == MPX_SHAPE_PHOTO && item != NULL && whole)
+        mpx_ui_kind_badge(ui, r, item);
       if (ui->sd && list->numbered && item != NULL && item->episode > 0u && whole)
         number_badge(ui, r, 'E', item->episode);
       if (ui->sd && item != NULL && item->type == MPX_ITEM_SEASON &&
@@ -1325,7 +1344,7 @@ int16_t mpx_ui_slide(const MpxUi *ui) {
 }
 
 bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused) {
-  const MpxRect size = mpx_ui_tile_size(ui, here->list.shape);
+  const MpxRect size = shelf_tile(ui, here->list.shape);
   /* The title block names the focused title, so only people, seasons and albums
    * have names of their own. SD says every name while there is a line for it. */
   const MpxCatalogItem *first = mpx_list_at(&here->list, here->items, 0u);

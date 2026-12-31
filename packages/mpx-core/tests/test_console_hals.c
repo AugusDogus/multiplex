@@ -2260,6 +2260,12 @@ int main(void) {
   for (size_t i = 0u; i < 100u; ++i)
     still[i * 4u] = still[i * 4u + 1u] = 240u;
   CHECK(mpx_artwork_reads(still, 700u), "a light logo can");
+  /* On a ground of one color nothing is clear any more. */
+  uint8_t pixels[8] = {255u, 255u, 255u, 0u, 10u, 20u, 30u, 255u};
+  mpx_artwork_ground(pixels, 2u, UINT32_C(0x40506000));
+  CHECK(pixels[0] == 0x40u && pixels[1] == 0x50u && pixels[2] == 0x60u &&
+            pixels[3] == 255u && pixels[4] == 10u && pixels[6] == 30u,
+        "a clear pixel takes the ground's color, and a solid one keeps its own");
 
   /* 4. Original Xbox (NV2A quads) */
   static MpxXboxContext xb_ctx;

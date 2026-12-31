@@ -70,6 +70,7 @@ typedef struct MpxPlexHub {
   char title[MPX_APP_SUBTITLE_MAX], key[200];
   bool resumes; /* Continue Watching, which Home already shows. */
   bool music;   /* Covers, which are square. */
+  bool photos;
 } MpxPlexHub;
 
 /* What to ask the transcoder for. path is a library item, or a tuned
@@ -142,8 +143,9 @@ MpxStatus mpx_plex_count_rows(MpxPlexClient *client, const char *path,
 /* Movie and show libraries, pinned ones first in the account's order. Also
  * names the profile and server in the menu. */
 MpxStatus mpx_plex_load_libraries(MpxPlexClient *client, MpxApp *app);
-/* "/hubs" or "/hubs/sections/<key>", without empty hubs. */
-MpxStatus mpx_plex_load_hubs(MpxPlexClient *client, const char *path,
+/* "/hubs" or "/hubs/sections/<key>", without empty hubs, and those of photos only
+ * where they can be shown. */
+MpxStatus mpx_plex_load_hubs(MpxPlexClient *client, const char *path, bool photos,
                              MpxPlexHub *hubs, size_t cap, size_t *out_count);
 /* Where each first letter starts in a library sorted by title. */
 MpxStatus mpx_plex_load_letters(MpxPlexClient *client, const char *section,

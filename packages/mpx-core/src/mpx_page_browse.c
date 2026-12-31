@@ -670,7 +670,11 @@ void mpx_page_library_render(MpxUi *ui) {
       library ? app->row == ROW_GRID && app->tab != MPX_TAB_RECOMMENDED
               : app->row > 0u || mpx_play_list_open(app) == NULL;
   const MpxCatalogItem *list = library ? NULL : mpx_play_list_open(app);
-  mpx_ui_ambient(ui, true);
+  /* A tab of tiles says nothing over the picture, which SD can show more of. */
+  if (ui->sd && library && app->tab > MPX_TAB_LIBRARY)
+    mpx_ui_ambient_beside(ui, (int16_t)(ui->w / 4));
+  else
+    mpx_ui_ambient(ui, true);
   if (library) {
     uint8_t tabs[MPX_TAB_COUNT];
     const char *labels[MPX_TAB_COUNT];
@@ -769,7 +773,7 @@ void mpx_page_libraries_tick(MpxApp *app, uint32_t pressed) {
 
 void mpx_page_libraries_render(MpxUi *ui) {
   const MpxApp *app = ui->app;
-  mpx_ui_ambient(ui, true);
+  mpx_ui_ambient_beside(ui, (int16_t)(ui->sd ? ui->w / 2 : ui->copy_w));
   render_title(ui, "All Libraries", 0u);
   const int16_t h = mpx_ui_line(ui->font.title);
   const int16_t y = ui->sd ? (int16_t)(ui->head_y + h + 4) : mpx_ui_px(ui, 142);

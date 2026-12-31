@@ -232,14 +232,14 @@ static Rows rows_of(const MpxUi *ui) {
   if (app->item.type == MPX_ITEM_ALBUM ||
       (ui->sd && app->item.kind == MPX_MEDIA_MUSIC)) {
     const int16_t h = ui->sd ? (int16_t)((line + 4) & ~1) : ui->menu_row;
-    return (Rows){h, (int16_t)(h + (ui->sd ? 0 : ui->gap)), 0};
+    return (Rows){h, (int16_t)(h + (ui->sd ? 0 : mpx_ui_px(ui, 32))), 0};
   }
   if (app->item.kind == MPX_MEDIA_MUSIC) {
     const int16_t h = (int16_t)(mpx_ui_px(ui, 80) & ~1);
-    return (Rows){h, (int16_t)(h + ui->gap), 0};
+    return (Rows){h, (int16_t)(h + mpx_ui_px(ui, 32)), 0};
   }
   Rows rows = {.h = ui->sd ? 52 : (int16_t)(mpx_ui_px(ui, 112) & ~1)};
-  rows.pitch = (int16_t)(rows.h + (ui->sd ? 0 : ui->gap));
+  rows.pitch = (int16_t)(rows.h + (ui->sd ? 0 : mpx_ui_px(ui, 32)));
   bool still = false;
   for (uint32_t i = 0u; i < list->total && i < list->cap; ++i) {
     const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
@@ -525,7 +525,8 @@ void mpx_page_music_render(MpxUi *ui) {
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
   const MpxCatalogItem *song = &app->playing;
-  mpx_ui_ambient(ui, true);
+  /* Its words stand right over the picture. */
+  mpx_ui_ambient_beside(ui, (int16_t)(ui->vp.w - ui->x));
   /* In the middle of the screen, where every television has it. */
   const int16_t size = ui->sd ? 180 : mpx_ui_px(ui, 604);
   const MpxRect art = {ui->x, (int16_t)(((ui->vp.h - size) / 2) & ~1), size, size};
