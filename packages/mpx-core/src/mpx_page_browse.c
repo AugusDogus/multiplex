@@ -662,6 +662,16 @@ static void render_title(MpxUi *ui, const char *title, uint32_t items) {
               MPX_ALIGN_LEFT);
 }
 
+void mpx_ui_library_tabs(MpxUi *ui) {
+  const MpxApp *app = ui->app;
+  uint8_t tabs[MPX_TAB_COUNT];
+  const char *labels[MPX_TAB_COUNT];
+  size_t selected, n = shown_tabs(app, tabs, &selected);
+  for (size_t i = 0u; i < n; ++i)
+    labels[i] = tab_labels[tabs[i]];
+  mpx_ui_tabs(ui, labels, n, selected, app->row == ROW_TABS);
+}
+
 void mpx_page_library_render(MpxUi *ui) {
   MpxApp *app = ui->app;
   bool peeks = false;
@@ -675,14 +685,8 @@ void mpx_page_library_render(MpxUi *ui) {
     mpx_ui_ambient_beside(ui, (int16_t)(ui->w / 4));
   else
     mpx_ui_ambient(ui, true);
-  if (library) {
-    uint8_t tabs[MPX_TAB_COUNT];
-    const char *labels[MPX_TAB_COUNT];
-    size_t selected, n = shown_tabs(app, tabs, &selected);
-    for (size_t i = 0u; i < n; ++i)
-      labels[i] = tab_labels[tabs[i]];
-    mpx_ui_tabs(ui, labels, n, selected, app->row == ROW_TABS);
-  }
+  if (library)
+    mpx_ui_library_tabs(ui);
   if (library && app->tab == MPX_TAB_RECOMMENDED) {
     size_t row = app->row > 0u ? app->row - 1u : 0u;
     const MpxCatalogItem *item =
@@ -777,7 +781,8 @@ void mpx_page_libraries_render(MpxUi *ui) {
   render_title(ui, "All Libraries", 0u);
   const int16_t h = mpx_ui_line(ui->font.title);
   const int16_t y = ui->sd ? (int16_t)(ui->head_y + h + 4) : mpx_ui_px(ui, 142);
-  mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h}, app->server_name,
+  mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h},
+              app->server_name[0] != '\0' ? app->server_name : "Your Plex server",
               MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   render_grid(ui, ui->sd ? (int16_t)(y + h) : mpx_ui_px(ui, 206), true);
   mpx_ui_rail(ui);

@@ -154,16 +154,18 @@ podman run --rm -v "$PWD":/w:ro mpx-estimate \
 
 | Console       | Still page | Focus moves on Home | Focus moves in a library | Video | Video and controls |
 | ------------- | ---------- | ------------------- | ------------------------ | ----- | ------------------ |
-| Xbox          | 0.03       | 64                  | 38                       | 29    | 42                 |
-| PS3           | 0.02       | 49                  | 42                       | 11    | 17                 |
-| Xbox 360      | 0.02       | 51                  | 44                       | 13    | 19                 |
-| Switch        | 0.02       | 38                  | 32                       | 9     | 13                 |
-| PS4, Xbox One | 0.02       | 86                  | 49                       | 24    | 33                 |
-| PS5           | 0.01       | 23                  | 13                       | 7     | 9                  |
+| Xbox          | 0.03       | 66                  | 74                       | 29    | 42                 |
+| PS3           | 0.02       | 39                  | 50                       | 11    | 17                 |
+| Xbox 360      | 0.02       | 42                  | 53                       | 13    | 19                 |
+| Switch        | 0.02       | 38                  | 49                       | 9     | 13                 |
+| PS4, Xbox One | 0.02       | 90                  | 112                      | 24    | 33                 |
+| PS5           | 0.01       | 23                  | 29                       | 7     | 9                  |
 
 On PS2 the processor only lists what the GS draws. With the same assumptions a page that changes costs it 3 ms on Home, 4 in a library, 2 in the player and 22 on a title page with its round faces.
 
-The slowest focus frame is one that changes the whole page: a new backdrop on Home, or a library that scrolls. At 1080p a new backdrop fades in, so each frame of the fade costs that much. Xbox One has nearly the PS4's CPU, 9% faster, and was not estimated on its own.
+The slowest focus frame is one that changes the whole page: a new backdrop. It comes a quarter of a second after focus has come to rest, so it never falls together with moving or scrolling. At 1080p it fades in, so each frame of the fade costs that much.
+
+On the consoles that draw with their graphics chip, what counts is how much of the screen is covered, and how often. With its backdrop a library on SD draws 3.1 screens a frame, as Home does with 2.9; without one it was 1.9. The most is a page of categories, with 3.9. A backdrop is one more picture of 240x136, in a slot the tint used already. Xbox One has nearly the PS4's CPU, 9% faster, and was not estimated on its own.
 
 How long decoding takes is estimated the same way for the [Switch](switch/README.md#video), the [PS3](ps3/README.md#video) and, by counting instructions, the [Xbox](xbox/README.md#what-it-can-play).
 

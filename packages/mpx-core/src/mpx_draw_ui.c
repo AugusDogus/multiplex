@@ -1408,6 +1408,8 @@ void mpx_ui_message(MpxUi *ui) {
     return;
   if (mpx_panel_top(app) == MPX_PANEL_PROFILE_PIN)
     return; /* Beside the digits. */
+  if (app->panel_depth == 0u && mpx_app_gone(app))
+    return; /* The page itself says it. */
   /* An open panel covers the page, so the message is at its foot. */
   const bool panel = app->panel_depth > 0u;
   const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 56);

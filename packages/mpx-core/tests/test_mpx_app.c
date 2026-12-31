@@ -3762,6 +3762,55 @@ static void test_loader_unknown(void) {
   }
 }
 
+/* A page the server went away from says so itself, with a way to try again. */
+static void test_page_gone(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    Server server = {0};
+    connect_loader(&server, tiers[t]);
+    settle(&server);
+    server.down = true;
+    mpx_nav_open_library(&app, 0u);
+    mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+    MpxLoaderEvent event;
+    EXPECT(step(&server, &event) == MPX_OK && mpx_app_gone(&app),
+           "a page without anything is told");
+    render("a page while the server is away");
+    EXPECT(says_start("Cannot reach ") && says("Try Again") &&
+               says("Choose Server") && says("Trying again in 5 s") &&
+               says("Library") && !says_part("keeps trying"),
+           "in the middle, once, under its tabs, tier %u", (unsigned)tiers[t]);
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(mpx_panel_top(&app) == MPX_PANEL_SERVERS, "another server can be chosen");
+    press(MPX_BTN_BACK);
+    app.request.kind = MPX_REQUEST_NONE;
+    press(MPX_BTN_UP);
+    EXPECT(app.row == 0u, "Up leads to the tabs");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_LEFT);
+    EXPECT(app.menu_open, "and Left to the menu, which stays");
+    press(MPX_BTN_RIGHT);
+    server.down = false;
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.gone.again, "Try Again asks");
+    (void)step(&server, &event);
+    settle(&server);
+    render("the server is back");
+    EXPECT(!mpx_app_gone(&app) && !says("Try Again") && app.grid.list.total > 0u,
+           "at once, and the page is there");
+    /* With something to show, the page stays and a notice is enough. */
+    server.down = true;
+    app.grid.list.focus = 0u;
+    app.libraries_load = MPX_LOAD_WANTED;
+    wait_ms(6000u);
+    (void)step(&server, &event);
+    render("content that is kept");
+    EXPECT(!mpx_app_gone(&app) && says_part("could not be reached"),
+           "what is loaded stays, with a notice");
+  }
+}
+
 /* The most a real server was seen to offer. */
 static void test_loader_filters(void) {
   Server server = {0};
@@ -5871,6 +5920,7 @@ int main(void) {
   test_photos();
   test_songs_in_a_mix();
   test_loader_filters();
+  test_page_gone();
   test_loader_guide();
   test_loader_play_list();
   test_loader_list_failed();

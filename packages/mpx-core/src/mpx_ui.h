@@ -370,6 +370,11 @@ void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_pin_render(MpxUi *ui);
 void mpx_page_reach_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_reach_render(MpxUi *ui);
+/* What a page says while mpx_app_gone(). tick returns whether it used the press. */
+bool mpx_page_gone_tick(MpxApp *app, uint32_t pressed);
+void mpx_page_gone_render(MpxUi *ui);
+/* The tabs of the open library. */
+void mpx_ui_library_tabs(MpxUi *ui);
 
 /* The program under the guide's cursor. */
 const MpxProgram *mpx_guide_focused(const MpxApp *app);
