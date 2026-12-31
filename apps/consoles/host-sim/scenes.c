@@ -855,6 +855,10 @@ static void photos(MpxApp *app) {
   app->libraries[0].kind = MPX_MEDIA_PHOTO;
   strcpy(app->libraries[0].title, "Photos");
   mpx_nav_open_library(app, 0u);
+  app->tab_mask = 1u << MPX_TAB_RECOMMENDED | 1u << MPX_TAB_LIBRARY |
+                  1u << MPX_TAB_CATEGORIES;
+  app->tabs_load = app->filters_load = MPX_LOAD_READY;
+  press(app, MPX_BTN_R1); /* Library. */
   app->is_demo_mode = false;
   MpxList *list = &app->grid.list;
   list->total = 9u;
@@ -871,6 +875,7 @@ static void photos(MpxApp *app) {
              (unsigned)i);
     mpx_list_put(list, app->grid.items, i, &item);
   }
+  app->letters_load = MPX_LOAD_READY;
   press(app, MPX_BTN_RIGHT);
   rest(app);
 }
