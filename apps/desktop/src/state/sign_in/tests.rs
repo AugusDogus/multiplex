@@ -210,6 +210,14 @@ fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
     ] {
         assert!(says(&rt, words), "{words}");
     }
+    // Every line stands in the middle, as on the sign-in card.
+    for key in ["reach-why", "reach-status", "reach-again"] {
+        let (x, _) = rt.find(key).ok_or(key)?;
+        assert!(
+            (x - crate::DEFAULT_WINDOW_SIZE.0 / 2.).abs() < 1.,
+            "{key} at {x}"
+        );
+    }
     rt.click("reach-again");
     assert!(matches!(
         commands.try_recv()?,

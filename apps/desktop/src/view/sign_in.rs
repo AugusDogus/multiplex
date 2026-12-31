@@ -1,6 +1,6 @@
 //! Sign-in screen, shown in place of the whole shell until a library is installed.
 use mpx_tokens::TypeRole;
-use rune::{El, Icon, Tx, col, el, icon, row, text};
+use rune::{Align, El, Icon, Tx, col, el, icon, row, text};
 
 use super::controls::{BUTTON_H, Tone, busy, button, enabled};
 use super::{
@@ -34,7 +34,7 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
             Some("Nothing was saved. Try signing in again."),
         ),
     };
-    let mut card = card("Sign in", heading(title, detail).items_center()).items_center();
+    let mut card = card("Sign in", heading(title, detail));
     if !s.status.is_empty() {
         card = card.child(alert(&s.status));
     }
@@ -71,6 +71,8 @@ fn start_button(label: &'static str, glyph: &'static Icon) -> El {
 /// The logo over what the card is about.
 fn heading(title: &str, detail: Option<&'static str>) -> El {
     col()
+        .w_full()
+        .items_center()
         .gap(space::SM)
         .child(
             el().size(space::XL * 2.0, space::XL * 2.0)
@@ -85,7 +87,8 @@ fn heading(title: &str, detail: Option<&'static str>) -> El {
                         .color(c(p().text_primary)),
                 ),
         )
-        .child(subheading(title))
+        // The name of a server can be long.
+        .child(subheading(title).wrap().max_lines(3).align(Align::Center))
         .children(detail.map(|detail| {
             text(detail)
                 .font(font(TypeRole::Caption, 0.0))
@@ -99,6 +102,7 @@ fn card(label: &'static str, heading: El) -> El {
         .role("region")
         .label(label)
         .w(CARD_W)
+        .items_center()
         .gap(space::XL)
         .padding(space::XL + space::SM)
         .radius(tokens::sheet_radius() + space::XS)
@@ -133,27 +137,24 @@ fn page(s: &DesktopState, card: El) -> El {
 }
 
 /// Signed in, but the server has not answered: what it waits for, then why and what can be done.
-/// Its lines wrap, so everything on it starts at the left.
+/// Centered like the sign-in card, also the lines that wrap.
 fn reach(s: &DesktopState, reaching: &Reaching) -> El {
     let line = |words: String, ink| {
         text(words)
             .wrap()
+            .align(Align::Center)
             .font(font(TypeRole::Caption, 0.0))
             .color(c(ink))
     };
     if !reaching.has_card() {
-        let card = card(
-            "Connecting",
-            heading(&reaching.connecting(), None).items_start(),
-        )
-        .items_start()
-        .child(line(reaching.signed_in(), p().text_secondary))
-        .child(spinner(space::XL).color(c(p().text_secondary)));
+        let card = card("Connecting", heading(&reaching.connecting(), None))
+            .child(line(reaching.signed_in(), p().text_secondary))
+            .child(spinner(space::XL).color(c(p().text_secondary)));
         return page(s, card);
     }
     let trying = reaching.next == Next::Trying;
     let offer = reaching.failure.as_ref().and_then(Unreached::other);
-    let mut card = card("Server", heading(&reaching.title(), None).items_start()).items_start();
+    let mut card = card("Server", heading(&reaching.title(), None));
     if !s.status.is_empty() {
         card = card.child(alert(&s.status));
     }

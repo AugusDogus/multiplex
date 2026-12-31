@@ -698,12 +698,13 @@ fn controls(s: &DesktopState, tel: &PlaybackTelemetry, fullscreen: bool) -> El {
                 .child(transport_button(s, TransportControl::ToggleMute))
                 .child(volume(s)),
         )
+        .children(queue_button(s))
+        // Right before the settings, as in every app.
         .children(if s.in_room() {
             Some(transport_button(s, TransportControl::ToggleRoom))
         } else {
             s.playing_to_share().map(|_| together_button())
         })
-        .children(queue_button(s))
         .child(settings_button(s))
         .child(
             icon_control(

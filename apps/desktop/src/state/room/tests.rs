@@ -354,6 +354,15 @@ fn what_plays_can_become_a_room_without_leaving_the_player() -> TestResult {
     }
     tel.media_kind = MediaKind::Movie;
     deliver(&mut rt, &updates, plays(&tel))?;
+    // It stands right before the settings, also with a queue.
+    let queued = rt.state.playing_to_share().ok_or("nothing to share")?;
+    deliver(&mut rt, &updates, Update::Queue(vec![queued]))?;
+    rt.frame(0.);
+    let places = ["player-queue", "player-together", "player-settings"].map(|key| rt.find(key));
+    let [Some(queue), Some(people), Some(settings)] = places else {
+        return Err("a button is missing".into());
+    };
+    assert!(queue.0 < people.0 && people.0 < settings.0);
     commands.try_iter().for_each(drop);
 
     rt.click("player-together");
