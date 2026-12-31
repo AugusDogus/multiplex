@@ -37,6 +37,15 @@ export type Reachability = {
   readonly settled: () => Promise<"Answers" | "Gone">;
   /** Something on screen is missing until the server is back. The answer takes that back. */
   readonly lack: () => () => void;
+  /**
+   * Something cannot go on without the server, such as a film: it is looked for now, and every few
+   * seconds while it is gone. The answer ends that.
+   */
+  readonly wait: () => () => void;
+  /** The viewer does not want to wait for the next look. */
+  readonly hurry: () => void;
+  /** Why it is gone, as far as is known. */
+  readonly reaching: () => Reaching<Unreached> | undefined;
 };
 
 const nothing = () => {};
@@ -49,6 +58,9 @@ export const alwaysThere: Reachability = {
   follow: nothing,
   settled: () => Promise.resolve("Answers"),
   lack: () => nothing,
+  wait: () => nothing,
+  hurry: nothing,
+  reaching: () => undefined,
 };
 
 /** Whether something failed because the server is gone, once that is known. */
@@ -57,6 +69,8 @@ export const isGone = async (reach: Reachability, failure: unknown) =>
 
 /** A read that takes this long has the server looked at, long before it gives up. */
 const slowMs = 5_000;
+/** How often a server is looked for that somebody waits for, in between the tries. */
+const waitMs = 3_000;
 /** One thing that fails over and over is read again by itself this often at most. */
 const againMs = 60_000;
 
@@ -94,6 +108,9 @@ export function makeServerWatch<Back>(ask: {
   const readAgainAt = new Map<string, number>();
   /** How many things on screen are missing, by server. */
   const lacking = new Map<string, number>();
+  /** How many players wait for a server, by the server. */
+  const waiting = new Map<string, number>();
+  const isWatched = (id: string) => waiting.has(id) || ask.isWatched(id);
 
   const changed = () => {
     for (const listener of listeners) listener();
@@ -122,7 +139,7 @@ export function makeServerWatch<Back>(ask: {
       known.missed ||= missed;
       return;
     }
-    if (!ask.isWatched(id)) return;
+    if (!isWatched(id)) return;
     const entry: Entry = { standing: doubted, missed, tries: noTries };
     entries.set(id, entry);
     changed();
@@ -196,6 +213,29 @@ export function makeServerWatch<Back>(ask: {
     return () => count(-1);
   }
 
+  function wait(id: string) {
+    let isOver = false;
+    let cancel = nothing;
+    waiting.set(id, (waiting.get(id) ?? 0) + 1);
+    /** One light request. The tries, which cost more, follow only when it is answered. */
+    async function look() {
+      const { kind } = standing(id);
+      if (kind === "Gone" && (await ask.answers(id)))
+        entries.get(id)?.tries()?.again({ restart: true });
+      if (!isOver) cancel = clock.after(waitMs, () => void look());
+    }
+    void doubt(id, false);
+    cancel = clock.after(waitMs, () => void look());
+    return () => {
+      if (isOver) return;
+      isOver = true;
+      cancel();
+      const others = (waiting.get(id) ?? 1) - 1;
+      if (others > 0) waiting.set(id, others);
+      else waiting.delete(id);
+    };
+  }
+
   const reachabilities = new Map<string, Reachability>();
 
   return {
@@ -209,6 +249,12 @@ export function makeServerWatch<Back>(ask: {
         follow: (answer) => follow(id, answer),
         settled: () => settled(id),
         lack: () => lack(id),
+        wait: () => wait(id),
+        hurry: () => entries.get(id)?.tries()?.again(),
+        reaching: () => {
+          const now = standing(id);
+          return now.kind === "Gone" ? now.reaching : undefined;
+        },
       };
       reachabilities.set(id, made);
       return made;
@@ -249,7 +295,7 @@ export function makeServerWatch<Back>(ask: {
     triesFor: (id: string) => entries.get(id)?.tries(),
     /** Lets go of the servers that no page is on any more. */
     leaveUnwatched: () => {
-      const unwatched = [...entries.keys()].filter((id) => !ask.isWatched(id));
+      const unwatched = [...entries.keys()].filter((id) => !isWatched(id));
       for (const id of unwatched) leave(id);
     },
     stop: () => {

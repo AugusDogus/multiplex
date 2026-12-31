@@ -11,6 +11,7 @@ import { type Music, useMusic } from "./music";
 import { MusicPlayer } from "./MusicPlayer";
 import { openAccount } from "./openAccount";
 import { useNotice } from "./useNotice";
+import { alwaysThere } from "./serverWatch";
 
 /** A book of 31 hours in one file, and where it was left. */
 const book = "410";
@@ -117,6 +118,7 @@ test("a long book resumes in the bar where it was left, and its place is reporte
     music = playing;
     return (
       <MusicPlayer
+        reachOf={() => alwaysThere}
         music={playing}
         isOpen={false}
         onOpen={nothing}

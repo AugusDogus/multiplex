@@ -4,6 +4,7 @@ import { Farewells } from "../../client/farewells";
 import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
 import { jumpingLoader } from "./streamJump";
+import type { StreamLoss } from "./streamLoss";
 
 /** Nearer than this to a live stream's end, it would run dry. */
 const liveSlackSeconds = 1;
@@ -54,8 +55,12 @@ export function useStream(
   options: {
     /** Whether a room decides what plays, once metadata loads. */
     readonly isLed: () => boolean;
-    /** The server no longer has the stream. Returns whether another is on its way. */
-    readonly onLost: (() => boolean) | undefined;
+    /** Whether the viewer paused while there was nothing to pause. */
+    readonly isHeld: () => boolean;
+    /** The stream broke off. Returns whether something is done about it. */
+    readonly onLost: ((loss: StreamLoss) => boolean) | undefined;
+    /** The server has sent something that plays. */
+    readonly onFlows: (() => void) | undefined;
   },
 ) {
   const latest = useRef(options);
@@ -65,25 +70,29 @@ export function useStream(
   const [blocked, setBlocked] = useState(false);
   /** Browsers that play HLS themselves do not say how near live they can get. */
   const liveEdge = useRef<(() => LiveEdge | undefined) | undefined>(undefined);
+  /** Only hls.js can stop to ask for more and start again. */
+  const loading = useRef<Pick<StreamLoss, "rest" | "carryOn">>({});
 
   useEffect(() => {
     const el = media.current;
     if (!el || intent === undefined) return;
     setFailure(null);
+    /** Another stream has taken its place, or the player is closed. */
+    let isOver = false;
     // A room command, when present, decides play state once metadata loads (`apply`).
     const begin = (atSeconds: number | undefined) =>
       StreamStart.begin(el, {
         ...(atSeconds === undefined ? {} : { atSeconds }),
-        autoplay: autoplay && !latest.current.isLed(),
+        autoplay: autoplay && !latest.current.isLed() && !latest.current.isHeld(),
       }).then((outcome) => {
-        if (outcome !== "Paused") setBlocked(outcome === "Blocked");
+        // A stream that is replaced before it plays breaks off its start, and the browser no rule.
+        if (outcome !== "Paused" && !isOver) setBlocked(outcome === "Blocked");
       });
     if (intent.kind === "Hls" && intent.engine === "hls.js") {
-      let cancelled = false;
       let engine: { readonly destroy: () => void } | undefined;
       import("hls.js").then(
         ({ default: Hls }) => {
-          if (cancelled) return;
+          if (isOver) return;
           const hls = new Hls({
             startPosition: intent.live ? -1 : startAtSeconds,
             lowLatencyMode: intent.live,
@@ -113,31 +122,47 @@ export function useStream(
               segmentSeconds: hls.latestLevelDetails?.targetduration ?? 0,
             };
           };
+          const carryOn = () => {
+            // Without a parsed manifest there is nothing for `startLoad` to resume.
+            if (hls.levels.length === 0) hls.loadSource(intent.url);
+            else hls.startLoad();
+          };
+          if (!intent.live) loading.current = { rest: () => hls.stopLoad(), carryOn };
           // Recover once per kind from fatal network/media errors before giving up.
           const recovered = { network: false, media: false };
           hls.on(Hls.Events.ERROR, (_event, data) => {
-            // hls.js retries a 404 for half a minute first, but a dropped session never comes back.
-            if (!intent.live && data.response?.code === 404 && latest.current.onLost?.()) return;
+            const problem = {
+              text: "Playback stopped because the server no longer answers, or cannot play this.",
+              details: `${data.type}: ${data.details}`,
+            };
+            // hls.js asks a server that is gone for a minute, and then never again. What is loaded
+            // still plays by then. A 404 it repeats too, but a dropped session never comes back.
+            if (!intent.live && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+              const isTaken = latest.current.onLost?.({
+                kind: data.response?.code === 404 ? "Dropped" : "Unanswered",
+                isFatal: data.fatal,
+                problem,
+                ...loading.current,
+              });
+              if (data.fatal && isTaken !== true) setFailure(problem);
+              return;
+            }
             if (!data.fatal) return;
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recovered.network) {
               recovered.network = true;
-              // Without a parsed manifest there is nothing for `startLoad` to resume.
-              if (hls.levels.length === 0) hls.loadSource(intent.url);
-              else hls.startLoad();
-              return;
+              return carryOn();
             }
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered.media) {
               recovered.media = true;
               hls.recoverMediaError();
               return;
             }
-            if (intent.live && latest.current.onLost?.()) return;
-            setFailure({
-              text: "Playback stopped because the server no longer answers, or cannot play this.",
-              details: `${data.type}: ${data.details}`,
-            });
+            if (intent.live && latest.current.onLost?.({ kind: "Dropped", isFatal: true, problem }))
+              return;
+            setFailure(problem);
           });
-          hls.on(Hls.Events.FRAG_LOADED, () => {
+          hls.on(Hls.Events.FRAG_LOADED, (_event, { frag }) => {
+            if (frag.sn !== "initSegment") latest.current.onFlows?.();
             recovered.network = false;
             recovered.media = false;
           });
@@ -156,8 +181,9 @@ export function useStream(
           }),
       );
       return () => {
-        cancelled = true;
+        isOver = true;
         liveEdge.current = undefined;
+        loading.current = {};
         engine?.destroy();
       };
     }
@@ -165,21 +191,23 @@ export function useStream(
     const start = () => {
       void begin(startAtSeconds > 0 && !live ? startAtSeconds : undefined);
     };
-    let cancelled = false;
     const open = () => {
-      if (!cancelled) el.src = intent.url;
+      if (!isOver) el.src = intent.url;
     };
     const farewells = intent.kind === "Direct" ? Farewells.settled() : undefined;
     if (farewells === undefined) open();
     else void farewells.then(open);
     el.addEventListener("loadedmetadata", start, { once: true });
+    const flows = () => latest.current.onFlows?.();
+    el.addEventListener("canplay", flows);
     return () => {
-      cancelled = true;
+      isOver = true;
       el.removeEventListener("loadedmetadata", start);
+      el.removeEventListener("canplay", flows);
       el.removeAttribute("src");
       el.load();
     };
   }, [intent, startAtSeconds, autoplay]);
 
-  return { failure, setFailure, blocked, setBlocked, liveEdge };
+  return { failure, setFailure, blocked, setBlocked, liveEdge, loading };
 }

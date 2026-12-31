@@ -4,7 +4,12 @@ import { join } from "node:path";
 /** Rules in `spec/conformance/README.md` and the cases that prove them must match by name. */
 
 const SPEC = join(process.cwd(), "spec/conformance");
-const FILES = ["syncplay.vectors.json", "room.vectors.json", "succession.vectors.json"] as const;
+const FILES = [
+  "syncplay.vectors.json",
+  "room.vectors.json",
+  "succession.vectors.json",
+  "standstill.vectors.json",
+] as const;
 
 const readme = readFileSync(join(SPEC, "README.md"), "utf8");
 const problems: string[] = [];
@@ -43,6 +48,7 @@ const NAMES = {
   "syncplay.vectors.json": ["syncplay.vectors.json", '"multiplex.vectors"'],
   "room.vectors.json": ["room.vectors.json", '"multiplex.roomVectors"'],
   "succession.vectors.json": ["succession.vectors.json", '"multiplex.successionVectors"'],
+  "standstill.vectors.json": ["standstill.vectors.json", '"multiplex.standstillVectors"'],
 } as const;
 for (const [, ...tests] of cores)
   for (const [index, file] of FILES.entries()) {

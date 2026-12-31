@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Trouble, unplayable } from "./playerTrouble";
 
 const says = (code: number, hasOpened: boolean, media: "video" | "audio" = "video") =>
-  unplayable({ code, message: "" }, hasOpened, media).text;
+  unplayable({ code, message: "" }, hasOpened, media).problem.text;
 const card = (onRetry: Parameters<typeof Trouble>[0]["onRetry"]) =>
   renderToStaticMarkup(
     <Trouble

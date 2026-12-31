@@ -8,7 +8,7 @@ import type { LiveProgress, PlaybackSample } from "../components/ui";
 import { clock } from "../components/ui/Scrubber";
 import { type Described, Problem } from "../client/problem";
 import { runResult } from "./run";
-import { StreamRecovery } from "./streamRecovery";
+import { Reopening } from "./streamRecovery";
 import { TranscodeSessions } from "./transcodeSessions";
 
 /** The channel a player shows, and the session that holds its tuner. */
@@ -112,7 +112,7 @@ export function useLiveChannel(args: {
   const [guide, setGuide] = useState<ChannelGuide | undefined>(undefined);
   const [now, setNow] = useState(Date.now);
   const [point, setPoint] = useState<BroadcastPoint | undefined>(undefined);
-  const [recovery] = useState(StreamRecovery.make);
+  const [reopening] = useState(Reopening.make);
   const [tuners] = useState(() =>
     TranscodeSessions.make<TunedSession>((session, options) =>
       release(latest.current.client, latest.current.server, session, options),
@@ -167,7 +167,7 @@ export function useLiveChannel(args: {
 
   const retune = () => {
     const current = latest.current;
-    if (current.live === undefined || !recovery.reopens()) return false;
+    if (current.live === undefined || !reopening.take()) return false;
     void current.onRetune(current.live).then((failure) => {
       if (failure !== undefined) current.onError(failure);
     });

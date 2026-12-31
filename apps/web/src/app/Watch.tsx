@@ -82,7 +82,10 @@ import { UnsentPlaces } from "./unsentPlaces";
 import { runCancellable, runResult } from "./run";
 import { useServerImage } from "./serverImages";
 import { Storage } from "./storage";
-import { StreamRecovery } from "./streamRecovery";
+import type { Interruption, StreamLoss } from "../components/ui/streamLoss";
+import type { Reachability } from "./serverWatch";
+import { Standstill } from "../client/syncplay/standstill";
+import { useStreamRecovery } from "./streamRecovery";
 import { StreamPair, type TrackSelection } from "./trackSelection";
 import { type Replan, TrackSwitch } from "./trackSwitch";
 import { TranscodeSessions } from "./transcodeSessions";
@@ -492,21 +495,21 @@ export function useTranscodeSession(args: {
  * Settings popover groups plus the client-rendered subtitle track, if one is showing. `restore`
  * re-plans what plays after the back/forward cache restored the page (its transcode was stopped).
  */
-type TrackSettings = {
+export type TrackSettings = {
   readonly groups: readonly SettingsGroup[];
   readonly textTrack: TextTrackSource | undefined;
   readonly restore: () => void;
-  /** Re-plans a stream the server dropped; false when one just reopened was dropped again. */
-  readonly reopen: () => boolean;
+  /** What becomes of a stream that breaks off; for the player. */
+  readonly recovery: Recovering;
   /** Re-plans because the viewer asked for it, and plays on. Resolves to why not, if it cannot. */
   readonly retry: () => Promise<Problem | undefined>;
 };
-const noSettings: TrackSettings = {
-  groups: [],
-  textTrack: undefined,
-  restore: () => {},
-  reopen: () => false,
-  retry: () => Promise.resolve(undefined),
+/** The player's part of a `StreamRecovery`. */
+type Recovering = {
+  readonly onStreamLost: (loss: StreamLoss) => boolean;
+  readonly onStreamFlows: () => void;
+  readonly onStands: (stands: boolean) => void;
+  readonly interruption: Interruption | undefined;
 };
 
 /**
@@ -532,7 +535,6 @@ function switchFailed(
     case "StreamLost":
       return Problem.of(outcome.error, {
         before: "The server stopped playback, and it did not start again.",
-        after: retry,
       });
     case "Retry":
       return Problem.of(outcome.error, { before: "Playback did not start again." });
@@ -574,8 +576,12 @@ export function useTrackSettings(args: {
   readonly handle: RefObject<TransportHandle | null>;
   readonly onReplanned: (planned: Planned, resume: Resume) => void;
   readonly notices: Notices;
-  /** Where a stream started again goes on, when that is not where it stopped. */
+  /** Whether its server is there. */
+  readonly reach: Reachability;
+  /** Where a stream started again goes on, when that is where a room is. */
   readonly retryAt?: () => number;
+  /** The picture is about to be there again, after the server was away. */
+  readonly onReturn?: () => void;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
   /** Picks the server is known to stream; unset means the part's own selection. */
@@ -585,7 +591,21 @@ export function useTrackSettings(args: {
   const request = useRef(0);
   /** Orders server-side switches the same way; see `TrackSwitch`. */
   const [switcher] = useState(TrackSwitch.make);
-  const [recovery] = useState(StreamRecovery.make);
+  const reopen = useRef<() => Promise<Problem | undefined>>(() => Promise.resolve(undefined));
+  const { recovery, interruption } = useStreamRecovery({
+    reach: args.reach,
+    server: server.name,
+    isInRoom: args.retryAt !== undefined,
+    reopen: () => reopen.current(),
+    leftSeconds: () => handle.current?.leftSeconds() ?? 0,
+    onReturn: args.onReturn,
+  });
+  const recovering: Recovering = {
+    onStreamLost: recovery.lost,
+    onStreamFlows: recovery.flows,
+    onStands: recovery.stands,
+    interruption,
+  };
   const latest = useRef({ client, server, notices: args.notices });
   latest.current = { client, server, notices: args.notices };
 
@@ -650,7 +670,14 @@ export function useTrackSettings(args: {
     return () => switcher.reset();
   }, [switcher, loadedKey]);
 
-  if (!planned) return noSettings;
+  if (!planned)
+    return {
+      groups: [],
+      textTrack: undefined,
+      restore: () => {},
+      recovery: recovering,
+      retry: () => Promise.resolve(undefined),
+    };
   const { item, intent, prefs } = planned;
   const textTrack = clientTrack ?? undefined;
   const audio = Streams.choices(Streams.audio(item));
@@ -695,10 +722,12 @@ export function useTrackSettings(args: {
     commit: () => void,
   ): Promise<Problem | undefined> {
     const replan: Replan = reason === "Track" ? "IfChanged" : "Always";
-    const goesOnAt = (): Resume =>
-      reason === "Retry"
-        ? { atSeconds: args.retryAt?.() ?? resumeFrom(handle).atSeconds, autoplay: true }
-        : resumeFrom(handle);
+    const goesOnAt = (): Resume => {
+      const here = resumeFrom(handle);
+      if (reason !== "Retry" && reason !== "StreamLost") return here;
+      const atSeconds = args.retryAt?.() ?? here.atSeconds;
+      return { atSeconds, autoplay: reason === "Retry" || here.autoplay };
+    };
     // The server holds `to` once the switcher saved it, and planning reads the part's flags.
     const nextItem = Streams.withSelection(item, {
       audioId: to.audioId,
@@ -747,13 +776,12 @@ export function useTrackSettings(args: {
   // The restored page re-plans through the switcher like a quality change, so the server holds
   // what plays (a dropped write may have left another pair) before the new transcode starts.
   const restore = () => void switchTo(playing, prefs, "PageRestore", () => {});
-  const reopen = () => {
-    if (!recovery.reopens()) return false;
-    void switchTo(playing, prefs, "StreamLost", () => {});
-    return true;
-  };
-  const retry = () => attempt(playing, prefs, "Retry", () => {});
-  if (!hasQualityPicker) return { groups: [], textTrack, restore, reopen, retry };
+  reopen.current = () => attempt(playing, prefs, "StreamLost", () => {});
+  const retry = () =>
+    recovery.state().kind === "Flowing"
+      ? attempt(playing, prefs, "Retry", () => {})
+      : recovery.again().then(() => undefined);
+  if (!hasQualityPicker) return { groups: [], textTrack, restore, recovery: recovering, retry };
 
   const groups: SettingsGroup[] = [];
   if (partId !== undefined && audio.length > 0)
@@ -828,7 +856,7 @@ export function useTrackSettings(args: {
         return switchTo(playing, { ...prefs, quality, qualityPicked: true }, "Quality", () => {});
     },
   });
-  return { groups, textTrack, restore, reopen, retry };
+  return { groups, textTrack, restore, recovery: recovering, retry };
 }
 
 const noticeCard =
@@ -866,6 +894,8 @@ export function SoloPlayer(props: {
   readonly playing: PlayerStage;
   readonly onClose: () => void;
   readonly session: Session;
+  /** Whether the server is there. */
+  readonly reach: Reachability;
   /** Makes a room of what plays, for these friends. Resolves to why it did not. */
   readonly onStartRoom: (here: Here) => Promise<Problem | undefined>;
   /** Puts `item` in place of this one. `quality` is what the viewer picked here, if they did. */
@@ -907,6 +937,7 @@ export function SoloPlayer(props: {
     handle,
     onReplanned,
     notices,
+    reach: props.reach,
   });
   useTranscodeSession({
     client,
@@ -1005,9 +1036,14 @@ export function SoloPlayer(props: {
       skips={skips(item)}
       {...(upNext ? { upNext } : {})}
       onSample={live?.onSample ?? progress.onSample}
-      onStreamLost={live?.onStreamLost ?? settings.reopen}
+      onStreamLost={live?.onStreamLost ?? settings.recovery.onStreamLost}
+      onStreamFlows={settings.recovery.onStreamFlows}
+      {...(settings.recovery.interruption ? { interruption: settings.recovery.interruption } : {})}
       {...(stream.kind === "Opening" ? {} : { onRetry: retry })}
-      onFlow={setFlow}
+      onFlow={(now) => {
+        setFlow(now);
+        settings.recovery.onStands(now !== "Playing");
+      }}
       onSeek={() => {}}
       onPlayPause={() => {}}
       onClose={() => {
@@ -1029,6 +1065,8 @@ export function TogetherSession(props: {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly session: Session;
+  /** Whether the server is there. */
+  readonly reach: Reachability;
   readonly room: RoomData;
   readonly sync: SyncPlaySession;
   readonly item: MediaItem;
@@ -1088,6 +1126,16 @@ export function TogetherSession(props: {
     setPlanned(replanned);
     setStart(resume);
   };
+  /** Whether anybody in the room has a picture, as far as they say. */
+  const standstill = useRef<Standstill>(Standstill.someone);
+  useEffect(
+    () =>
+      sync.subscribe(() => {
+        const ready = Array.from(sync.seats().values(), (seat) => seat.isReady);
+        standstill.current = Standstill.next(standstill.current, ready, sync.state(), Date.now());
+      }),
+    [sync],
+  );
   const settings = useTrackSettings({
     client,
     server,
@@ -1095,8 +1143,17 @@ export function TogetherSession(props: {
     handle,
     onReplanned,
     notices,
-    // The room went on meanwhile.
-    retryAt: () => Arbiter.positionAt(sync.state(), Date.now()) / 1000,
+    reach: props.reach,
+    // The room went on meanwhile, unless nobody in it had a picture.
+    retryAt: () => {
+      const now = Date.now();
+      const back = Standstill.goesBackTo(standstill.current, now);
+      return (back ?? Arbiter.positionAt(sync.state(), now)) / 1000;
+    },
+    onReturn: () => {
+      const back = Standstill.goesBackTo(standstill.current, Date.now());
+      if (back !== undefined) void act(sync.seek(back));
+    },
   });
   useTranscodeSession({
     client,
@@ -1365,9 +1422,16 @@ export function TogetherSession(props: {
         toggles={episode ? [autoPlay.toggle] : []}
         {...(upNext ? { upNext } : {})}
         onSample={progress.onSample}
-        onStreamLost={settings.reopen}
+        onStreamLost={settings.recovery.onStreamLost}
+        onStreamFlows={settings.recovery.onStreamFlows}
+        {...(settings.recovery.interruption
+          ? { interruption: settings.recovery.interruption }
+          : {})}
         onRetry={settings.retry}
-        onFlow={setFlow}
+        onFlow={(now) => {
+          setFlow(now);
+          settings.recovery.onStands(now !== "Playing");
+        }}
         onReadiness={(isReady) => {
           ready.report(isReady);
           const at = handle.current?.positionMs();

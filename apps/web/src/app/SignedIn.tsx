@@ -490,6 +490,7 @@ export function SignedIn(props: {
                           client={client}
                           server={stage.joined.server}
                           session={session}
+                          reach={watch.of(stage.joined.server.machineIdentifier)}
                           room={stage.joined.room}
                           sync={stage.joined.sync}
                           item={stage.joined.item}
@@ -682,6 +683,7 @@ export function SignedIn(props: {
                     <Dock notices={notices}>
                       <MusicPlayer
                         music={music}
+                        reachOf={watch.of}
                         isOpen={stage.kind === "Listening"}
                         onOpen={() => listen("push")}
                         onMinimize={() => nav.back()}
@@ -720,6 +722,7 @@ export function SignedIn(props: {
                     client={client}
                     server={catalog.server}
                     session={session}
+                    reach={watch.of(here)}
                     playing={stage}
                     onStartRoom={(film) => rooms.startHere(film, catalog.server)}
                     onClose={() => nav.back()}

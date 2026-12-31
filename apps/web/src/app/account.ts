@@ -90,7 +90,11 @@ export function useAccount(page: Page, notices: Notices) {
   /** A server that was opened, as it is known now. */
   const openedServer = (machineIdentifier: string) => {
     const ready = latest.current;
-    const server = ready && Ready.catalogOf(ready, machineIdentifier)?.server;
+    const server =
+      ready &&
+      (Ready.catalogOf(ready, machineIdentifier)?.server ??
+        // A room or a song can be on one that no page was opened of.
+        ready.servers.find((known) => known.machineIdentifier === machineIdentifier));
     return ready && server && { ready, server };
   };
   const [watch] = useState(() =>
