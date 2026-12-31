@@ -10,7 +10,12 @@ import gg.multiplex.android.RoomStart
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.playback.NowPlaying
+import gg.multiplex.android.playback.PlaybackStatus
+import gg.multiplex.android.playback.QueueEntry
+import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.android.ui.screens.WatchlistToggle
+import gg.multiplex.android.ui.screens.canInviteHere
 import gg.multiplex.android.ui.tv.BELOW
 import gg.multiplex.android.ui.tv.BackStep
 import gg.multiplex.android.ui.tv.CardShape
@@ -69,11 +74,17 @@ import gg.multiplex.core.offline.DownloadKey
 import gg.multiplex.core.offline.DownloadRecord
 import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.playback.AutoPlay
+import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackIntent
+import gg.multiplex.core.playback.PlaybackQuality
 import gg.multiplex.core.playback.PlayerPrompt
 import gg.multiplex.core.reach.ReachWhy
 import gg.multiplex.core.reach.Reaching
+import gg.multiplex.core.reach.ServerLoss
+import gg.multiplex.core.reach.Servers
 import gg.multiplex.core.reach.Unreached
 import gg.multiplex.core.together.Room
+import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -85,7 +96,6 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /** What each TV page is made of, against the shared contract every TV client follows. */
 class TvPagesTest {
@@ -319,6 +329,23 @@ class TvPagesTest {
         assertEquals(listOf("room", "subtitles", "settings"), playerButtons(inRoom = true, canInvite = true))
         assertEquals("in the same place", listOf("together", "subtitles", "settings"), playerButtons(inRoom = false, canInvite = true))
         assertEquals(listOf("subtitles", "settings"), playerButtons(inRoom = false, canInvite = false))
+    }
+
+    @Test
+    fun `a film can become a room, but not a download while its server is away`() {
+        val status = PlaybackStatus.Active(NowPlaying("1", "Heat", null, null, MediaTrack.Video, live = false), 0, 10_200_000, paused = false, buffering = false, rate = 1f, hasNext = false, sampledAtMs = 0)
+        val copy = status.copy(nowPlaying = status.nowPlaying.copy(local = true))
+        val entry = QueueEntry(PlaybackIntent.Direct(MediaTrack.Video, "file:///1.mkv", "mkv"), status.nowPlaying)
+        val video = VideoPlayback(den, movie, entry, PlaybackQuality.Original)
+        val here = Servers.Known("u1", mapOf("den" to den))
+        val gone = here.copy(gone = mapOf("den" to ServerLoss.Silent))
+        assertTrue(canInviteHere(status, video, here, offline = false))
+        assertTrue("its server can give it to the others", canInviteHere(copy, video, here, offline = false))
+        assertFalse(canInviteHere(copy, video, gone, offline = false))
+        assertFalse(canInviteHere(copy, video, here, offline = true))
+        assertFalse("only remembered from last time", canInviteHere(copy, video, Servers.Known("u1", mapOf("den" to den.copy(accessToken = ""))), offline = false))
+        assertTrue("a stream waits for its server", canInviteHere(status, video, gone, offline = false))
+        assertFalse(canInviteHere(copy, video.copy(server = null), here, offline = false))
     }
 
     @Test

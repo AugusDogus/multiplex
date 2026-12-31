@@ -55,6 +55,7 @@ import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.PlaylistType
+import gg.multiplex.core.reach.Servers
 
 const val MARK_WATCHED = "Mark Watched"
 const val MARK_UNWATCHED = "Mark Unwatched"
@@ -96,9 +97,22 @@ fun canMark(item: MediaItem): Boolean = item.type in WATCHABLE
 /** Whether a room can be made for [item]: itself, or what Play starts on a show or season. */
 fun canWatchTogether(item: MediaItem): Boolean = item.type in WATCHED_TOGETHER
 
-/** Whether what plays can become a room: a film or an episode that its server can give the others too. */
-internal fun canInviteHere(status: PlaybackStatus.Active, video: VideoPlayback?): Boolean =
-    video?.server != null && canWatchTogether(video.item) && !status.nowPlaying.live && status.error == null
+/**
+ * Whether what plays can become a room: a film or an episode that its server can give the others too.
+ * A copy on this device plays on without it, [offline] or while the server is away by [servers], and then only here.
+ */
+internal fun canInviteHere(status: PlaybackStatus.Active, video: VideoPlayback?, servers: Servers.Known, offline: Boolean): Boolean {
+    val server = video?.server ?: return false
+    val isAway = offline || server.machineIdentifier in servers.gone || servers.of(server).accessToken.isEmpty()
+    return canWatchTogether(video.item) && !status.nowPlaying.live && status.error == null && !(status.nowPlaying.local && isAway)
+}
+
+@Composable
+internal fun canInviteHere(status: PlaybackStatus.Active, video: VideoPlayback?, viewModel: AppViewModel): Boolean {
+    val servers by viewModel.servers.collectAsStateWithLifecycle()
+    val online by viewModel.online.collectAsStateWithLifecycle()
+    return canInviteHere(status, video, servers, offline = !online)
+}
 
 /** Only an item with a resume point is on Continue Watching. */
 fun canRemoveFromContinueWatching(item: MediaItem): Boolean = (item.viewOffset ?: 0L) > 0L

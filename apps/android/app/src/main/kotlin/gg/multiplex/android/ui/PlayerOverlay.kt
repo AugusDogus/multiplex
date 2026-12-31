@@ -444,7 +444,7 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                         settingsOpen = false
                         roomOpen = !roomOpen
                     }
-                } else if (canInviteHere(status, loaded)) {
+                } else if (canInviteHere(status, loaded, viewModel)) {
                     PlayerIcon(Icons.Default.Groups, WATCH_TOGETHER) {
                         closePanels()
                         viewModel.pickFriendsHere()
