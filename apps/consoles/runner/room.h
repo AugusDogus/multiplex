@@ -323,6 +323,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     }
   }
   /* Drain a bounded number of frames per video frame. */
+  s->room_behind |=
+      mpx_console_fresh_ms(s) > s->room_read_ms + MPX_CONSOLE_ROOM_READ_MS;
   bool heard_all = false;
   for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
     MpxSyncEvent evt;
@@ -331,6 +333,9 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
                     player->state == MPX_PLAYER_PLAYING &&
                     media->get_position_ms(media->ctx, &at) == MPX_OK;
     mpx_plex_ws_set_local_position(&s->plex, measured, at);
+    if (s->room_behind) {
+      s->plex.ws_stamp_pending = false;
+    }
     MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app,
                                          mpx_console_fresh_ms(s), &evt);
     if (st == MPX_OK) {
@@ -354,6 +359,8 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     heard_all = st == MPX_ERR_INCOMPLETE;
     break;
   }
+  s->room_read_ms = mpx_console_fresh_ms(s);
+  s->room_behind = s->room_behind && !heard_all;
   /* What came while a request waited is as old as that, until the last of it. And
    * a claim is not where the room is before the room has it. */
   const MpxRoomPicture picture =

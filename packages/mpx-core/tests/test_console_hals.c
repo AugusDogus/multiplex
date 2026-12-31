@@ -1582,6 +1582,7 @@ static MpxStatus silent_http(void *ctx, const char *method, const char *url,
   }
   ++plays.asked;
   held_us += (uint64_t)held_timeout_ms * 1000u;
+  mpx_console_state.app.now_ms = held_now(NULL) / 1000u; /* As mpx_console_idle. */
   *resp = (MpxHttpResponse){0};
   return MPX_ERR_TIMEOUT;
 }
@@ -1793,25 +1794,35 @@ static struct {
   char did[256];     /* What this console sent, in order. */
   uint64_t sought_ms;
   unsigned links;
+  uint64_t stamp_ms, stamped_ms; /* This console's own time, and when it came. */
   bool drops; /* The next look at the socket finds it closed. */
 } seats_room;
 
 static uint64_t room_now(void) { return held_now(NULL) / 1000u; }
-static uint64_t room_at(void) {
+static uint64_t room_then(uint64_t now_ms) {
   return seats_room.at_ms +
-         (seats_room.playing ? room_now() - seats_room.set_ms : 0u);
+         (seats_room.playing ? now_ms - seats_room.set_ms : 0u);
 }
+static uint64_t room_at(void) { return room_then(room_now()); }
 static void room_says(const char *json) {
   snprintf(seats_room.frames[seats_room.to++ % 32u], 512u, "%s", json);
 }
-static void room_state(const char *by) {
+static void room_state(const char *by, uint64_t now_ms) {
   char json[512];
-  const uint64_t at = room_at();
+  const uint64_t at = room_then(now_ms);
+  /* The time it waited here is no delay. */
+  const uint64_t stamp = seats_room.stamp_ms != 0u
+                             ? seats_room.stamp_ms + now_ms - seats_room.stamped_ms
+                             : 0u;
   snprintf(json, sizeof(json),
            "{\"State\":{\"commandId\":%u,\"playstate\":{\"paused\":%s,"
-           "\"position\":%u.%03u,\"setBy\":\"%s\"}}}",
+           "\"position\":%u.%03u,\"setBy\":\"%s\"},\"ping\":{\"serverRtt\":0,"
+           "\"latencyCalculation\":1.5,"
+           "\"clientLatencyCalculation\":%u.%03u}}}",
            (unsigned)seats_room.command, seats_room.playing ? "false" : "true",
-           (unsigned)(at / 1000u), (unsigned)(at % 1000u), by);
+           (unsigned)(at / 1000u), (unsigned)(at % 1000u), by,
+           (unsigned)(stamp / 1000u), (unsigned)(stamp % 1000u));
+  seats_room.stamp_ms = 0u;
   room_says(json);
 }
 static void room_other(const char *ready) {
@@ -1834,6 +1845,13 @@ static MpxStatus room_send(void *ctx, uint32_t handle, const uint8_t *data,
   char text[512], json[256];
   (void)ctx, (void)handle;
   snprintf(text, sizeof(text), "%.*s", (int)len, (const char *)data);
+  const char *stamp = strstr(text, "\"clientLatencyCalculation\":");
+  if (stamp != NULL) {
+    seats_room.stamped_ms = room_now();
+    seats_room.stamp_ms = (uint64_t)(
+        strtod(stamp + strlen("\"clientLatencyCalculation\":"), NULL) * 1000.0 +
+        0.5);
+  }
   const size_t n = strlen(seats_room.did);
   char *did = seats_room.did + n;
   if (strstr(text, "{\"List\"") != NULL) {
@@ -1842,7 +1860,7 @@ static MpxStatus room_send(void *ctx, uint32_t handle, const uint8_t *data,
              "\"web\":{\"isReady\":%s}}}}",
              seats_room.other);
     room_says(json);
-    room_state("web");
+    room_state("web", room_now());
   } else if (strstr(text, "\"isReady\":") != NULL) {
     const bool ready = strstr(text, "true") != NULL;
     snprintf(did, sizeof(seats_room.did) - n, ready ? "ready " : "waits ");
@@ -1856,7 +1874,7 @@ static MpxStatus room_send(void *ctx, uint32_t handle, const uint8_t *data,
         (uint64_t)(strtod(strstr(text, "\"position\":") + 11, NULL) * 1000.0);
     seats_room.set_ms = room_now();
     ++seats_room.command;
-    room_state("console");
+    room_state("console", room_now());
   }
   return MPX_OK;
 }
@@ -1867,9 +1885,12 @@ static MpxStatus room_poll(void *ctx, uint32_t handle, uint8_t *buf, size_t cap,
     seats_room.drops = false;
     return MPX_ERR_IO;
   }
-  if (room_now() >= seats_room.ticked_ms + 1000u) {
+  if (seats_room.ticked_ms == 0u) {
     seats_room.ticked_ms = room_now();
-    room_state("web");
+  }
+  while (room_now() >= seats_room.ticked_ms + 1000u) {
+    seats_room.ticked_ms += 1000u;
+    room_state("web", seats_room.ticked_ms);
   }
   if (seats_room.from == seats_room.to) {
     return MPX_ERR_INCOMPLETE;
@@ -1974,6 +1995,32 @@ static void verify_a_room_misses_nothing(void) {
   frames_for(&hal, 12000u);
   CHECK(!strcmp(seats_room.did, "waits ready ") && in_step(&player),
         "and a seat that never said anything may have");
+
+  /* A server that says nothing holds the console up for 20 seconds at a time,
+   * which is no delay on the way to the room. */
+  hal.net.http_request = silent_http;
+  hal.net.set_timeout = held_set_timeout;
+  start_in_room(&hal, &player, &kv, "true");
+  held_set_timeout(NULL, 0u);
+  plays.silent = true;
+  uint64_t furthest = 0u;
+  unsigned looks = 0u;
+  for (uint32_t ms = 0u; ms < 90000u;) {
+    ms += held_frame(&hal) + 50u;
+    if (!s->room_still || seats_room.from != seats_room.to) {
+      continue;
+    }
+    const uint64_t is = room_at(), says = mpx_sync_projected_position_ms(
+                                       &s->app.sync, room_now());
+    const uint64_t off = is > says ? is - says : says - is;
+    furthest = off > furthest ? off : furthest;
+    ++looks;
+  }
+  printf("  [INFO] a console that was held up is off by %u ms at most\n",
+         (unsigned)furthest);
+  CHECK(looks > 100u && furthest <= 1100u, "a console that was held up knows where the room is");
+  hal.net.http_request = plays_http;
+  hal.net.set_timeout = NULL;
 
   /* The connection to the room is lost on top of it. */
   start_in_room(&hal, &player, &kv, "true");
