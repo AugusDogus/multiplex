@@ -142,6 +142,13 @@ public final class ServerWatch {
     /// The network is back: a try from before that says nothing.
     public func again() { link?.again(restart: true) }
 
+    /// Something else got an answer, such as the player: there is nothing left to ask.
+    public func heardFromServer() {
+        guard let link else { return }
+        link.stop()
+        answered()
+    }
+
     private func heard(_ state: Reaching) {
         guard state.failure != nil else { return }
         let isNew = away == nil

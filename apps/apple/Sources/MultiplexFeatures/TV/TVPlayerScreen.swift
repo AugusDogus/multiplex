@@ -484,19 +484,21 @@ private struct TVSyncChip: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        let (text, symbol, color) = content
-        Label(text, systemImage: symbol)
-            .font(theme.font(.overline).weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, theme.gap * 0.75)
-            .frame(height: TVFrame.tabHeight)
-            .multiplexGlass(in: Capsule())
+        if let (text, symbol, color) = content {
+            Label(text, systemImage: symbol)
+                .font(theme.font(.overline).weight(.semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, theme.gap * 0.75)
+                .frame(height: TVFrame.tabHeight)
+                .multiplexGlass(in: Capsule())
+        }
     }
 
-    private var content: (String, String, Color) {
+    private var content: (String, String, Color)? {
         let here = app.roomSeats.count
         return switch app.room.shownSync {
-        case .solo, .inSync: ("\(WatchTogetherCopy.inSync) · \(here)", "person.2.fill", theme.palette.syncActive.color)
+        case .solo: nil
+        case .inSync: ("\(WatchTogetherCopy.inSync) · \(here)", "person.2.fill", theme.palette.syncActive.color)
         case let .correcting(rate):
             (rate >= 1 ? WatchTogetherCopy.catchingUp : WatchTogetherCopy.easingBack, "arrow.triangle.2.circlepath", theme.palette.warning.color)
         case .gathering: (WatchTogetherCopy.gathering, "person.2.fill", theme.palette.textSecondary.color)

@@ -222,6 +222,7 @@ public final class AppModel {
         player = PlayerModel(context: context, identity: identity, tier: tier)
         room = RoomModel(context: context)
         room.player = player
+        room.watch = watch
         player.downloads = downloads
         #if os(iOS)
         downloads.notices.onOpen = { [weak self] in self?.showDownloads() }
