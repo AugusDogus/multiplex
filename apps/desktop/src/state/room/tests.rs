@@ -10,6 +10,14 @@ use crate::{
 use rune::Key;
 
 #[test]
+fn a_picture_that_stands_still_is_not_called_in_sync() {
+    let mut room = WatchTogetherState::demo();
+    assert_eq!(room.sync_status(), "In sync");
+    room.stands = true;
+    assert_eq!(room.sync_status(), "Catching up");
+}
+
+#[test]
 fn room_navigation_and_lobby_controls_use_the_selected_seat()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);

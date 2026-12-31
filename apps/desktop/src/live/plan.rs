@@ -155,8 +155,12 @@ impl Worker {
                 _ => TransportState::Playing,
             };
             if let Some(room) = &self.room {
-                let clock = &room.state.syncplay;
-                tel.position_ms = clock.projected_position_ms(crate::net::now_ms());
+                let (clock, now_ms) = (&room.state.syncplay, crate::net::now_ms());
+                // It went on meanwhile, unless nobody in it had a picture.
+                let back = self.still.as_ref().filter(|still| still.was_gone);
+                tel.position_ms = back
+                    .and_then(|_| room.goes_back_to(now_ms))
+                    .unwrap_or_else(|| clock.projected_position_ms(now_ms));
                 tel.state = if clock.snapshot().paused {
                     TransportState::Paused
                 } else {

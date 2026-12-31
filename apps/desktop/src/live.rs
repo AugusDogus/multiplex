@@ -46,7 +46,7 @@ use account::{Opened, Reached, Reacher, reach};
 use browse::{or_empty, patiently};
 use chase::Chase;
 pub(crate) use flow::Flow;
-use flow::Lost;
+use flow::{Lost, Still};
 use going_on::GoingOn;
 pub(crate) use going_on::{Card, NextEpisode};
 pub(crate) use messages::{
@@ -297,12 +297,12 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
-        // A lost stream follows nobody until it is opened again.
-        let has_stopped = worker.has_stopped();
+        // Nobody is followed, or told a place, until the picture runs.
+        let is_still = worker.is_still();
         if let Some(room) = &mut worker.room {
             let mut player_ms = None;
             match room.poll_newest(|| {
-                match worker.player.as_mut().filter(|_| !has_stopped)?.measured() {
+                match worker.player.as_mut().filter(|_| !is_still)?.measured() {
                     Ok(position) => {
                         player_ms = position;
                         position
@@ -315,7 +315,7 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
             }) {
                 Ok(Some(outcome)) => {
                     let now = room.state.clock_ms;
-                    if let Some(player) = worker.player.as_mut().filter(|_| !has_stopped) {
+                    if let Some(player) = worker.player.as_mut().filter(|_| !is_still) {
                         match worker
                             .chase
                             .follow(player.as_mut(), &outcome, player_ms, now)
@@ -339,7 +339,7 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
                 }
             }
         }
-        if !worker.has_stopped()
+        if !worker.is_still()
             && let (Some(room), Some(player)) = (&worker.room, &mut worker.player)
             && let Err(error) =
                 worker
@@ -353,7 +353,9 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
         }
         if changed || last.elapsed() >= tick {
             last = Instant::now();
-            if let Some(room) = &worker.room {
+            let stands = worker.is_still() || worker.flow != Flow::Playing;
+            if let Some(room) = &mut worker.room {
+                room.state.stands = stands;
                 send(Update::Room(Box::new(room.state.clone())));
             }
             if let Some(player) = &mut worker.player {
@@ -418,6 +420,8 @@ struct Worker {
     reported: Instant,
     reports: Reports,
     flow: Flow,
+    /// Set once the stream was lost, until the picture runs again.
+    still: Option<Still>,
     /// The frame and position last seen, and since when.
     moved: Option<((u64, u64), Instant)>,
     lost: Option<Lost>,
@@ -485,6 +489,7 @@ impl Worker {
             flow: Flow::default(),
             moved: None,
             lost: None,
+            still: None,
             watch: Watch::default(),
             pressed: vec![],
             place_ms: 0,
@@ -548,12 +553,14 @@ impl Worker {
             return Ok(());
         }
         let mut tel = self.sample_player()?;
+        let before = self.moved;
         self.follow_flow(&tel, Instant::now());
         // What was loaded is shown to its end, and the server that would have more is away. Its silence
         // need not be waited for again.
         if matches!(self.flow, Flow::Waiting | Flow::Slow) && self.watch.is_gone() {
             return Err(Error::Transport("stream".into()));
         }
+        self.follow_return(&tel, before.map(|(progress, _)| progress));
         if self.room.is_some() {
             let ready = self.local_playback_ready(&tel, Instant::now());
             self.report_readiness(ready);

@@ -134,6 +134,7 @@ impl Worker {
         let report = self.due_report(true);
         self.flow = Flow::default();
         self.lost = None;
+        self.still = None;
         self.moved = None;
         if self.player.take().is_some() {
             (self.send)(Update::Stopped);

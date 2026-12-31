@@ -1,8 +1,8 @@
 //! SyncPlay 1.6.4. Wire positions are fractional seconds. Local state uses
 //! milliseconds. Only explicit user actions raise a claim.
 use mpx_core_rs::{
-    Authority, LobbyMachine, RoomListing, SeatName, SyncplayAction, SyncplayEvent, SyncplayMachine,
-    SyncplayOutcome,
+    Authority, LobbyMachine, RoomListing, SeatName, Standstill, SyncplayAction, SyncplayEvent,
+    SyncplayMachine, SyncplayOutcome,
     succession::{Seat, Seated},
 };
 use mpx_protocol::{DriftConfig, LobbyStartPolicy, Participant};
@@ -324,6 +324,8 @@ pub struct Syncplay {
     latency: Latency,
     pub last_pong: Option<u64>,
     last_ready: Option<bool>,
+    /// Whether anybody in the room has a picture.
+    standstill: Standstill,
 }
 
 impl WatchTogetherState {
@@ -349,6 +351,7 @@ impl WatchTogetherState {
             last_drift_ms: 0,
             clock_ms: now,
             arriving: false,
+            stands: false,
         }
     }
     pub(crate) fn invited(&mut self, users: &[User]) {
@@ -401,9 +404,9 @@ impl WatchTogetherState {
                 .entry(name.to_owned())
                 .or_insert(Connection {
                     user_id: id,
-                    is_ready: false,
+                    is_ready: None,
                 });
-            connection.is_ready = ready.unwrap_or(connection.is_ready);
+            connection.is_ready = ready.or(connection.is_ready);
         } else {
             self.connections.remove(name);
         }
@@ -413,7 +416,7 @@ impl WatchTogetherState {
         let seat = &mut self.participants[index];
         seat.device_id = device;
         seat.is_present = here;
-        seat.is_ready = here && devices.all(|c| c.is_ready);
+        seat.is_ready = here && devices.all(|c| c.is_ready == Some(true));
         self.lobby.set_presence(id, here, self.clock_ms);
     }
 }
@@ -495,6 +498,7 @@ impl Syncplay {
             latency: Latency::default(),
             last_pong: None,
             last_ready: None,
+            standstill: Standstill::default(),
         }
     }
 
@@ -536,7 +540,7 @@ impl Syncplay {
     pub(crate) fn seats(&self) -> (Vec<Seat>, &str) {
         let seat = |(name, connection): (&String, &Connection)| Seat {
             name: name.clone(),
-            is_ready: connection.is_ready,
+            is_ready: connection.is_ready == Some(true),
         };
         let seats = self.state.connections.iter().map(seat).collect();
         (seats, self.state.syncplay.local_device_id())
@@ -624,7 +628,19 @@ impl Syncplay {
         if !outcome.paused {
             self.state.phase = RoomPhase::Started;
         }
+        self.look(now_ms);
         Ok(outcome)
+    }
+
+    /// Notes whether anybody has a picture, after anything that was heard of the room.
+    pub(crate) fn look(&mut self, now_ms: u64) {
+        let seats = self.state.connections.values().map(|seat| seat.is_ready);
+        self.standstill = self.standstill.next(seats, &self.state.syncplay, now_ms);
+    }
+
+    /// Where to take the room back to, because nobody saw what its clock passed since.
+    pub(crate) fn goes_back_to(&self, now_ms: u64) -> Option<u64> {
+        self.standstill.goes_back_to(now_ms)
     }
 
     /// Process at most one frame, with a short read deadline for interleaving user commands.
@@ -698,7 +714,9 @@ impl Syncplay {
             }
             _ => return Ok(Some(None)),
         };
-        self.receive(&msg, sample).map(Some)
+        let received = self.receive(&msg, sample);
+        self.look(self.state.clock_ms);
+        received.map(Some)
     }
 
     /// Applies one frame that arrived at `state.clock_ms`, and answers it where SyncPlay expects that.
@@ -732,8 +750,7 @@ impl Syncplay {
             Frame::List(mut list) => {
                 if let Some(users) = list.remove(&self.state.room_id) {
                     for (name, seat) in users {
-                        self.state
-                            .presence(&name, true, Some(seat.is_ready.unwrap_or(false)));
+                        self.state.presence(&name, true, seat.is_ready);
                     }
                 }
             }
@@ -752,8 +769,7 @@ impl Syncplay {
                     is_ready,
                 }) = ready
                 {
-                    self.state
-                        .presence(&name, true, Some(is_ready.unwrap_or(false)));
+                    self.state.presence(&name, true, is_ready);
                 }
             }
             Frame::State {
@@ -1006,6 +1022,27 @@ mod tests {
         let outcome = client.poll_newest(|| None)?.ok_or("nothing to do")?;
         assert_eq!(outcome.position_ms, 501_000);
         assert!(matches!(outcome.action, SyncplayAction::HardSeek { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_seat_that_said_nothing_is_not_taken_for_one_without_a_picture() -> Fallible {
+        let (mut client, _server) = joined("alice")?;
+        let mut hear = |frame: Value| client.receive(&frame.to_string(), || None).map(drop);
+        hear(json!({"List":{"room-1":{"alice":{"isReady":false},"guest":{"isReady":null}}}}))?;
+        hear(
+            json!({"State":{"playstate":{"position":100.0,"paused":false,"setBy":"guest"},
+            "ignoringOnTheFly":{"client":0,"server":1}}}),
+        )?;
+        let start = client.state.clock_ms;
+        client.look(start);
+        assert_eq!(client.goes_back_to(start + 60_000), None);
+        client.receive(
+            &json!({"Set":{"ready":{"username":"guest","isReady":false}}}).to_string(),
+            || None,
+        )?;
+        client.look(start);
+        assert_eq!(client.goes_back_to(start + 60_000), Some(100_000));
         Ok(())
     }
 

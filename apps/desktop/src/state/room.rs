@@ -42,12 +42,15 @@ pub struct WatchTogetherState {
     pub clock_ms: u64,
     /// Everybody comes from the episode before, and the room starts by itself: no lobby in between.
     pub arriving: bool,
+    /// Whether the picture stands still for data.
+    pub stands: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Connection {
     pub user_id: u64,
-    pub is_ready: bool,
+    /// `None` until it has said so or not.
+    pub is_ready: Option<bool>,
 }
 
 impl WatchTogetherState {
@@ -130,6 +133,7 @@ impl WatchTogetherState {
             last_drift_ms: 14,
             clock_ms: 12_000,
             arriving: false,
+            stands: false,
         }
     }
 
@@ -153,6 +157,8 @@ impl WatchTogetherState {
             RoomPhase::Connecting | RoomPhase::Reconnecting => "Connecting",
             _ if self.syncplay.authority() == mpx_core_rs::Authority::Claimed => "Catching up",
             _ if self.syncplay.snapshot().paused => "Paused",
+            // Whatever the room last said, nobody is in step with a picture that stands still.
+            _ if self.stands => "Catching up",
             _ if self.last_drift_ms.unsigned_abs() > DriftConfig::default().soft_threshold_ms => {
                 "Catching up"
             }
