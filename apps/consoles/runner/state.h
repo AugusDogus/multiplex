@@ -90,6 +90,10 @@ enum {
   MPX_CONSOLE_QUIET_MS = 3000,
   /* One that keeps talking may take this long over it. */
   MPX_CONSOLE_AHEAD_TIMEOUT_MS = 15000,
+  /* After longer than this without a look at what a room says, how old it is says
+   * nothing of the way to it, until all of it has been read. A slow frame is part
+   * of the way. */
+  MPX_CONSOLE_ROOM_READ_MS = 1000,
   /* In a room the others hear after this that the picture stands still. The next
    * try gets all the time there is. */
   MPX_CONSOLE_ROOM_LATE_MS = 5000,
@@ -250,6 +254,8 @@ typedef struct MpxConsoleAppState {
    * and neither follows the room nor tells it a place. */
   bool room_still;
   uint64_t still_claim; /* That takes the room back, or 0. */
+  uint64_t room_read_ms; /* When what the room says was last read, */
+  bool room_behind;      /* and some of what waited since is still to come. */
   /* The room app.sync belongs to. Survives reconnects; leaving or a 401 clears
    * it. Unacknowledged claims roll back on disconnect. */
   char room_sync_code[MPX_APP_ROOM_CODE_MAX];
