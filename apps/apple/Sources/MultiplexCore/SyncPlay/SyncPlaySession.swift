@@ -101,6 +101,12 @@ public actor SyncPlaySession {
     private var watchdogTask: Task<Void, Never>?
     private var authoritative = false
     private var latency = Latency()
+    /// Whether anybody in the room has a picture, as far as they say.
+    private var standstill = Standstill.someone
+
+    /// Where this seat takes the room back to, now that its picture is there again after its own server was
+    /// gone; `nil` when it joins the room where it is.
+    public func goesBackTo() -> UInt64? { standstill.goesBackTo(nowMs: now()) }
 
     /// Whether the room has an authoritative timeline: a numbered command, or a live counter-only
     /// State (which never carries `commandId`) that is already playing or past the start.
@@ -417,7 +423,7 @@ public actor SyncPlaySession {
                 return
             }
             let outcome = machine.apply(event)
-            continuation.yield(.playback(outcome, setBy: state.playstate.setBy))
+            publish(.playback(outcome, setBy: state.playstate.setBy))
         case let .set(set):
             for (username, entry) in set.user ?? [:] {
                 if entry.event?.left == true {
@@ -429,11 +435,11 @@ public actor SyncPlaySession {
             if let ready = set.ready {
                 seatsByName[ready.username] = Seat(username: ready.username, isReady: ready.isReady)
             }
-            continuation.yield(.seats(seats))
+            publish(.seats(seats))
         case let .list(rooms):
             let members = rooms[options.room] ?? [:]
             seatsByName = Dictionary(uniqueKeysWithValues: members.map { ($0.key, Seat(username: $0.key, isReady: $0.value.isReady)) })
-            continuation.yield(.seats(seats))
+            publish(.seats(seats))
         case let .error(payload):
             continuation.yield(.protocolError("Server rejected a frame: \(payload)"))
         case let .ping(value):
@@ -443,6 +449,12 @@ public actor SyncPlaySession {
         case .pong:
             break
         }
+    }
+
+    /// Tells the app, and looks whether anybody has a picture now.
+    private func publish(_ event: Event) {
+        standstill = standstill.next(ready: seatsByName.values.map(\.isReady), room: machine, nowMs: now())
+        continuation.yield(event)
     }
 
     /// Best-effort protocol reply (Pong, server acks); a failure surfaces as a protocol error.
@@ -478,7 +490,7 @@ public actor SyncPlaySession {
             throw .syncPlay(.notConnected(room: options.room))
         }
         let outcome = machine.apply(event)
-        continuation.yield(.playback(outcome, setBy: machine.localDeviceID))
+        publish(.playback(outcome, setBy: machine.localDeviceID))
         if case let .broadcast(commandID, paused, positionMs) = outcome.action {
             do throws(PlexError) {
                 try await connection.send(text: claimFrame(commandID: commandID, paused: paused, positionMs: positionMs, doSeek: doSeek))
