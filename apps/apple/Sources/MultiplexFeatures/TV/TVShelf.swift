@@ -8,13 +8,17 @@ import SwiftUI
 struct TVShelfPage<Shelves: View>: View {
     var resting: TVSpotlight?
     var isLoading = false
+    /// Stands in for all of the page.
+    var failure: PageFailure?
     @ViewBuilder let shelves: () -> Shelves
     @State private var position = ScrollPosition(edge: .top)
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         TVPage(resting: resting) { spotlight in
-            if let spotlight {
+            if let failure {
+                failure
+            } else if let spotlight {
                 TVTitleBlock(spotlight: spotlight)
                     .padding(.leading, TVFrame.inset)
                     .padding(.top, TVFrame.inset)
@@ -149,6 +153,8 @@ struct TVTile<Overlay: View>: View {
                             .foregroundStyle(theme.palette.textSecondary.color)
                     }
                     .lineLimit(1)
+                    // Grids have the picture of the page right behind the words.
+                    .shadow(color: theme.palette.canvas.color, radius: theme.gap / 4)
                     .modifier(ClearsFocusedArt())
                 }
             }
@@ -211,7 +217,7 @@ struct TVItemTile: View {
     /// The page already says what this belongs to, so a season is "Season 2" rather than its show.
     var namesItself = false
     var source: VerifiedServer?
-    /// Replaces opening the item, for Continue Watching.
+    /// Replaces opening the item.
     var action: (() -> Void)?
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
@@ -233,9 +239,6 @@ struct TVItemTile: View {
         }
         .contextMenu {
             if let item, MediaItemMenu.applies(to: item), source == nil || source == app.server {
-                if action != nil {
-                    Button("Details", systemImage: "info.circle") { app.open(item) }
-                }
                 MediaItemMenu(app: app, item: item)
             }
         }

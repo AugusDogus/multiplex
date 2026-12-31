@@ -34,7 +34,6 @@ struct TVDetailView: View {
     var body: some View {
         let spotlight = app.spotlight(for: shown)
         TVPage(resting: spotlight, isPinned: true) { _ in
-            if item.type == "album" { TVCover(path: shown.thumb) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: theme.gap * 1.5) {
                     header(spotlight)
@@ -52,8 +51,8 @@ struct TVDetailView: View {
     private func header(_ spotlight: TVSpotlight) -> some View {
         VStack(alignment: .leading, spacing: theme.gap) {
             TVTitleBlock(spotlight: spotlight, showsCredit: true)
-                .frame(height: Self.headerHeight - TVFrame.inset / 2, alignment: .bottomLeading)
-                .padding(.top, TVFrame.inset / 2)
+                .frame(minHeight: Self.headerHeight - TVFrame.inset, alignment: .topLeading)
+                .padding(.top, TVFrame.inset)
             if ["artist", "album"].contains(item.type) {
                 TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading)
             } else if item.type != "photoalbum" {
@@ -170,45 +169,32 @@ struct TVDetailView: View {
     }
 }
 
-/// A cover on the right, for music, which has no backdrop.
-struct TVCover: View {
-    let path: String?
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        MultiplexTileArt(artwork: app.artwork(path, width: TVFrame.still, aspect: MultiplexTile.Shape.album.aspect), shape: .album)
-            .frame(width: TVFrame.still)
-            .padding(.leading, TVFrame.screenWidth - TVFrame.inset - TVFrame.still)
-            .padding(.top, TVFrame.inset)
-            .accessibilityHidden(true)
-    }
-}
-
-/// The songs of an album or a playlist. They play on from the one chosen, and the one playing is marked.
+/// The songs of an album, or what a playlist holds. Songs play on from the one chosen, and the one playing is
+/// marked. A film or an episode has a small picture, and opens its page.
 struct TVTrackList: View {
     let tracks: [MediaItem]
-    /// A playlist has songs by anybody.
-    var showsArtist = false
+    /// A playlist has songs by anybody, and numbers of its own.
+    var isPlaylist = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(spacing: 0) {
-            // The same song can be on a playlist twice, so a row is its place in the list.
+        let hasStills = tracks.contains(where: PlaylistPicture.isStill)
+        LazyVStack(spacing: 0) {
+            // The same title can be on a playlist twice, so a row is its place in the list.
             ForEach(Array(tracks.enumerated()), id: \.offset) { offset, track in
-                Button { app.play(track, queue: tracks) } label: {
+                Button { if track.playable == .audio { app.play(track, queue: tracks) } else { app.open(track) } } label: {
                     HStack(spacing: theme.gap / 2) {
-                        Text("\(showsArtist ? offset + 1 : track.index ?? offset + 1)")
+                        Text("\(isPlaylist ? offset + 1 : track.index ?? offset + 1)")
                             .font(theme.font(.overline).monospacedDigit())
                             .opacity(0.7)
                             .frame(width: theme.gap * 1.25, alignment: .trailing)
-                        Text(track.title).font(theme.font(.caption).weight(.semibold))
-                        if showsArtist, let artist = track.grandparentTitle ?? track.parentTitle {
-                            Text(artist).font(theme.font(.overline)).opacity(0.7)
-                        }
+                        if track.playable == .audio { names(of: track) } else { TVFilmLabel(item: app.placed(track), hasStills: hasStills) }
                         Spacer(minLength: theme.gap / 2)
                         if app.player.current?.ratingKey == track.ratingKey {
                             Image(systemName: "speaker.wave.2.fill").accessibilityLabel("Playing")
+                        } else if track.playable != .audio, let length = track.runtimeLabel {
+                            Text(length).font(theme.font(.overline).monospacedDigit()).opacity(0.7)
                         } else if let length = track.duration, length > 0 {
                             Text(PlaybackClock.text(UInt64(max(0, length).whole))).font(theme.font(.overline).monospacedDigit()).opacity(0.7)
                         }
@@ -220,10 +206,41 @@ struct TVTrackList: View {
                 .contextMenu { MediaItemMenu(app: app, item: track) }
             }
         }
-        // Leaves the right side to the cover and, once something plays, to its controls.
+        // Leaves the right side to the picture and, once something plays, to its controls.
         .frame(width: TVFrame.copyWidth + TVFrame.poster / 2)
         .padding(.leading, TVFrame.inset - theme.gap * 0.75)
         .focusSection()
+    }
+
+    @ViewBuilder private func names(of song: MediaItem) -> some View {
+        Text(song.title).font(theme.font(.caption).weight(.semibold))
+        if isPlaylist, let artist = song.grandparentTitle ?? song.parentTitle {
+            Text(artist).font(theme.font(.overline)).opacity(0.7)
+        }
+    }
+}
+
+/// A film or an episode in a playlist: a small picture, what it is, and how far it was watched.
+private struct TVFilmLabel: View {
+    let item: MediaItem
+    /// Whether some picture in the list is wider than a poster. Titles begin at one line.
+    let hasStills: Bool
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        PlaylistPicture(item: item, poster: TVFrame.menuItem, still: TVFrame.menuItem * 2, hasStills: hasStills)
+            .padding(.vertical, theme.gap / 4)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(item.detailTitle).font(theme.font(.caption).weight(.semibold))
+            HStack(spacing: theme.gap / 4) {
+                Text(item.playlistLine(withLength: false))
+                if item.isWatched {
+                    Image(systemName: "checkmark.circle.fill").accessibilityLabel("Watched").accessibilityRemoveTraits(.isSelected)
+                }
+            }
+            .font(theme.font(.overline))
+            .opacity(0.7)
+        }
     }
 }
 

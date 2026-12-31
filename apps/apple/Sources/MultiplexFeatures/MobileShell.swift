@@ -150,7 +150,7 @@ struct PageNotices: View {
             if app.watch.away != nil { ServerNotice() } else if app.connectivity.isOffline { OfflineBanner() }
             NoticeBanner()
         }
-        .animation(MultiplexMotion.reducedMotionFade(), value: app.watch.away == nil)
+        .animation(MultiplexMotion.reducedMotionFade(), value: app.hasServerNotice)
     }
 }
 

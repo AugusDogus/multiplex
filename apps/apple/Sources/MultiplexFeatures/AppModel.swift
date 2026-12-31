@@ -82,10 +82,18 @@ public final class AppModel {
     private(set) var serverReturns = 0
     /// Changes whenever a page should read again what it shows.
     var readings: Int { libraryRevision + serverReturns }
-    /// What is on screen that waits for the server: a page's own shapes, or parts it goes without.
-    private var gaps: Set<UUID> = []
+    /// What a page on screen tells of the server that is away.
+    enum Mark {
+        /// It waits for the server: with shapes of its own, or without some part.
+        case gap
+        /// It says itself that the server is away, so no notice has to.
+        case words
+    }
+    private var marks: [UUID: Mark] = [:]
     /// Whether the open page misses something.
-    var isLacking: Bool { !gaps.isEmpty }
+    var isLacking: Bool { marks.values.contains(.gap) }
+    /// Whether the notice about the server shows.
+    var hasServerNotice: Bool { watch.away != nil && !marks.values.contains(.words) }
     /// Whether the current server itself said what it has for Home, and not only what is kept of it.
     private(set) var hasHomeAnswered = false
     /// Whether anybody knows which channels there are.
@@ -96,6 +104,8 @@ public final class AppModel {
     @ObservationIgnored private var unsaid: (error: PlexError, context: String?)?
     @ObservationIgnored private let store: TokenStore
     @ObservationIgnored private let accountStore: KeptAccountStore
+    /// The servers of the last start, while nobody has said yet which there are. Pictures are kept under them.
+    @ObservationIgnored private var lastServers: [VerifiedServer] = []
     /// What the pages showed last time, on this device.
     @ObservationIgnored private let keeper: PageKeeper
     @ObservationIgnored private let lastTime: PlexContext
@@ -409,6 +419,8 @@ public final class AppModel {
             return
         }
         if await openLastTime(token: token) { return }
+        lastServers = accountStore.load()?.servers ?? []
+        usePictures()
         connect(token: token, persist: true)
     }
 
@@ -518,7 +530,7 @@ public final class AppModel {
     }
 
     private func usePictures() {
-        PictureStore.shared.use(servers) { [weak self] url in
+        PictureStore.shared.use(servers.isEmpty ? lastServers : servers) { [weak self] url in
             Task { @MainActor in
                 guard let self, let server = self.server, url.host == server.uri.host, url.port == server.uri.port else { return }
                 self.watch.doubt()
@@ -607,6 +619,7 @@ public final class AppModel {
             UserDefaults.standard.removeObject(forKey: key)
         }
         accountStore.clear()
+        lastServers = []
         leaveAccount()
         Task { [keeper] in
             await keeper.wipe()
@@ -934,8 +947,8 @@ public final class AppModel {
         Task { await refresh() }
     }
 
-    func setGap(_ id: UUID, _ isThere: Bool) {
-        if isThere { gaps.insert(id) } else if gaps.contains(id) { gaps.remove(id) }
+    func set(_ mark: Mark?, of id: UUID) {
+        if marks[id] != mark { marks[id] = mark }
     }
 
     /// Whether the notice on the page says already why something is not here.
@@ -1590,6 +1603,34 @@ public final class AppModel {
         }
     }
 
+    /// Puts an entry of `playlist` in another place.
+    func move(_ move: PlaylistMove, in playlist: PlexPlaylist) async -> Bool {
+        await change(playlist, orSay: "The order of \"\(playlist.title)\" was not changed.") { ctx, server throws(PlexError) in
+            try await PlaylistClient.move(ctx, server, playlist: playlist.ratingKey, move)
+        }
+    }
+
+    /// Takes the entry numbered `id` out of `playlist`.
+    func remove(_ item: MediaItem, id: Int, from playlist: PlexPlaylist) async -> Bool {
+        await change(playlist, orSay: "\"\(item.title)\" was not removed from \"\(playlist.title)\".") { ctx, server throws(PlexError) in
+            try await PlaylistClient.remove(ctx, server, playlist: playlist.ratingKey, item: id)
+        }
+    }
+
+    private func change(
+        _ playlist: PlexPlaylist, orSay failure: String, _ work: (PlexContext, VerifiedServer) async throws(PlexError) -> Void
+    ) async -> Bool {
+        guard let server, let scope = serverScope else { return false }
+        do throws(PlexError) {
+            try await work(context, server)
+            if serverScope == scope { await refreshPlaylists() }
+            return true
+        } catch {
+            if serverScope == scope { present(error, after: failure) }
+            return false
+        }
+    }
+
     nonisolated private static func loadPlaylists(_ context: PlexContext, _ server: VerifiedServer) async -> Result<[PlexPlaylist], PlexError> {
         do throws(PlexError) {
             return .success(try await PlaylistClient.list(context, server))
@@ -1905,6 +1946,17 @@ public final class AppModel {
     /// Where a download stands, in the words every screen uses.
     func standing(of entry: DownloadEntry) -> String {
         entry.status.summary(waitingFor: downloads.wait(of: entry, isOffline: connectivity.isOffline))
+    }
+
+    /// The server a download is from, when it is known.
+    func server(of entry: DownloadEntry) -> VerifiedServer? {
+        (servers.isEmpty ? lastServers : servers).first { $0.machineIdentifier == entry.key.serverMachineIdentifier }
+    }
+
+    /// How far a download has come, and once it is here, how far it was watched.
+    func progress(of entry: DownloadEntry) -> Double? {
+        entry.status.progress
+            ?? (entry.isComplete ? entry.item.placed(at: downloads.offlineProgress(for: entry.key)).progressFraction : nil)
     }
 
     /// Plays a downloaded item directly using its exact `(profileUUID, serverMachineIdentifier, ratingKey)` key,

@@ -41,29 +41,28 @@ struct TVLibraryView: View {
     @ViewBuilder private func content(_ model: LibraryModel) -> some View {
         switch model.tab {
         case .recommended:
-            TVShelfPage(resting: model.hubs.value?.first?.items.first.map { app.spotlight(for: $0) }, isLoading: model.hubs.isLoading) {
+            TVShelfPage(
+                resting: model.hubs.value?.first?.items.first.map { app.spotlight(for: $0) }, isLoading: model.hubs.isLoading,
+                failure: model.hubs.failure.map { problem in PageFailure(problem: problem) { Task { await model.load(.recommended) } } }
+            ) {
                 switch model.hubs {
                 case .loading: TVSkeletonShelf()
-                case let .failed(problem): LoadFailure(problem: problem) { Task { await model.load(.recommended) } } shapes: { TVSkeletonShelf() }
+                case .failed: EmptyView()
                 case let .loaded(hubs): ForEach(hubs) { TVHubShelf(hub: $0) }
                 }
             }
         case .library:
             TVLibraryGrid(model: model)
         case .collections:
-            grid(model, model.collections, id: \.ratingKey) { collection in
-                TVCuratedTile(
-                    title: collection.title, count: collection.childCount, artworkPath: collection.thumb ?? collection.art
-                ) { app.router.push(.curated(.collection(collection))) }
+            grid(model, model.collections, id: \.ratingKey, picture: { $0.art ?? $0.thumb }) { collection in
+                TVCuratedTile(list: .collection(collection), count: collection.childCount)
             }
         case .playlists:
-            grid(model, model.playlists, id: \.ratingKey) { playlist in
-                TVCuratedTile(
-                    title: playlist.title, count: playlist.leafCount, artworkPath: playlist.composite ?? playlist.thumb
-                ) { app.router.push(.curated(.playlist(playlist))) }
+            grid(model, model.playlists, id: \.ratingKey, picture: { $0.composite ?? $0.thumb }) { playlist in
+                TVCuratedTile(list: .playlist(playlist), count: playlist.leafCount)
             }
         case .categories:
-            grid(model, model.categories, id: \.key, columns: 3) { category in
+            grid(model, model.categories, id: \.key, picture: \.picturePath, columns: 3) { category in
                 TVCategoryTile(category: category) { model.open(category) }
             }
         }
@@ -73,14 +72,18 @@ struct TVLibraryView: View {
         _ model: LibraryModel,
         _ state: Loadable<[Value]>,
         id: KeyPath<Value, ID>,
+        picture: (Value) -> String?,
         columns: Int = TVFrame.gridColumns,
         @ViewBuilder tile: @escaping (Value) -> some View
     ) -> some View {
-        let isWaiting = state.isLoading || state.failure.map(app.isExplained) == true
-        return TVGridPage(columns: columns, isLoading: isWaiting, notice: isWaiting ? nil : state.failure.map { text in .failure(text) { Task { await model.load(model.tab) } } }) {
+        TVGridPage(
+            columns: columns, isLoading: state.isLoading,
+            notice: state.failure.map { problem in .failure(PageFailure(problem: problem) { Task { await model.load(model.tab) } }) },
+            resting: state.value?.first.map { TVSpotlight(title: "", backdrop: app.backdrop(picture($0))) }
+        ) {
             switch state {
             case .loading: TVSkeletonCells(columns: columns)
-            case .failed: if isWaiting { TVSkeletonCells(columns: columns) }
+            case .failed: EmptyView()
             case let .loaded(values): ForEach(values, id: id, content: tile)
             }
         }
@@ -109,10 +112,14 @@ private struct TVLibraryTabs: View {
     }
 }
 
+extension LibraryCategory {
+    fileprivate var picturePath: String? { art ?? thumb }
+}
+
 /// Why a grid has nothing in it.
 enum TVGridNotice {
     case message(String)
-    case failure(Problem, retry: () -> Void)
+    case failure(PageFailure)
 }
 
 /// A row of controls and a grid filling the rest of the screen, with room for something on its right.
@@ -122,6 +129,8 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     var isLoading = false
     /// Shown in place of an empty grid.
     var notice: TVGridNotice?
+    /// Whose picture stands behind the grid until something in it had focus.
+    var resting: TVSpotlight?
     @ViewBuilder let controls: () -> Controls
     @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
@@ -135,7 +144,7 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     private var gridTop: CGFloat { controlsTop + TVFrame.action + TVFrame.gap / 2 }
 
     var body: some View {
-        TVPage(isTintOnly: true) { _ in
+        TVPage(resting: resting) { _ in
             ScrollView {
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: TVFrame.gap, alignment: .top), count: columns),
@@ -155,23 +164,20 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
             // Reached from anywhere above, however few items it has.
             .focusSection()
             .padding(.top, gridTop)
-            Group {
-                switch notice {
-                case nil: EmptyView()
-                case let .message(text):
-                    // Focusable so that focus stays on the page and Back still works from it.
-                    Text(text)
-                        .font(theme.font(.caption))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
-                        .focusable()
-                        .focusEffectDisabled()
-                        .padding(.leading, TVFrame.inset)
-                case let .failure(problem, retry):
-                    LoadFailure(problem: problem, retry: retry) { EmptyView() }
-                }
+            switch notice {
+            case nil: EmptyView()
+            case let .message(text):
+                // Focusable so that focus stays on the page and Back still works from it.
+                Text(text)
+                    .font(theme.font(.caption))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
+                    .focusable()
+                    .focusEffectDisabled()
+                    .padding(.leading, TVFrame.inset)
+                    .offset(y: gridTop + theme.gap)
+            case let .failure(failure): failure
             }
-            .offset(y: gridTop + theme.gap)
             HStack(spacing: theme.gap / 2) {
                 if let title {
                     Text(title)
@@ -192,8 +198,11 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
 }
 
 extension TVGridPage where Controls == EmptyView, Trailing == EmptyView {
-    init(columns: Int = TVFrame.gridColumns, isLoading: Bool = false, notice: TVGridNotice? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.init(columns: columns, isLoading: isLoading, notice: notice, controls: { EmptyView() }, trailing: { EmptyView() }, content: content)
+    init(
+        columns: Int = TVFrame.gridColumns, isLoading: Bool = false, notice: TVGridNotice? = nil, resting: TVSpotlight? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(columns: columns, isLoading: isLoading, notice: notice, resting: resting, controls: { EmptyView() }, trailing: { EmptyView() }, content: content)
     }
 }
 
@@ -219,9 +228,10 @@ private struct TVLibraryGrid: View {
 
     var body: some View {
         let slots = model.slots
-        let shape = slots.places.first.flatMap(slots.item(at:)).map(MultiplexTile.Shape.hub(for:)) ?? .poster
+        let first = slots.places.first.flatMap(slots.item(at:))
+        let shape = first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
         ScrollViewReader { scroller in
-            TVGridPage(isLoading: slots.total == nil && notice == nil, notice: notice) {
+            TVGridPage(isLoading: slots.total == nil && notice == nil, notice: notice, resting: first.map { app.spotlight(for: $0) }) {
                 TVLibraryControls(model: model)
             } trailing: {
                 if model.letters.count > 1 {
@@ -249,8 +259,8 @@ private struct TVLibraryGrid: View {
 
     private var notice: TVGridNotice? {
         if model.slots.total == 0 { return .message(LibraryTab.library.emptyMessage) }
-        guard model.slots.total == nil, let failure = model.slots.failure, !app.isExplained(failure) else { return nil }
-        return .failure(failure) { Task { await model.loadPage() } }
+        guard model.slots.total == nil, let failure = model.slots.failure else { return nil }
+        return .failure(PageFailure(problem: failure) { Task { await model.loadPage() } })
     }
 
     private static let tileWidth = TVFrame.columnWidth()
@@ -277,11 +287,13 @@ private struct TVLetterStrip: View {
                 let isMarked = isFocused && letter == marked
                 Text(letter.title)
                     .font(theme.fineFont.weight(.semibold))
-                    .foregroundStyle(isMarked ? theme.palette.onAccent.color : theme.palette.textSecondary.color)
+                    .foregroundStyle(isMarked ? theme.palette.onAccent.color : theme.palette.textPrimary.color)
                     .frame(width: height * 1.6, height: height)
                     .background(isMarked ? theme.palette.accent.color : .clear, in: Capsule())
             }
         }
+        // The picture behind the page is at its brightest here.
+        .background(theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity), in: Capsule())
         .focusable()
         .focused($isFocused)
         .focusEffectDisabled()
@@ -393,22 +405,21 @@ private struct TVLibraryControls: View {
 
 /// Poster for a collection or playlist.
 private struct TVCuratedTile: View {
-    let title: String
+    let list: CuratedList
     let count: Int?
-    let artworkPath: String?
-    let action: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let width = TVFrame.columnWidth()
         TVTile(
-            label: title,
-            artwork: app.artwork(artworkPath, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
+            label: list.title,
+            artwork: app.artwork(list.coverPath, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
             shape: .poster,
             width: width,
-            caption: TVCaption(title: title, detail: count.map(MediaFormat.itemCount)),
-            action: action
+            caption: TVCaption(title: list.title, detail: count.map(MediaFormat.itemCount)),
+            spotlight: TVSpotlight(title: list.title, backdrop: app.backdrop(list.backdropPath ?? list.coverPath)),
+            action: { app.router.push(.curated(list)) }
         )
     }
 }
@@ -425,9 +436,10 @@ private struct TVCategoryTile: View {
         let width = TVFrame.columnWidth(columns: 3)
         TVTile(
             label: category.title,
-            artwork: app.artwork(category.art ?? category.thumb, width: width * displayScale, aspect: MultiplexTile.Shape.still.aspect),
+            artwork: app.artwork(category.picturePath, width: width * displayScale, aspect: MultiplexTile.Shape.still.aspect),
             shape: .still,
             width: width,
+            spotlight: TVSpotlight(title: category.title, backdrop: app.backdrop(category.picturePath)),
             action: action
         ) {
             MultiplexTokens.dark.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity)
@@ -479,7 +491,7 @@ struct TVItemGrid<Controls: View>: View {
         let shape = items.first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
         let columns = shape.aspect.ratio > 1.2 ? 4 : TVFrame.gridColumns
         ScrollViewReader { scroller in
-            TVGridPage(title: title, columns: columns, isLoading: items.isEmpty && isLoading, notice: notice) {
+            TVGridPage(title: title, columns: columns, isLoading: items.isEmpty && isLoading, notice: notice, resting: items.first.map { app.spotlight(for: $0) }) {
                 controls()
             } trailing: {
                 EmptyView()
@@ -507,8 +519,8 @@ struct TVItemGrid<Controls: View>: View {
 
     private var notice: TVGridNotice? {
         guard items.isEmpty else { return nil }
-        if let failure, !app.isExplained(failure) { return .failure(failure) { Task { await loadMore() } } }
-        return isLoading || failure != nil ? nil : .message("Nothing here yet.")
+        if let failure { return .failure(PageFailure(problem: failure) { Task { await loadMore() } }) }
+        return isLoading ? nil : .message("Nothing here yet.")
     }
 }
 
@@ -524,7 +536,7 @@ struct TVLibrariesView: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        TVGridPage(columns: 4) {
+        TVGridPage(columns: 4, resting: resting) {
             ForEach(app.serverLibraries) { libraries in
                 Section {
                     switch libraries.load {
@@ -544,10 +556,18 @@ struct TVLibrariesView: View {
         }
     }
 
+    private var resting: TVSpotlight? {
+        app.serverLibraries.lazy.compactMap { libraries in libraries.sections.first.map { spotlight($0, on: libraries.server) } }.first
+    }
+
+    private func spotlight(_ section: LibrarySection, on server: VerifiedServer) -> TVSpotlight {
+        TVSpotlight(title: section.title, backdrop: app.backdrop(section.picturePath, from: server))
+    }
+
     @ViewBuilder private func tiles(_ libraries: ServerLibraries) -> some View {
         ForEach(libraries.sections) { section in
             let isPinned = app.isPinned(section, on: libraries.server)
-            tile(section.title, MediaKind(sectionType: section.type)?.systemImage ?? "folder", isPinned: isPinned) {
+            tile(section.title, MediaKind(sectionType: section.type)?.systemImage ?? "folder", isPinned: isPinned, spotlight: spotlight(section, on: libraries.server)) {
                 app.router.push(.library(.section(server: libraries.id, key: section.key)))
             }
             .contextMenu {
@@ -558,13 +578,13 @@ struct TVLibrariesView: View {
             }
         }
         if libraries.hasLiveTV {
-            tile(MediaKind.liveTV.label, MediaKind.liveTV.systemImage, isPinned: false) {
+            tile(MediaKind.liveTV.label, MediaKind.liveTV.systemImage, isPinned: false, spotlight: TVSpotlight(title: MediaKind.liveTV.label)) {
                 app.openLibrary(.liveTV(server: libraries.id))
             }
         }
     }
 
-    private func tile(_ title: String, _ symbol: String, isPinned: Bool, action: @escaping () -> Void) -> some View {
+    private func tile(_ title: String, _ symbol: String, isPinned: Bool, spotlight: TVSpotlight, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             RoundedRectangle(cornerRadius: theme.tileRadius)
                 .fill(theme.palette.surface2.color)
@@ -587,6 +607,7 @@ struct TVLibrariesView: View {
                     }
                 }
                 .hoverEffect(.highlight)
+                .modifier(TakesStage(spotlight: spotlight))
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(title)

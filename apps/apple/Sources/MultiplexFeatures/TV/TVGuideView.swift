@@ -15,12 +15,15 @@ struct TVGuideView: View {
     @Environment(\.multiplexTheme) private var theme
 
     private static let slotMinutes = MultiplexTokens.Primitive.epgSlotMinutes
-    private static let channelWidth = TVFrame.inset
+    /// Three hours: names of programs need the room that a day at a glance would take.
+    private static let slots = 6
+    private static let logoWidth = TVFrame.inset
+    private static let channelWidth = TVFrame.inset * 2.5
     private static let headerHeight = TVFrame.tabHeight
     private static let rowHeight = TVFrame.menuItem + TVFrame.gap * 0.75
     private static let spacing = TVFrame.gap / 4
     private static let programsLeft = TVFrame.inset + channelWidth + spacing
-    private static let slotWidth = (TVFrame.screenWidth - programsLeft - TVFrame.safe) / CGFloat(AppModel.guideSlots)
+    private static let slotWidth = (TVFrame.screenWidth - programsLeft - TVFrame.safe) / CGFloat(slots)
     private static let guideTop = TVFrame.shelfTop - TVFrame.gap * 2
 
     /// A place in the guide; `airing` is `nil` on a channel without listings.
@@ -34,14 +37,16 @@ struct TVGuideView: View {
             let now = context.date
             let start = EpgGuide.windowStart(containing: now, slotMinutes: 60)
             TVPage(resting: resting) { spotlight in
-                if let spotlight {
+                if isAway {
+                    PageFailure(problem: nil) { app.viewerAsks() }
+                } else if let spotlight {
                     TVTitleBlock(spotlight: spotlight)
                         .padding(.leading, TVFrame.inset)
                         .padding(.top, TVFrame.inset)
                 }
                 if !app.channels.isEmpty {
                     guide(start: start, now: now).offset(y: Self.guideTop)
-                } else if isWaiting {
+                } else if isWaiting, !isAway {
                     TVSkeletonShelf().offset(y: Self.guideTop)
                 }
             }
@@ -64,6 +69,8 @@ struct TVGuideView: View {
 
     /// Nobody can say which channels a server has that is away.
     private var isWaiting: Bool { app.channels.isEmpty && (!app.isLineupKnown || app.watch.away != nil) }
+
+    private var isAway: Bool { app.channels.isEmpty && app.watch.away != nil }
 
     private var resting: TVSpotlight {
         app.channels.isEmpty && !isWaiting
@@ -96,7 +103,7 @@ struct TVGuideView: View {
             Text("Today")
                 .foregroundStyle(theme.palette.textSecondary.color)
                 .frame(width: Self.programsLeft - TVFrame.inset, alignment: .leading)
-            ForEach(0..<AppModel.guideSlots, id: \.self) { slot in
+            ForEach(0..<Self.slots, id: \.self) { slot in
                 Text(start.addingTimeInterval(TimeInterval(slot * Self.slotMinutes * 60)), format: .dateTime.hour().minute())
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .frame(width: Self.slotWidth, alignment: .leading)
@@ -109,15 +116,29 @@ struct TVGuideView: View {
 
     private func row(_ channel: LiveChannel, start: Date, now: Date) -> some View {
         // The last minutes of a program that ended leave a sliver too thin to read or press.
-        let cells = EpgGuide.row(app.guide, channel: channel.id, start: start, slots: AppModel.guideSlots, slotMinutes: Self.slotMinutes)
+        let cells = EpgGuide.row(app.guide, channel: channel.id, start: start, slots: Self.slots, slotMinutes: Self.slotMinutes)
             .filter { $0.spanSlots * Self.slotWidth >= TVFrame.gap }
         let isTuning = app.tuning == channel.id
         let time = max(cursor, now)
         let line = CGFloat(now.timeIntervalSince(start) / TimeInterval(Self.slotMinutes * 60)) * Self.slotWidth - theme.gap / 2
         let entry = cells.first { $0.airing.endsAt > time } ?? cells.last
         return HStack(spacing: Self.spacing) {
-            TVChannelMark(channel: channel)
-                .frame(width: Self.channelWidth, height: Self.rowHeight)
+            HStack(spacing: theme.gap / 2) {
+                ChannelLogo(channel: channel, width: Self.logoWidth)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(channel.displayName)
+                        .font(theme.font(.overline).weight(.semibold))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                    if let number = channel.vcn, number != channel.displayName {
+                        Text(number)
+                            .font(theme.fineFont.monospacedDigit())
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                }
+                .lineLimit(1)
+            }
+            .frame(width: Self.channelWidth, height: Self.rowHeight, alignment: .leading)
+            .accessibilityElement(children: .combine)
             ZStack(alignment: .leading) {
                 if cells.isEmpty {
                     // Some channels list nothing; they can still be watched.
@@ -147,7 +168,7 @@ struct TVGuideView: View {
                     .accessibilityValue(isTuning && isOn ? "Tuning" : "")
                 }
             }
-            .frame(width: Self.slotWidth * CGFloat(AppModel.guideSlots), height: Self.rowHeight, alignment: .leading)
+            .frame(width: Self.slotWidth * CGFloat(Self.slots), height: Self.rowHeight, alignment: .leading)
         }
         .padding(.leading, TVFrame.inset)
         .focusSection()
@@ -209,34 +230,6 @@ private struct TVProgramLabel: View {
                 .accessibilityHidden(true)
             }
         }
-    }
-}
-
-/// A channel's logo, or its name and number.
-private struct TVChannelMark: View {
-    let channel: LiveChannel
-    @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
-    @Environment(\.displayScale) private var displayScale
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: theme.tileRadius)
-            .fill(theme.palette.surface2.color)
-            .overlay {
-                Picture(url: app.artwork(channel.thumb, width: TVFrame.inset * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) { image in
-                    image.resizable().scaledToFit().padding(theme.gap / 4)
-                } placeholder: {
-                    VStack(spacing: 0) {
-                        if let number = channel.vcn { Text(number).font(theme.font(.caption).weight(.semibold)) }
-                        Text(channel.displayName).font(theme.fineFont).foregroundStyle(theme.palette.textSecondary.color)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .padding(.horizontal, theme.gap / 4)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([channel.vcn, channel.displayName].compactMap { $0 }.joined(separator: " "))
     }
 }
 

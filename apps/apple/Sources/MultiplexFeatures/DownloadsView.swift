@@ -1,171 +1,131 @@
-#if os(iOS) || os(tvOS)
-import Foundation
+#if os(iOS)
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Offline downloads list with progress, cancellation, retry, deletion, and direct offline playback.
-public struct DownloadsView: View {
-    let embedded: Bool
-    let offlineMode: Bool
+/// What this device has downloaded, or is downloading: a press plays it without the server.
+struct DownloadsView: View {
+    /// Only what can be played, while nobody is there to open or fetch anything from.
+    var isOffline = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    public init(embedded: Bool = false, offlineMode: Bool = false) {
-        self.embedded = embedded
-        self.offlineMode = offlineMode
-    }
-
-    public var body: some View {
-        if embedded {
-            content
-        } else {
-            NavigationStack {
-                content
-            }
-        }
-    }
-
-    private var visibleEntries: [DownloadEntry] {
-        offlineMode ? app.downloads.completedEntries : app.downloads.entries
-    }
-
-    private var content: some View {
+    var body: some View {
+        let entries = isOffline ? app.downloads.completedEntries : app.downloads.entries
+        let grid = CardLayout.grid(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
         Group {
-            if visibleEntries.isEmpty {
-                VStack(spacing: theme.gap / 2) {
-                    Image(systemName: "arrow.down.circle")
-                        .font(theme.font(.display))
-                        .foregroundStyle(theme.palette.textTertiary.color)
-                    Text("No Offline Downloads")
-                        .font(theme.font(.title))
-                    Text("Download movies or episodes from their details page to watch without a connection.")
-                        .font(theme.font(.body))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(theme.edgeInset)
+            if entries.isEmpty {
+                nothing
             } else {
-                List {
-                    if offlineMode {
-                        Section {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: theme.gap) {
+                        if isOffline {
                             Label("Offline mode. Resume progress syncs automatically when you reconnect.", systemImage: "wifi.slash")
                                 .font(theme.font(.caption))
                                 .foregroundStyle(theme.palette.textSecondary.color)
                         }
+                        LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
+                            ForEach(entries) { DownloadCard(entry: $0, width: grid.width ?? theme.posterWidth, isOffline: isOffline) }
+                        }
                     }
-                    ForEach(visibleEntries) { entry in
-                        downloadRow(entry)
-                    }
+                    .padding(.horizontal, theme.edgeInset)
+                    .padding(.vertical, theme.gap / 2)
                 }
-                .contentMargins(.top, theme.gap, for: .scrollContent)
             }
         }
-        .navigationTitle(offlineMode ? "Offline Downloads" : "Downloads")
+        .navigationTitle(isOffline ? "Offline Downloads" : "Downloads")
     }
 
-    private func downloadRow(_ entry: DownloadEntry) -> some View {
-        HStack(spacing: theme.gap) {
-            VStack(alignment: .leading, spacing: theme.gap / 4) {
-                Text(entry.item.title)
-                    .font(theme.font(.body))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .lineLimit(1)
-                if let subtitle = rowSubtitle(for: entry) {
-                    Text(subtitle)
-                        .font(theme.font(.caption))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(1)
-                }
-                statusLabel(for: entry)
-            }
-            Spacer(minLength: 0)
-            switch entry.status {
-            case .queued, .preparing, .downloading:
-                Button { app.downloads.deleteDownload(key: entry.key) } label: {
-                    Image(systemName: "xmark.circle")
-                        .modifier(FingerSized())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cancel the download of \(entry.item.title)")
-            case .completed:
-                Button("Play", systemImage: "play.fill") {
-                    app.playDownloaded(entry)
-                }
-                .labelStyle(.iconOnly)
-                .multiplexButton(prominent: true, shape: .circle)
-                deleteButton(for: entry)
-            case .failed, .removed:
-                Button { app.downloads.retryDownload(key: entry.key) } label: {
-                    Image(systemName: "arrow.clockwise").modifier(FingerSized())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Try Again")
-                deleteButton(for: entry)
-            }
+    private var nothing: some View {
+        VStack(spacing: theme.gap / 2) {
+            Image(systemName: "arrow.down.circle")
+                .font(theme.font(.display))
+                .foregroundStyle(theme.palette.textTertiary.color)
+            Text("No Offline Downloads")
+                .font(theme.font(.title))
+            Text("Download movies or episodes from their details page to watch without a connection.")
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .multilineTextAlignment(.center)
         }
-    }
-
-    private func deleteButton(for entry: DownloadEntry) -> some View {
-        Button(role: .destructive) { app.downloads.deleteDownload(key: entry.key) } label: {
-            Image(systemName: "trash").modifier(FingerSized())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Delete the download of \(entry.item.title)")
-    }
-
-    private func rowSubtitle(for entry: DownloadEntry) -> String? {
-        var parts: [String] = []
-        if let meta = entry.item.heroMetadataLine {
-            parts.append(meta)
-        }
-        if let serverName = entry.serverName, !serverName.isEmpty {
-            parts.append(serverName)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder
-    private func statusLabel(for entry: DownloadEntry) -> some View {
-        switch entry.status {
-        case let .queued(progress), let .preparing(progress), let .downloading(progress):
-            VStack(alignment: .leading, spacing: theme.gap / 4) {
-                // Nothing to measure yet: an empty bar would read as one that is stuck.
-                if progress > 0 { ProgressView(value: progress) }
-                Text(app.standing(of: entry))
-                    .font(theme.font(.caption).monospacedDigit())
-                    .foregroundStyle(theme.palette.textSecondary.color)
-            }
-        case let .completed(_, byteCount):
-            let sizeText = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
-            if !entry.item.isShortSong, let offline = app.downloads.offlineProgress(for: entry.key), offline.durationMs > 0 {
-                let pct = min(100, Int((Double(offline.positionMs) / Double(offline.durationMs) * 100).rounded()))
-                Text(offline.isAtEnd ? "Watched offline · \(sizeText)" : "Resume \(pct)% · \(sizeText)")
-                    .font(theme.font(.caption).monospacedDigit())
-                    .foregroundStyle(theme.palette.syncActive.color)
-            } else {
-                Text("Ready offline · \(sizeText)")
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.syncActive.color)
-            }
-        case .failed, .removed:
-            Text(app.standing(of: entry))
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.warning.color)
-        }
+        .padding(theme.edgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-/// A lone icon, with room for a finger around it.
-private struct FingerSized: ViewModifier {
+/// A download's poster. A press plays a finished one, tries a failed one again, and opens the page of one on its way.
+private struct DownloadCard: View {
+    let entry: DownloadEntry
+    let width: CGFloat
+    let isOffline: Bool
+    @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
 
-    func body(content: Content) -> some View {
-        content
-            .font(theme.font(.body))
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+    var body: some View {
+        let server = app.server(of: entry)
+        MultiplexTile(
+            title: entry.item.detailTitle,
+            subtitle: line,
+            subtitleLines: entry.isComplete ? 1 : 2,
+            artwork: app.artwork(entry.item.posterPath, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect, from: server),
+            shape: .poster,
+            progress: app.progress(of: entry),
+            width: width
+        ) {
+            if entry.isComplete {
+                app.playDownloaded(entry)
+            } else if entry.status.isFailed {
+                app.downloads.retryDownload(key: entry.key)
+            } else if let server {
+                app.open(entry.item, on: server)
+            }
+        }
+        .accessibilityHint(entry.isComplete ? "Plays it" : entry.status.isFailed ? "Tries again" : "Opens its page")
+        .overlay(alignment: .top) {
+            if entry.status.isFailed {
+                Color.clear
+                    .aspectRatio(CGFloat(MultiplexTile.Shape.poster.aspect.ratio), contentMode: .fit)
+                    .overlay { CardMenuLabel(symbol: "arrow.clockwise") }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if entry.status.progress != nil {
+                Button { app.downloads.deleteDownload(key: entry.key) } label: { CardMenuLabel(symbol: "xmark") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel the download of \(entry.item.title)")
+            } else {
+                Menu { choices(server) } label: { CardMenuLabel() }
+                    .accessibilityLabel("More actions for \(entry.item.title)")
+            }
+        }
+    }
+
+    private var line: String {
+        switch entry.status {
+        case let .completed(_, byteCount): entry.item.downloadLine(byteCount: byteCount)
+        case .failed: "Download failed"
+        case .queued, .preparing, .downloading, .removed: app.standing(of: entry)
+        }
+    }
+
+    @ViewBuilder private func choices(_ server: VerifiedServer?) -> some View {
+        if entry.isComplete {
+            Button("Play", systemImage: "play.fill") { app.playDownloaded(entry) }
+        } else {
+            // The whole reason, which has no room under a poster.
+            Section(app.standing(of: entry)) {
+                Button("Try Again", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
+            }
+        }
+        if !isOffline, entry.item.playable != .audio, let server {
+            Button("Details", systemImage: "info.circle") { app.open(entry.item, on: server) }
+        }
+        Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
     }
 }
 #endif

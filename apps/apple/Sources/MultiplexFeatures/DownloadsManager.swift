@@ -17,6 +17,10 @@ public struct DownloadEntry: Codable, Sendable, Equatable, Identifiable {
 
     public var id: String { key.storageID }
 
+    var isComplete: Bool {
+        if case .completed = status { true } else { false }
+    }
+
     public init(
         key: DownloadKey,
         serverName: String? = nil,
@@ -123,10 +127,7 @@ public final class DownloadsManager {
 
     /// Completed download entries belonging to the active Plex Home profile.
     public var completedEntries: [Entry] {
-        entries.filter {
-            if case .completed = $0.status { return true }
-            return false
-        }
+        entries.filter(\.isComplete)
     }
 
     public func entry(for key: DownloadKey) -> Entry? {

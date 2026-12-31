@@ -34,7 +34,24 @@ public struct LibrarySection: Codable, Sendable, Hashable, Identifiable {
     public let key: String
     public let type: String
     public let title: String
+    private let art: String?
+    /// Plex's mosaic of what is in it.
+    private let composite: String?
     public var id: String { key }
+
+    public init(key: String, type: String, title: String, art: String? = nil, composite: String? = nil) {
+        self.key = key
+        self.type = type
+        self.title = title
+        self.art = art
+        self.composite = composite
+    }
+
+    /// What stands for this library alone: Plex gives those without art of their own a stock picture of their type.
+    public var picturePath: String? {
+        if let art, !art.hasPrefix("/:/resources/") { return art }
+        return composite ?? art
+    }
 }
 
 /// One audio, video or subtitle stream on a `MediaPart`.
@@ -1499,6 +1516,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public let cast: [MediaTag]?
     private let images: [MediaImage]?
     private let rawChapters: [MediaChapter]?
+    private let rawPlaylistItemID: LenientNumber?
 
     public var id: String { ratingKey }
 
@@ -1519,6 +1537,7 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
         case cast = "Role"
         case images = "Image"
         case rawChapters = "Chapter"
+        case rawPlaylistItemID = "playlistItemID"
     }
 
     /// Only what names this and says where it belongs. Its files and all else are the server's to tell again.
@@ -1541,6 +1560,10 @@ public struct MediaItem: Codable, Sendable, Hashable, Identifiable {
     public var rating: Double? { rawRating?.value }
     public var audienceRating: Double? { rawAudienceRating?.value }
     public var childCount: Int? { rawChildCount?.value?.whole }
+    /// Its place in the playlist it was listed from, which a title can be in twice.
+    public var playlistItemID: Int? { rawPlaylistItemID?.value?.whole }
+    /// Tells the entries of a playlist apart.
+    public var playlistPlace: String { playlistItemID.map { "entry \($0)" } ?? ratingKey }
 
     public enum Playable: Sendable, Equatable {
         case video

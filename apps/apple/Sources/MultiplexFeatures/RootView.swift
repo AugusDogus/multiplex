@@ -242,33 +242,18 @@ struct OfflineDownloadsCover: View {
     }
 
     #if os(tvOS)
-    /// The system draws a toolbar's buttons as smears here, and leaves the page under a cover to show through.
+    /// The system draws a toolbar's buttons as smears here.
     private var pages: some View {
-        VStack(alignment: .leading, spacing: theme.gap) {
-            HStack(spacing: theme.gap / 2) {
-                Text("Offline Downloads")
-                    .font(theme.font(.title))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: theme.gap)
-                Button(ReachCopy.tryAgain, action: tryAgain).multiplexButton()
-                Button("Close", action: dismiss).multiplexButton()
-            }
-            .focusSection()
-            DownloadsView(embedded: true, offlineMode: true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .focusSection()
+        TVDownloadsView(title: "Offline Downloads", entries: app.downloads.completedEntries) {
+            Button(ReachCopy.tryAgain, action: tryAgain)
+            Button("Close", action: dismiss)
         }
-        .padding(.horizontal, TVFrame.inset)
-        .padding(.top, TVFrame.safe)
-        .background(theme.palette.canvas.color)
-        .ignoresSafeArea()
         .onExitCommand(perform: dismiss)
     }
     #else
     private var pages: some View {
         NavigationStack {
-            DownloadsView(embedded: true, offlineMode: true)
+            DownloadsView(isOffline: true)
                 .safeAreaInset(edge: .bottom) {
                     if app.player.hasMiniPlayer {
                         MiniPlayer()

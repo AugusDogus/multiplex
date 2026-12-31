@@ -23,6 +23,9 @@ struct TVMusicPlayer: View {
         let song = app.player.queue?.current
         TVScreen {
             if let song {
+                TVAmbient(url: app.backdrop(ItemTile.artworkPath(for: song, shape: .album)))
+                    // The title and the bar stand on it.
+                    .overlay { theme.palette.canvas.color.opacity(MultiplexTokens.Primitive.heroScrimOpacity) }
                 HStack(spacing: TVFrame.gap * 3) {
                     MultiplexTileArt(
                         artwork: app.artwork(ItemTile.artworkPath(for: song, shape: .album), width: TVFrame.still * 1.5, aspect: MultiplexTile.Shape.album.aspect),

@@ -154,7 +154,7 @@ extension EnvironmentValues {
 public struct Picture<Shown: View, Placeholder: View>: View {
     private let url: URL?
     private let pixels: CGSize
-    private let shownAs: (Image) -> Shown
+    private let shownAs: (UIImage) -> Shown
     private let placeholder: () -> Placeholder
     @State private var loaded: Loaded?
     @Environment(\.pictureRound) private var round
@@ -176,9 +176,14 @@ public struct Picture<Shown: View, Placeholder: View>: View {
 
     /// - Parameter side: How many pixels it is shown at, for a picture whose address does not say so.
     public init(url: URL?, side: CGFloat = 512, @ViewBuilder content: @escaping (Image) -> Shown, @ViewBuilder placeholder: @escaping () -> Placeholder) {
+        self.init(url: url, side: side, drawing: { content(Image(uiImage: $0)) }, placeholder: placeholder)
+    }
+
+    /// For a view that looks at the picture before it shows it.
+    public init(url: URL?, side: CGFloat = 512, drawing: @escaping (UIImage) -> Shown, @ViewBuilder placeholder: @escaping () -> Placeholder) {
         self.url = url
         pixels = url.flatMap(\.pictureSize) ?? CGSize(width: side, height: side)
-        shownAs = content
+        shownAs = drawing
         self.placeholder = placeholder
     }
 
@@ -186,7 +191,7 @@ public struct Picture<Shown: View, Placeholder: View>: View {
         let name = url.map { PictureStore.shared.name(of: $0, pixels: pixels) }
         ZStack {
             if let name, let image = loaded?.name == name ? loaded?.image : PictureStore.shared.held(name) {
-                shownAs(Image(uiImage: image))
+                shownAs(image)
             } else {
                 placeholder()
             }

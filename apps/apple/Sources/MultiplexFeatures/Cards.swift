@@ -32,13 +32,14 @@ enum CardLayout {
     }
 }
 
-/// The round `…` on a card's artwork.
+/// The round `…` on a card's artwork, or another button of its size.
 struct CardMenuLabel: View {
+    var symbol = "ellipsis"
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         let size = theme.gap * 1.7
-        Image(systemName: "ellipsis")
+        Image(systemName: symbol)
             .font(theme.font(.overline).weight(.bold))
             .foregroundStyle(MultiplexTokens.dark.textPrimary.color)
             .frame(width: size, height: size)

@@ -57,12 +57,14 @@ struct TVSpotlight: Equatable {
 }
 
 extension AppModel {
+    /// The picture at `path` as it stands behind a page.
+    func backdrop(_ path: String?, from source: VerifiedServer? = nil) -> URL? {
+        artwork(path, width: TVFrame.screenWidth, aspect: MultiplexTokens.Primitive.tileStill, from: source)
+    }
+
     /// `item` as a title block and backdrop.
     func spotlight(for item: MediaItem, on source: VerifiedServer? = nil) -> TVSpotlight {
         let item = source == nil || source == server ? placed(item) : item
-        // Music has covers, not backdrops: stretched across the page they only repeat the tile.
-        let isMusic = ["artist", "album", "track"].contains(item.type)
-        let backdrop = isMusic ? item.art ?? item.grandparentArt : item.backdropPath
         let runtime = item.type == "episode" || item.type == "movie" ? item.timeLeft : nil
         let facts = item.detailFacts.map { $0 == item.runtimeLabel ? (runtime ?? $0) : $0 }
         return TVSpotlight(
@@ -72,7 +74,7 @@ extension AppModel {
             credit: item.directedBy,
             summary: item.summary,
             titleArt: artwork(item.titleArtPath, pixelWidth: Int(TVFrame.copyWidth), pixelHeight: Int(TVTitleBlock.artHeight), from: source),
-            backdrop: artwork(backdrop, width: TVFrame.screenWidth, aspect: MultiplexTokens.Primitive.tileStill, from: source)
+            backdrop: backdrop(item.backdropPath, from: source)
         )
     }
 }
@@ -139,8 +141,6 @@ struct TVScreen<Content: View>: View {
 struct TVPage<Content: View>: View {
     /// Shown until something on the page takes the stage.
     var resting: TVSpotlight?
-    /// Grids fill the page, so behind them the artwork is only a tint.
-    var isTintOnly = false
     /// The page is about one thing, whatever on it has focus.
     var isPinned = false
     @ViewBuilder let content: (TVSpotlight?) -> Content
@@ -150,7 +150,7 @@ struct TVPage<Content: View>: View {
     var body: some View {
         let shown = isPinned ? resting : stage.spotlight ?? resting
         TVScreen {
-            TVAmbient(url: shown?.backdrop, isTintOnly: isTintOnly)
+            TVAmbient(url: shown?.backdrop)
             content(shown)
         }
         .environment(stage)
@@ -175,9 +175,8 @@ struct TVPage<Content: View>: View {
 
 /// The focused item's backdrop, top right, fading into the canvas; its own color tints the rest, a
 /// little stronger toward the far corner.
-private struct TVAmbient: View {
+struct TVAmbient: View {
     let url: URL?
-    let isTintOnly: Bool
     @State private var shown: Loaded?
     @Environment(\.pictureRound) private var round
     @Environment(\.multiplexTheme) private var theme
@@ -204,7 +203,7 @@ private struct TVAmbient: View {
                         let strong = MultiplexTokens.Primitive.frameAmbientTint
                         LinearGradient(colors: [tint.opacity(strong / 3), tint.opacity(strong)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     }
-                    if !isTintOnly { picture(shown.image) }
+                    picture(shown.image)
                 }
                 .id(shown.url)
                 .transition(.opacity)
@@ -220,7 +219,7 @@ private struct TVAmbient: View {
             var next: Loaded?
             if let url {
                 if shown?.url == url { return }
-                if let image = await TVImage.load(url) { next = Loaded(url: url, image: image, color: TVImage.color(of: image)) }
+                if let image = await TVImage.load(url) { next = Loaded(url: url, image: image, color: AmbientColor(rgba: image.sample)) }
             }
             guard !Task.isCancelled, next != shown else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { shown = next }
@@ -243,22 +242,6 @@ private struct TVAmbient: View {
 }
 
 enum TVImage {
-    /// The color `image` is named by, from a copy of it a few pixels wide.
-    static func color(of image: UIImage) -> AmbientColor? {
-        let (width, height) = (32, 18)
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { bytes in
-            guard let picture = image.cgImage, let context = CGContext(
-                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            ) else { return false }
-            context.interpolationQuality = .medium
-            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        return drawn ? AmbientColor(rgba: pixels) : nil
-    }
-
     static func load(_ url: URL) async -> UIImage? {
         switch await PictureStore.shared.picture(url, pixels: url.pictureSize ?? CGSize(width: TVFrame.screenWidth, height: TVFrame.screenHeight)) {
         case let .picture(image), let .stand(image): image

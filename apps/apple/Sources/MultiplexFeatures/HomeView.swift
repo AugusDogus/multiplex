@@ -10,7 +10,6 @@ struct HomeView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         ScrollView {
@@ -27,8 +26,10 @@ struct HomeView: View {
                     MultiplexShelf("Watchlist", items: app.watchlist) { WatchlistCard(entry: $0) }
                 }
                 ForEach(app.homeHubs) { HubShelf(hub: $0) }
-                if isEmpty, !app.hasHomeAnswered || app.watch.away != nil {
-                    // Only a server that answers can say that it has nothing.
+                // Only a server that answers can say that it has nothing.
+                if isEmpty, app.watch.away != nil {
+                    PageFailure(problem: nil) { app.viewerAsks() }
+                } else if isEmpty, !app.hasHomeAnswered {
                     SkeletonShelf()
                     SkeletonShelf()
                 } else if isEmpty {
@@ -68,16 +69,9 @@ struct HomeView: View {
         app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.watchlist.isEmpty && app.homeHubs.isEmpty
     }
 
-    /// A phone asks what to do first; wider screens play straight away, like v1. A song has no place
-    /// to choose, so it always does.
+    /// Asks what to do first. A song has no place to choose, so it plays straight away.
     private func resume(_ item: MediaItem) {
-        if CardLayout.isCompact(sizeClass), !item.isShortSong {
-            app.router.sheet = .continueWatching(item)
-        } else if item.playable == nil {
-            app.open(item)
-        } else {
-            app.play(item)
-        }
+        if item.isShortSong { app.play(item) } else { app.router.sheet = .continueWatching(item) }
     }
 }
 
@@ -163,8 +157,10 @@ struct PagedGrid: View {
                 ProgressView().accessibilityLabel("Loading more")
             }
             if let failure = pages.failure {
-                LoadFailure(problem: failure) { Task { await loadMore() } } shapes: {
-                    if pages.items.isEmpty { SkeletonGrid() } else { Color.clear.frame(height: 0) }
+                if pages.items.isEmpty {
+                    PageFailure(problem: failure) { Task { await loadMore() } }
+                } else {
+                    LoadFailure(problem: failure) { Task { await loadMore() } } shapes: { Color.clear.frame(height: 0) }
                 }
             }
         }

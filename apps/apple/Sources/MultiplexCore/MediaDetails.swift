@@ -111,6 +111,19 @@ extension MediaItem {
         art ?? grandparentArt ?? posterPath
     }
 
+    /// `2010`, or `S1 · E1 · Pilot` for an episode, whose show stands above it, then the length unless that
+    /// stands apart, and how much is left.
+    public func playlistLine(withLength: Bool) -> String {
+        let own = type == "episode" ? [episodeCode, detailSubtitle] : [year.map(String.init)]
+        return (own + [withLength ? runtimeLabel : nil, timeLeft]).compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// `2010 · 98.2 MB` under a download, or `S1 · E1 · 98.2 MB`.
+    public func downloadLine(byteCount: Int64) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
+        return [episodeCode ?? year.map(String.init), size].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// `Episode 1 · 2m`, under an episode in its season's list.
     public var episodeListLabel: String {
         [index.map { "Episode \($0)" }, runtimeLabel].compactMap { $0 }.joined(separator: " · ")
