@@ -27,8 +27,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ContainedLoadingIndicator
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,15 +76,6 @@ import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.ServerChoice
 import kotlinx.coroutines.delay
 
-@Composable
-private fun Centered(content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(Multiplex.spacing.gutter),
-        verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) { content() }
-}
-
 /** A page with nothing else on it: a card with the logo, as signing in has it. */
 @Composable
 private fun LogoCard(content: @Composable ColumnScope.() -> Unit) {
@@ -110,16 +99,12 @@ private fun LogoCard(content: @Composable ColumnScope.() -> Unit) {
 
 private val CardWidth = 420.dp
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun LoadingScreen(message: String, detail: String? = null) = Centered {
-    ContainedLoadingIndicator()
-    Text(message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center)
+fun LoadingScreen(message: String, detail: String? = null) = LogoCard {
+    Text(message, style = MaterialTheme.typography.headlineSmall, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
     if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center)
+    BusySpinner(Modifier.padding(top = Multiplex.spacing.half).size(Multiplex.spacing.gutter * 2))
 }
-
-/** Share of the screen above the logo on every sign-in step, so the brand never moves between them. */
-private const val BRAND_TOP_FRACTION = 0.24f
 
 internal const val FINISH_SIGN_IN = "Finish signing in on Plex"
 internal const val OPEN_SIGN_IN = "Open Plex sign-in"
@@ -127,25 +112,14 @@ internal const val WAITING_FOR_SIGN_IN = "Waiting for Plex sign-in"
 
 /** Client-direct sign-in on Plex's own page. Against the emulator the user types the short code instead. */
 @Composable
-fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> Unit, onReturn: () -> Unit, onCancel: () -> Unit) = Column(
-    Modifier
-        .fillMaxSize()
-        .safeDrawingPadding()
-        // Short landscape screens scroll to the end of the code step.
-        .verticalScroll(rememberScrollState())
-        .padding(start = Multiplex.spacing.gutter, end = Multiplex.spacing.gutter, bottom = Multiplex.spacing.gutter)
-        .padding(top = Multiplex.viewport.height * BRAND_TOP_FRACTION),
-    verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
-    horizontalAlignment = Alignment.CenterHorizontally,
-) {
+fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> Unit, onReturn: () -> Unit, onCancel: () -> Unit) = LogoCard {
     val palette = Multiplex.palette
-    MultiplexLogo(size = Multiplex.spacing.gutter * 3, tint = palette.textPrimary, contentDescription = null)
-    Text("Welcome to Multiplex", style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
+    Text("Welcome to Multiplex", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
     when (step) {
         SignInStep.Idle, SignInStep.Requesting -> {
             val requesting = step == SignInStep.Requesting
             Text("Sign in with your Plex account to continue", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
-            Button(onClick = onStart, enabled = !requesting) {
+            Button(onClick = onStart, Modifier.fillMaxWidth(), enabled = !requesting) {
                 Box(contentAlignment = Alignment.Center) {
                     // The hidden label keeps the button's size while the spinner stands in for it.
                     Text("Sign in with Plex", Modifier.alpha(if (requesting) 0f else 1f))
@@ -158,7 +132,7 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> 
             // Whoever closed the page, or came back from it, may be signed in already.
             LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { onReturn() }
             Text(FINISH_SIGN_IN, style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
-            Button(onClick = { onOpenPage(step.page) }) { Text(OPEN_SIGN_IN) }
+            Button(onClick = { onOpenPage(step.page) }, Modifier.fillMaxWidth()) { Text(OPEN_SIGN_IN) }
             TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary)) { Text("Cancel") }
             CompositionLocalProvider(LocalContentColor provides palette.textSecondary) {
                 BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = WAITING_FOR_SIGN_IN })
@@ -173,8 +147,8 @@ fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> 
                 context.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText("Plex link code", step.code))
                 uriHandler.openUri(step.linkUrl)
-            }) {
-                Text(openLinkLabel(step.linkUrl))
+            }, Modifier.fillMaxWidth()) {
+                Text(openLinkLabel(step.linkUrl), textAlign = TextAlign.Center)
             }
             TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary)) { Text("Cancel") }
             CompositionLocalProvider(LocalContentColor provides palette.textSecondary) {

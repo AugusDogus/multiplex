@@ -7,6 +7,7 @@ import gg.multiplex.android.ui.screens.LocalCopy
 import gg.multiplex.android.ui.screens.canArrange
 import gg.multiplex.android.ui.screens.isFilmList
 import gg.multiplex.android.ui.screens.linesWith
+import gg.multiplex.android.ui.screens.rowLine
 import gg.multiplex.android.ui.screens.rowPicture
 import gg.multiplex.android.ui.screens.shortStatus
 import gg.multiplex.core.discovery.VerifiedServer
@@ -31,6 +32,12 @@ class PlaylistRowsTest {
         assertFalse(isFilmList(ItemDetails(playlist.copy(type = "collection"), listOf(film))))
         assertFalse("still loading", isFilmList(ItemDetails(playlist)))
         assertEquals("a film by its poster, an episode by its own still", listOf("/poster", "/still"), listOf(film, episode).map(::rowPicture))
+    }
+
+    @Test
+    fun `under its own name an episode has its show and number, a film its year`() {
+        assertEquals(listOf("Silo · S1 · E1", "1995"), listOf(episode, film).map(::rowLine))
+        assertEquals("a song says who it is by", "The Oscillators", rowLine(song.copy(grandparentTitle = "The Oscillators")))
     }
 
     @Test

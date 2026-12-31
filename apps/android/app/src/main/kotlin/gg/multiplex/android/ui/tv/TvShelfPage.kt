@@ -117,11 +117,13 @@ internal fun TvShelfPage(
     onRetry: (() -> Unit)? = null,
     /** Why nothing could be loaded. While the notice says so, the page keeps its skeleton. */
     error: PlexError? = null,
+    /** Whether nothing is known because the server is gone, though nothing failed. */
+    isAway: Boolean = false,
 ) {
     val cards = shelves.orEmpty().filter { it.cards.isNotEmpty() }
-    val waits = cards.isEmpty() && isSaid(error)
+    val waits = cards.isEmpty() && (isAway || isSaid(error))
     val content = when {
-        shelves == null || waits -> SkeletonRows
+        shelves == null || waits -> waitingRows(waits)
         cards.isEmpty() -> MessageRows
         else -> cards.map { it.row }
     }
@@ -143,9 +145,11 @@ internal fun TvShelfPage(
     ) {
         PageTabs(tabs)
         if (stage != null) TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)), compact = tabs != null)
-        Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
+        // A message has the whole page to itself, and stands in the middle of it.
+        val isMessage = cards.isEmpty() && shelves != null || waits && LocalTvAway.current != null
+        Box(Modifier.fillMaxSize().padding(top = if (isMessage) titleTop(tabs != null) else Tv.shelfTop)) {
             when {
-                shelves == null || waits -> TvShelvesSkeleton("Loading")
+                shelves == null || waits -> TvWaiting(waits) { Box(Modifier.padding(top = if (isMessage) Tv.shelfTop - titleTop(tabs != null) else Dp.Hairline)) { TvShelvesSkeleton("Loading") } }
                 cards.isEmpty() -> TvMessage(error?.message ?: empty, onRetry)
                 else -> TvColumn(cards.map { it.key }) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
             }

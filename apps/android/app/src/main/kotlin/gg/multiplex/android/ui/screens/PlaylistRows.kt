@@ -14,15 +14,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
@@ -65,6 +62,7 @@ import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.TileProgress
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.tokens.MultiplexAspect
@@ -86,6 +84,14 @@ internal fun BoxScope.RowPicture(item: MediaItem, aspect: MultiplexAspect, url: 
     MultiplexArtwork(url, aspect, contentDescription = null, modifier = Modifier.matchParentSize())
     item.progress?.takeIf { it > 0f }?.let { TileProgress(it, Modifier.align(Alignment.BottomCenter)) }
 }
+
+/** What stands under the title of [item] in a playlist: the show and number of an episode, the year of a film, who a song is by. */
+internal fun rowLine(item: MediaItem): String? =
+    (if (item.type == "episode") listOfNotNull(item.grandparentTitle, MediaFormat.episodeCode(item.parentIndex, item.index)) else MediaFacts.cardLines(item)).joinToString(" · ").takeIf(String::isNotBlank)
+
+/** How long [item] is, and how much of it is left or that nothing is. */
+private fun rowLength(item: MediaItem): String? =
+    listOfNotNull(lengthOf(item), timeLeft(item) ?: "Watched".takeIf { item.isWatched }).joinToString(" · ").takeIf(String::isNotBlank)
 
 /** The lines under the title of [item], the last of which ends in [extra]. */
 internal fun linesWith(item: MediaItem, extra: String?): List<String> =
@@ -248,8 +254,8 @@ private fun FilmRow(index: Int, item: MediaItem, siblings: List<MediaItem>, view
         val film = FilmHeight * scale * MultiplexTokens.Primitive.TilePoster.ratio
         Box(Modifier.width(if (stills) StillWidth * scale else film), Alignment.Center) { SmallPicture(item, if (item.type == "movie") film else StillWidth * scale) }
         Column(Modifier.weight(1f)) {
-            Text(MediaFacts.title(item), style = type.bodyLarge, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            linesWith(item, timeLeft(item) ?: lengthOf(item)).forEach { Text(it, style = type.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Text(item.title, style = type.bodyLarge, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            listOfNotNull(rowLine(item), rowLength(item)).forEach { Text(it, style = type.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
@@ -265,15 +271,7 @@ private fun FilmRow(index: Int, item: MediaItem, siblings: List<MediaItem>, view
 private fun SmallPicture(item: MediaItem, width: Dp) {
     val aspect = rowAspect(item) ?: MultiplexTokens.Primitive.TilePoster
     val url = rowPicture(item)?.let { path -> with(LocalDensity.current) { LocalImages.current.url(path, width.toPx(), (width / aspect.ratio).toPx()) } }
-    val scrim = Multiplex.darkPalette
-    Box(Modifier.width(width).aspectRatio(aspect.ratio).clip(Multiplex.tileShape)) {
-        RowPicture(item, aspect, url)
-        if (item.isWatched && item.progress == null) {
-            Box(Modifier.align(Alignment.TopEnd).padding(Multiplex.spacing.quarter / 2).background(scrim.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity), CircleShape)) {
-                Icon(Icons.Default.Check, "Watched", Modifier.size(Multiplex.spacing.gutter), tint = scrim.textPrimary)
-            }
-        }
-    }
+    Box(Modifier.width(width).aspectRatio(aspect.ratio).clip(Multiplex.tileShape)) { RowPicture(item, aspect, url) }
 }
 
 /** The end of a row that picks it up at a touch, without the long press the rest of it keeps for its menu. */

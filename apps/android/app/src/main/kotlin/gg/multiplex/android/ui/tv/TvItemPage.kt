@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
@@ -38,6 +40,7 @@ import gg.multiplex.android.ui.screens.RowPicture
 import gg.multiplex.android.ui.screens.lengthOf
 import gg.multiplex.android.ui.screens.nothingWith
 import gg.multiplex.android.ui.screens.rowAspect
+import gg.multiplex.android.ui.screens.rowLine
 import gg.multiplex.android.ui.screens.rowPicture
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
@@ -108,7 +111,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav), onKey = { event -> playKey(event, viewModel) { (details.target as? PlayState.Ready)?.let { nav.play(server, it.item, details.queueWith(it.item)) } } }) {
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabbed = false)))
         Box(Modifier.fillMaxSize().padding(top = Tv.shelfTop)) {
-            TvColumn(rows.map { it.key }) {
+            val content: LazyListScope.() -> Unit = {
                 if (actions.isNotEmpty()) item(key = ACTIONS) { TvActions(server, item, details.target, actions, watchlist, viewModel, nav, details = details) }
                 if (failed != null) {
                     item(key = RETRY) {
@@ -126,6 +129,8 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
                     item(key = "empty") { Text("Nothing in ${item.title} yet.", Modifier.padding(start = Tv.inset), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary) }
                 }
             }
+            if (tracks.isEmpty()) TvColumn(rows.map { it.key }, content = content)
+            else TvTrackColumn(rows.map { it.key }, trackHeight(tracks.first(), item), Multiplex.viewport.height - Tv.shelfTop, content)
         }
     }
 }
@@ -168,20 +173,27 @@ private fun trackRow(index: Int, track: MediaItem) = "$index:${track.ratingKey}"
 /** How tall the row of a film or an episode is, in rows of a song. */
 private const val FILM_ROWS = 1.75f
 
+@Composable
+private fun trackHeight(track: MediaItem, parent: MediaItem): Dp = when {
+    rowAspect(track) != null -> Tv.menuItem * FILM_ROWS
+    parent.type == "album" -> Tv.menuItem
+    else -> Tv.menuItem + Tv.half
+}
+
 /** A song on an album, or an entry in a playlist. Pressing it plays from there on. The names in a list start on one line, whichever of the [pictures] stands before them. */
 @Composable
 private fun TrackRow(index: Int, track: MediaItem, parent: MediaItem, server: VerifiedServer, pictures: List<MultiplexAspect?>, onPlay: () -> Unit, onOptions: () -> Unit) {
     val row = trackRow(index, track)
     val album = parent.type == "album"
     val aspect = rowAspect(track)
-    val height = Tv.menuItem * if (aspect == null) 1f else FILM_ROWS
+    val height = trackHeight(track, parent)
     TvRowItem(
         FocusSpot(row.key, row.items.single()),
-        MediaFacts.title(track),
+        track.title,
         onPlay,
-        Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(if (album || aspect != null) height else height + Tv.half).onMenuKey(onOptions),
-        detail = if (album) null else MediaFacts.cardLines(track).joinToString(" · ").takeIf(String::isNotBlank),
-        value = if (aspect == null) lengthOf(track) else timeLeft(track) ?: lengthOf(track),
+        Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(height).onMenuKey(onOptions),
+        detail = if (album) null else rowLine(track),
+        value = listOfNotNull(lengthOf(track), timeLeft(track)).joinToString(" · "),
         leading = {
             Text((if (album) track.index ?: (index + 1) else index + 1).toString(), Modifier.width(Tv.railItem), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1)
             if (aspect != null) {

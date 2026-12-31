@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.PagedItems
+import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
@@ -81,7 +82,7 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
     val width = gridTileWidth()
     val more = remember(paged) { { paged.more() } }
     val waits = isSaid(state.error, lacks = !state.done)
-    PosterGrid(onNearEnd = more) {
+    val grid = @Composable { PosterGrid(onNearEnd = more) {
         if (header != null) fullRow("header") { header() }
         items(state.items, key = { it.ratingKey }) { item ->
             ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })
@@ -89,7 +90,8 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
         if (state.loading || (waits && !state.done)) items(SKELETON_TILES) { TileSkeleton(width) }
         state.error?.takeUnless { waits }?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry) } }
         if (state.done && state.items.isEmpty()) fullRow("empty") { InlineMessage(empty) }
-    }
+    } }
+    if (waits && state.items.isEmpty()) AwayPage(grid) else grid()
 }
 
 /** Everything behind a hub's title. */

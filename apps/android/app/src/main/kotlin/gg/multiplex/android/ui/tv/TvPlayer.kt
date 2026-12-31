@@ -118,8 +118,8 @@ internal fun promptItems(prompt: PlayerPrompt, autoPlay: AutoPlay): List<String>
     else -> listOf("go")
 }
 
-/** The buttons over the scrubber. The room's comes first, or the one that makes a room of what plays. */
-internal fun playerButtons(inRoom: Boolean, canInvite: Boolean): List<String> = listOfNotNull(if (inRoom) "room" else "together".takeIf { canInvite }, "subtitles", "settings")
+/** The buttons over the scrubber. The room's is right before the settings, or the one that makes a room of what plays. */
+internal fun playerButtons(inRoom: Boolean, canInvite: Boolean): List<String> = listOfNotNull("subtitles", if (inRoom) "room" else "together".takeIf { canInvite }, "settings")
 
 /**
  * What can be focused over a video. With the controls hidden only a prompt can, so Skip Intro and

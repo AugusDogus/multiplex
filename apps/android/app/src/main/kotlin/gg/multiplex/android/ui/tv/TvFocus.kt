@@ -295,11 +295,11 @@ internal fun RevealRows(rows: List<String>, state: LazyListState) {
     }
 }
 
-/** Scrolls no further than shows the focused element, with [margin] around it. */
-internal class LeastScroll(private val margin: Float) : BringIntoViewSpec {
+/** Scrolls no further than shows the focused element, with [before] above it and [after] below. */
+internal class LeastScroll(private val before: Float, private val after: Float = before) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = when {
-        offset < margin -> offset - margin
-        offset + size + margin > containerSize -> offset + size + margin - containerSize
+        offset < before -> offset - before
+        offset + size + after > containerSize -> offset + size + after - containerSize
         else -> 0f
     }
 }

@@ -68,10 +68,11 @@ import gg.multiplex.android.ui.screens.LibrarySwitcher
 import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
+import gg.multiplex.android.ui.screens.MusicSheet
 import gg.multiplex.android.ui.screens.PLAYBACK
 import gg.multiplex.android.ui.screens.PersonPage
 import gg.multiplex.android.ui.screens.PlaybackPage
-import gg.multiplex.android.ui.screens.MusicSheet
+import gg.multiplex.android.ui.screens.ReachMessage
 import gg.multiplex.android.ui.screens.ReachNotice
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerChoices
@@ -158,7 +159,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
     val openDownloads = { nav.openLibrary(LibrarySource.Downloads) }.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Library || library != LibrarySource.Downloads) }
     val notice = @Composable { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }
 
-    CompositionLocalProvider(LocalNavigator provides nav) { PageReachScope(reach) {
+    CompositionLocalProvider(LocalNavigator provides nav, LocalAwayPage provides { ReachMessage(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }) { PageReachScope(reach) {
         Box(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
                 if (!compact) Rail(home, nav)

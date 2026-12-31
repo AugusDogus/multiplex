@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.DETAILS
 import gg.multiplex.android.ui.primitives.DetailsText
@@ -35,13 +36,13 @@ internal fun Message(message: String, onRetry: (() -> Unit)? = null) {
 /** A whole screen that could not load, or its [skeleton] while the notice over it says why. */
 @Composable
 internal fun Message(error: PlexError, onRetry: () -> Unit, skeleton: @Composable () -> Unit) {
-    if (isSaid(error)) return skeleton()
+    if (isSaid(error)) return AwayPage(skeleton)
     InTheMiddle { InlineMessage(error.message, onRetry, error.details, centered = true) }
 }
 
 /** What a page has of the screen, between its bar and what floats at the bottom. */
 @Composable
-private fun InTheMiddle(content: @Composable () -> Unit) =
+internal fun InTheMiddle(content: @Composable () -> Unit) =
     Box(Modifier.fillMaxSize().padding(LocalChromePadding.current).padding(horizontal = Multiplex.spacing.gutter), Alignment.Center) { content() }
 
 /** The same inside a screen that has other things on it. */

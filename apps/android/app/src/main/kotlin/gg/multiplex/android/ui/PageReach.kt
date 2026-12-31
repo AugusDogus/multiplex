@@ -2,6 +2,7 @@ package gg.multiplex.android.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -69,4 +70,23 @@ internal fun isServerAway(lacks: Boolean = true): Boolean {
     if (!reach.isQuiet) return false
     if (lacks) CountMissing(reach.lacks)
     return true
+}
+
+/** What a page without anything to show has in its middle while its server is gone, in place of the notice. */
+internal val LocalAwayPage = compositionLocalOf<(@Composable () -> Unit)?> { null }
+
+/** A page that has nothing but its [skeleton] to show. Once its server is known to be gone, it says so in its middle. */
+@Composable
+internal fun AwayPage(skeleton: @Composable () -> Unit) {
+    val away = LocalAwayPage.current
+    val reach = LocalPageReach.current
+    if (away == null || reach.reaching == null) return skeleton()
+    LacksAll(reach.lacks)
+    away()
+}
+
+@Composable
+internal fun LacksAll(missing: Missing) = DisposableEffect(missing) {
+    missing.whole++
+    onDispose { missing.whole-- }
 }

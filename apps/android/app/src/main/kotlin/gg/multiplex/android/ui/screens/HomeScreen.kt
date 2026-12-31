@@ -27,6 +27,7 @@ import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.Watchlist
+import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
@@ -103,7 +104,7 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         onDispose {}
     }
     if (rows.isEmpty()) {
-        if (isServerAway()) return Shelves()
+        if (isServerAway()) return AwayPage { Shelves() }
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
         return
     }
