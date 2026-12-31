@@ -360,12 +360,13 @@ void mpx_ui_progress(MpxUi *ui, MpxRect track, uint32_t done, uint32_t total) {
 
 /* ---- Artwork ------------------------------------------------------------- */
 
-static uint32_t hash_path(const char *path, int16_t w, int16_t h) {
+static uint32_t hash_path(const char *path, MpxArtForm form, int16_t w, int16_t h) {
   uint32_t hash = UINT32_C(2166136261);
   for (const char *p = path; *p != '\0'; ++p)
     hash = (hash ^ (uint8_t)*p) * UINT32_C(16777619);
   hash = (hash ^ (uint32_t)w) * UINT32_C(16777619);
   hash = (hash ^ (uint32_t)h) * UINT32_C(16777619);
+  hash = (hash ^ (uint32_t)form) * UINT32_C(16777619);
   return hash != 0u ? hash : 1u;
 }
 
@@ -373,7 +374,7 @@ static uint32_t hash_path(const char *path, int16_t w, int16_t h) {
 static const MpxArtSlot *find_picture(MpxUi *ui, const char *path, MpxArtForm form,
                                       int16_t w, int16_t h, uint32_t *id) {
   MpxApp *app = ui->app;
-  uint32_t hash = hash_path(path, w, h);
+  uint32_t hash = hash_path(path, form, w, h);
   for (size_t i = 0u; i < mpx_app_art_slots(app->tier); ++i) {
     MpxArtSlot *slot = &app->art[i];
     if (slot->hash != hash)
@@ -396,13 +397,8 @@ static const MpxArtSlot *find_picture(MpxUi *ui, const char *path, MpxArtForm fo
   return NULL;
 }
 
-static const MpxArtSlot *find_art(MpxUi *ui, const char *path, int16_t w,
-                                  int16_t h, uint32_t *id) {
-  return find_picture(ui, path, MPX_ART_FILLS, w, h, id);
-}
-
-static uint32_t art_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
-                       uint32_t *rgb) {
+static uint32_t art_id_as(MpxUi *ui, const char *path, MpxArtForm form, int16_t w,
+                          int16_t h, uint32_t *rgb) {
   if (path == NULL || path[0] == '\0')
     return 0u;
   uint32_t id = 0u;
@@ -411,12 +407,27 @@ static uint32_t art_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
       id = id * 10u + (uint32_t)(*p - '0');
     return id;
   }
-  const MpxArtSlot *slot = find_art(ui, path, w, h, &id);
+  const MpxArtSlot *slot = find_picture(ui, path, form, w, h, &id);
   if (slot == NULL || !slot->ready)
     return 0u;
   if (rgb != NULL)
     *rgb = slot->rgb;
   return id;
+}
+
+static uint32_t art_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
+                       uint32_t *rgb) {
+  return art_id_as(ui, path, MPX_ART_FILLS, w, h, rgb);
+}
+
+/* A mosaic of what is in a library or a playlist is busy behind a page, and a wash
+ * of its colors is not. Any other picture stays sharp. */
+static uint32_t backdrop_id(MpxUi *ui, const char *path, int16_t w, int16_t h,
+                            uint32_t *rgb) {
+  return art_id_as(ui, path,
+                   strstr(path, "/composite/") != NULL ? MPX_ART_BLURRED
+                                                       : MPX_ART_FILLS,
+                   w, h, rgb);
 }
 
 /* The server has no picture, or the one it named did not load. */
@@ -426,7 +437,8 @@ static bool art_missing(MpxUi *ui, const char *path, MpxRect ask) {
     return true;
   if (path[0] == '#')
     return false;
-  const MpxArtSlot *slot = find_art(ui, path, ask.w, ask.h, &id);
+  const MpxArtSlot *slot =
+      find_picture(ui, path, MPX_ART_FILLS, ask.w, ask.h, &id);
   return slot != NULL && !slot->ready;
 }
 
@@ -557,9 +569,9 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
   const int16_t ask_w = ui->sd ? 240 : ui->glass ? 960 : 640;
   const int16_t ask_h = ui->sd ? 136 : ui->glass ? 540 : 360;
   uint32_t rgb = 0u, last_rgb = 0u;
-  uint32_t id = art_id(ui, app->ambient, ask_w, ask_h, &rgb);
+  uint32_t id = backdrop_id(ui, app->ambient, ask_w, ask_h, &rgb);
   uint32_t last =
-      ui->glass ? art_id(ui, app->ambient_last, ask_w, ask_h, &last_rgb) : 0u;
+      ui->glass ? backdrop_id(ui, app->ambient_last, ask_w, ask_h, &last_rgb) : 0u;
   uint32_t t = (uint32_t)MPX_Q16_ONE;
   if (ui->glass && app->now_ms - app->ambient_ms < MPX_MOTION_SHEET_MS)
     t = (uint32_t)((app->now_ms - app->ambient_ms) * MPX_Q16_ONE /
@@ -1049,7 +1061,9 @@ static void tile_category(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
   else
     mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
                 ui->radius);
-  if (item != NULL)
+  /* The page may end above its name. */
+  const int16_t end = ui->sd ? ui->floor : (int16_t)(ui->hint_y - mpx_ui_px(ui, 6));
+  if (item != NULL && r.y + (r.h + mpx_ui_line(ui->font.title)) / 2 <= end)
     mpx_ui_text(ui, (MpxRect){(int16_t)(r.x + 6), r.y, (int16_t)(r.w - 12), r.h},
                 item->title, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
                 MPX_ALIGN_CENTER);
@@ -1057,6 +1071,8 @@ static void tile_category(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
 
 /* How far something was watched, along the bottom edge of its picture. */
 void mpx_ui_tile_progress(MpxUi *ui, MpxRect r, int16_t radius, uint32_t pct) {
+  if (ui->sd)
+    radius = 0; /* A round corner is one line high, which flickers on a CRT. */
   const int16_t h = ui->sd ? 4 : mpx_ui_px(ui, 8);
   const uint8_t flags = past_safe(ui, r) ? (uint8_t)MPX_DRAW_FLAG_FULL_BLEED
                                          : (uint8_t)MPX_DRAW_FLAG_NONE;

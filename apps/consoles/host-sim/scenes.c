@@ -176,6 +176,17 @@ static void library_letters(MpxApp *app) {
   rest(app);
 }
 
+/* The letters over the brightest backdrop. */
+static void library_letters_light(MpxApp *app) {
+  library_grid(app);
+  for (size_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i)
+    strcpy(app->grid.items[i].art, "#1199");
+  for (int i = 0; i < 6; ++i)
+    press(app, MPX_BTN_RIGHT);
+  rest(app);
+  rest(app);
+}
+
 static void library_categories(MpxApp *app) {
   static const char *const names[] = {"Action",      "Adventure", "Animation",
                                       "Comedy",      "Crime",     "Documentary",
@@ -1520,6 +1531,7 @@ const Scene scenes[] = {
     {"pin-refused", pin_refused},
     {"library", library_grid},
     {"library-letters", library_letters},
+    {"library-letters-light", library_letters_light},
     {"categories", library_categories},
     {"movie", movie_page},
     {"movie-cast", movie_cast},

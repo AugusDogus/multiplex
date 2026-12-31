@@ -489,10 +489,13 @@ static MpxStatus fetch_jpeg(MpxPlexClient *c, const char *path, const char *how,
 }
 
 MpxStatus mpx_plex_fetch_artwork(MpxPlexClient *c, const char *path,
-                                 bool logo, uint32_t width, uint32_t height,
-                                 uint8_t *out_buf, size_t cap,
+                                 MpxArtForm form, uint32_t width,
+                                 uint32_t height, uint8_t *out_buf, size_t cap,
                                  size_t *out_len) {
-  if (logo)
+  if (form == MPX_ART_BLURRED)
+    return fetch_picture(c, path, "&minSize=1&upscale=1&format=jpg&blur=100", width,
+                         height, out_buf, cap, out_len);
+  if (form != MPX_ART_FILLS)
     return fetch_picture(c, path, "&upscale=1&format=png", width, height, out_buf,
                          cap, out_len);
   return fetch_jpeg(c, path, "&minSize=1&upscale=1&format=jpg",

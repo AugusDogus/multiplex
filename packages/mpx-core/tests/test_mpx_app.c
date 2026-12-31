@@ -4131,6 +4131,29 @@ static void expect_backdrop(const char *path, const char *where) {
          where, path, app.ambient);
 }
 
+/* A mosaic is a wash of its colors behind a page, and sharp on a tile. */
+static void test_mosaic_backdrop(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    static const char mosaic[] = "/playlists/42/composite/17";
+    MpxCatalogItem item = title(MPX_ITEM_PLAYLIST, "42", "Friday");
+    strcpy(item.thumb, mosaic);
+    fill(&app.home[0], "Playlists", "/r", &item, 1u);
+    app.home[0].list.shape = MPX_SHAPE_ALBUM;
+    app.home_count = 1u;
+    wait_ms(16u);
+    wait_ms(400u);
+    render("a playlist on a shelf");
+    unsigned blurred = 0u, sharp = 0u;
+    for (size_t i = 0u; i < app.want_count; ++i)
+      if (!strcmp(app.wants[i].path, mosaic))
+        ++*(app.wants[i].form == MPX_ART_BLURRED ? &blurred : &sharp);
+    EXPECT(blurred == 1u && sharp == 1u,
+           "blurred behind the page, sharp on its tile: %u and %u, tier %u", blurred,
+           sharp, (unsigned)tiers[t]);
+  }
+}
+
 /* Every page has a picture of what it is about, or of its focused tile. */
 static void test_backdrops(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
@@ -5908,6 +5931,7 @@ int main(void) {
   test_collection_page();
   test_film_list();
   test_backdrops();
+  test_mosaic_backdrop();
   test_continue_watching();
   test_channel_logos();
   test_collection_of_shows();

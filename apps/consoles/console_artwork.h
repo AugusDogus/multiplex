@@ -249,13 +249,13 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   size_t len = 0u;
   MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba)
                      ? MPX_ERR_CAPACITY
-                     : mpx_plex_fetch_artwork(plex, want.path, want.form != MPX_ART_FILLS, want.w,
+                     : mpx_plex_fetch_artwork(plex, want.path, want.form, want.w,
                                               want.h, plex->io_buf, plex->io_cap,
                                               &len);
   if (st == MPX_ERR_CANCELLED)
     return;
   bool dark = false, clear = false;
-  if (st == MPX_OK && want.form != MPX_ART_FILLS) {
+  if (st == MPX_OK && (want.form == MPX_ART_TITLE || want.form == MPX_ART_CHANNEL)) {
     st = mpx_png_decode_rgba(plex->io_buf, len, art->rgba, sizeof(art->rgba),
                              want.w, want.h, &w, &h);
     const size_t pixels = st == MPX_OK ? (size_t)w * h : 0u;

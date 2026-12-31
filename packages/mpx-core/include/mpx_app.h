@@ -553,6 +553,7 @@ typedef struct MpxArtSlot {
 
 typedef enum MpxArtForm {
   MPX_ART_FILLS = 0, /* Cut to exactly that size. */
+  MPX_ART_BLURRED,   /* The same, as a soft wash of its colors. */
   MPX_ART_TITLE,     /* A title's logo: whole, within that size, on a clear
                       * background, and refused when it is dark. */
   MPX_ART_CHANNEL    /* A channel's, which may be dark and may be opaque. */
