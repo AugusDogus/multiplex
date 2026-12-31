@@ -381,7 +381,7 @@ static MpxStatus home_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   const bool stale = app->home_stale;
   switch (ld->stage) {
   case MPX_HOME_HUBS:
-    st = mpx_plex_load_hubs(c, "/hubs", ld->hubs, MPX_APP_HOME_SHELVES,
+    st = mpx_plex_load_hubs(c, "/hubs", false, ld->hubs, MPX_APP_HOME_SHELVES,
                             &ld->hub_count);
     ld->hub_next = 0u;
     if (st == MPX_OK)
@@ -475,6 +475,8 @@ static MpxStatus load_tabs(MpxPlexClient *c, MpxApp *app) {
   for (size_t i = 0u; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
     char path[128];
     uint32_t total = 0u;
+    if (lib->type == MPX_ITEM_PHOTO && tabs[i].tab != MPX_TAB_CATEGORIES)
+      continue; /* What those hold has no page here. */
     size_t len = 0u;
     /* The one %s of each format, without a non-literal format string. */
     const char *mark = strstr(tabs[i].format, "%s");
@@ -519,13 +521,15 @@ static MpxStatus load_recommended(MpxPlexClient *c, MpxApp *app) {
   size_t count = 0u;
   char path[64];
   snprintf(path, sizeof(path), "/hubs/sections/%s", lib->key);
-  MpxStatus st = mpx_plex_load_hubs(c, path, hubs, MPX_APP_PAGE_SHELVES, &count);
+  MpxStatus st = mpx_plex_load_hubs(c, path, lib->type == MPX_ITEM_PHOTO, hubs,
+                                    MPX_APP_PAGE_SHELVES, &count);
   if (st != MPX_OK)
     return st;
   for (size_t i = 0u; i < count; ++i) {
     MpxShelf *shelf =
         open_shelf(&app->shelves[i], hubs[i].title,
-                   hubs[i].music || lib->type == MPX_ITEM_ARTIST ? MPX_SHAPE_ALBUM
+                   hubs[i].photos                                ? MPX_SHAPE_PHOTO
+                   : hubs[i].music || lib->type == MPX_ITEM_ARTIST ? MPX_SHAPE_ALBUM
                    : hubs[i].resumes ? MPX_SHAPE_STILL
                                      : MPX_SHAPE_POSTER,
                    MPX_SOURCE_SERVER, hubs[i].key);

@@ -576,7 +576,7 @@ static bool holds_rows(bool xml, MpxStrSlice hub) {
              : number(xml, hub, "size") > 0;
 }
 
-MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
+MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path, bool photos,
                              MpxPlexHub *hubs, size_t cap, size_t *out_count) {
   if (!c || !path || !hubs || !cap || !out_count)
     return MPX_ERR_INVALID_ARG;
@@ -600,15 +600,16 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path,
     char type[16], id[64];
     read_text(arr.xml, obj, "type", type, sizeof(type));
     read_text(arr.xml, obj, "hubIdentifier", id, sizeof(id));
-    /* "mixed" hubs hold movies and shows. Photo hubs do not. */
+    /* "mixed" hubs hold movies and shows. */
     if (!holds_rows(arr.xml, obj) ||
         (strcmp(type, "mixed") && type_of(type) == MPX_ITEM_UNKNOWN) ||
-        is_photo(type_of(type)))
+        (is_photo(type_of(type)) && !photos))
       continue;
     MpxPlexHub hub = {.resumes = strstr(id, "continue") != NULL ||
                                  strstr(id, "inprogress") != NULL ||
                                  strstr(id, "ondeck") != NULL,
-                      .music = is_music(type_of(type))};
+                      .music = is_music(type_of(type)),
+                      .photos = is_photo(type_of(type))};
     char key[sizeof(hub.key) + 1];
     read_text(arr.xml, obj, "key", key, sizeof(key));
     read_text(arr.xml, obj, "title", hub.title, sizeof(hub.title));

@@ -526,7 +526,7 @@ static bool finds_collection(void) {
 }
 static bool lists_collection(void) {
   return app()->screen == MPX_SCREEN_LIST && says("Sci-Fi Classics") &&
-         says("2 items \xC2\xB7 4m") && app()->grid.list.total == 2u;
+         says("2 items") && says("4m") && app()->grid.list.total == 2u;
 }
 
 static void choose_row(const char *label) {
@@ -554,7 +554,6 @@ static void journey_filters(void) {
   open_grid(0u);
   const uint32_t all = app()->grid.list.total;
   press(MPX_BTN_UP);
-  press(MPX_BTN_RIGHT);
   press(MPX_BTN_ACCEPT);
   eventually(offers_decade, "the filters its server offers");
   choose_row("Decade");
@@ -1155,7 +1154,11 @@ static void journey_book(void) {
   while (!app()->on_song)
     press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
-  CHECK(says("1:30:00"), "with its length in hours");
+  char rest[24] = "-";
+  (void)mpx_format_clock(5400000u - app()->player_pos_ms, rest + 1,
+                         sizeof(rest) - 1u);
+  CHECK(app()->player_dur_ms == 5400000u && says(rest),
+        "with how much is left of its hour and a half: %s", rest);
   press(MPX_BTN_BACK);
   while (app()->on_song || app()->grid.list.focus > 0u)
     press(MPX_BTN_UP);
@@ -1505,10 +1508,17 @@ static bool on_guide(void) {
   return app()->screen == MPX_SCREEN_GUIDE && !tuning();
 }
 static bool behind_live(void) { return says(" behind live"); }
-static bool says_live(void) { return says("Live") && !behind_live(); }
+static bool says_live(void) { return says("LIVE") && !behind_live(); }
 
+static bool on_photo_shelf(void) {
+  return app()->screen == MPX_SCREEN_LIBRARY && app()->tab == MPX_TAB_RECOMMENDED &&
+         app()->shelf_count > 0u && app()->shelves[0].list.load == MPX_LOAD_READY &&
+         mpx_app_focused_item(app()) != NULL;
+}
 static bool on_photos(void) {
-  return app()->screen == MPX_SCREEN_LIST && app()->grid.list.load == MPX_LOAD_READY;
+  return (app()->screen == MPX_SCREEN_LIST ||
+          (app()->screen == MPX_SCREEN_LIBRARY && app()->tab == MPX_TAB_LIBRARY)) &&
+         app()->grid.list.load == MPX_LOAD_READY;
 }
 static bool photo_ready(void) {
   return app()->screen == MPX_SCREEN_PHOTO &&
@@ -1522,7 +1532,17 @@ static void journey_photos(void) {
   while (app()->libraries[library].type != MPX_ITEM_PHOTO)
     ++library;
   mpx_nav_open_library(app(), library);
+  eventually(on_photo_shelf, "what was added lately");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(photo_ready, "a photo of a shelf fills the screen");
+  press(MPX_BTN_BACK);
+  eventually(on_photo_shelf, "Back to the shelf");
+  CHECK(app()->shelves[0].list.focus == 1u, "on that photo");
+  press(MPX_BTN_R1);
   eventually(on_photos, "its albums");
+  while (app()->row < 2u)
+    press(MPX_BTN_DOWN);
   CHECK(app()->grid.list.total == 4u,
         "a video and an album lie between two photos");
   press(MPX_BTN_ACCEPT);
@@ -1538,7 +1558,12 @@ static void journey_photos(void) {
   press(MPX_BTN_ACCEPT);
   eventually(on_photos, "what is in it");
   const uint32_t photos = app()->grid.list.total;
-  CHECK(photos == 3u, "%u in it", (unsigned)photos);
+  CHECK(photos == 3u && app()->row == 0u && says("Play"), "%u in it, under Play",
+        (unsigned)photos);
+  press(MPX_BTN_ACCEPT);
+  eventually(photo_ready, "which shows the first photo");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_DOWN);
   press(MPX_BTN_ACCEPT);
   eventually(photo_ready, "a photo fills the screen");
   CHECK(says("1 of 2"), "with its number");

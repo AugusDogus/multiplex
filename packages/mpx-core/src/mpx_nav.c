@@ -110,6 +110,8 @@ static int32_t shelf_step(const MpxApp *app, const MpxList *list,
   if (list->shape == MPX_SHAPE_STILL)
     w = (int32_t)MPX_FRAME_STILL_WIDTH_PX * m.viewport.h /
         (int32_t)MPX_TIER2_LOGICAL_H;
+  else if (list->shape == MPX_SHAPE_PHOTO)
+    w = m.poster_w * 3 / 2;
   else if (list->shape == MPX_SHAPE_AVATAR)
     w = (int32_t)MPX_FRAME_AVATAR_PX * m.viewport.h /
         (int32_t)MPX_TIER2_LOGICAL_H;
@@ -249,10 +251,11 @@ static void add_filters(const MpxApp *app, char *path, size_t cap) {
 
 /* What every server can do, until this one says what else it can. */
 static void plain_filters(MpxApp *app) {
-  const bool show = app->libraries[app->library].type == MPX_ITEM_SHOW;
+  const MpxItemType type = app->libraries[app->library].type;
+  const bool show = type == MPX_ITEM_SHOW, photos = type == MPX_ITEM_PHOTO;
   app->filter_count = 0u;
-  app->filters_load = MPX_LOAD_WANTED;
-  if (app->libraries[app->library].type == MPX_ITEM_ARTIST)
+  app->filters_load = photos ? MPX_LOAD_READY : MPX_LOAD_WANTED;
+  if (type == MPX_ITEM_ARTIST || photos)
     return; /* Nobody marks music as watched. */
   app->filters[0] = (MpxFilter){.title = "Unwatched", .flag = true};
   mpx_copy_text(app->filters[0].name, sizeof(app->filters[0].name),
@@ -264,19 +267,23 @@ void mpx_nav_reload_grid(MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->library];
   const unsigned type = mpx_item_type_number(lib->type);
   const MpxTileShape shape = shape_of(lib->type);
-  char path[224];
+  /* Albums and photos side by side, as they lie in its folders. */
+  const bool photos = lib->type == MPX_ITEM_PHOTO;
+  char path[224], of_type[16] = "";
+  if (!photos)
+    snprintf(of_type, sizeof(of_type), "type=%u&", type);
   app->letters_load = MPX_LOAD_IDLE;
   app->letter_count = 0u;
   switch (app->tab) {
   case MPX_TAB_LIBRARY:
-    snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&sort=%s",
-             lib->key, type,
+    snprintf(path, sizeof(path), "/library/sections/%s/all?%ssort=%s",
+             lib->key, of_type,
              sort_queries[app->sort % (sizeof(sort_queries) /
                                        sizeof(sort_queries[0]))]
                          [app->sort_back]);
     add_filters(app, path, sizeof(path));
     grid_open(app, path, lib->title, shape, lib->type);
-    if (app->sort == 0u && !app->sort_back && !mpx_app_filtered(app))
+    if (app->sort == 0u && !app->sort_back && !mpx_app_filtered(app) && !photos)
       app->letters_load = MPX_LOAD_WANTED;
     break;
   case MPX_TAB_COLLECTIONS:
@@ -710,14 +717,6 @@ void mpx_nav_open_library(MpxApp *app, uint16_t library) {
     return;
   app->stack_depth = 0u;
   app->library = library;
-  if (app->libraries[library].type == MPX_ITEM_PHOTO) {
-    /* Albums and photos side by side, as they lie in its folders. */
-    char path[224];
-    snprintf(path, sizeof(path), "/library/sections/%s/all?sort=titleSort",
-             app->libraries[library].key);
-    mpx_nav_open_list(app, path, app->libraries[library].title, MPX_ITEM_PHOTO);
-    return;
-  }
   app->sort = 0u;
   plain_filters(app);
   app->sort_back = false;
@@ -825,6 +824,29 @@ static void play_here(MpxApp *app) {
   mpx_app_play_songs(app, list, shelf->items, list->focus);
 }
 
+/* The focused photo, with those around it. The page of one looks through the grid,
+ * so a shelf becomes that. */
+static void open_photo(MpxApp *app) {
+  const MpxList *from = focused_list(app);
+  if (from == NULL || from == &app->grid.list) {
+    mpx_photo_open(app);
+    return;
+  }
+  const MpxShelf *shelf = &app->shelves[app->row - 1u];
+  const uint32_t focus = from->focus, total = from->total;
+  char path[sizeof(from->path)];
+  mpx_copy_text(path, sizeof(path), from->path);
+  grid_open(app, path, from->heading, MPX_SHAPE_PHOTO, MPX_ITEM_PHOTO);
+  for (uint32_t i = 0u; i < MPX_APP_SHELF_ITEMS; ++i)
+    if (shelf->items[i].slot > 0u && shelf->items[i].slot <= total)
+      mpx_list_put(&app->grid.list, app->grid.items, shelf->items[i].slot - 1u,
+                   &shelf->items[i]);
+  app->grid.list.total = total;
+  app->grid.list.load = MPX_LOAD_READY;
+  app->grid.list.focus = focus;
+  mpx_photo_open(app);
+}
+
 void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   if (app == NULL || item == NULL)
     return;
@@ -872,10 +894,14 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
       return;
     }
     mpx_nav_push(app);
-    snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&genre=%s",
-             app->libraries[app->library].key,
-             mpx_item_type_number(app->libraries[app->library].type),
-             picked.rating_key);
+    if (app->libraries[app->library].type == MPX_ITEM_PHOTO)
+      snprintf(path, sizeof(path), "/library/sections/%s/all?genre=%s",
+               app->libraries[app->library].key, picked.rating_key);
+    else
+      snprintf(path, sizeof(path), "/library/sections/%s/all?type=%u&genre=%s",
+               app->libraries[app->library].key,
+               mpx_item_type_number(app->libraries[app->library].type),
+               picked.rating_key);
     mpx_nav_open_list(app, path, picked.title,
                       app->libraries[app->library].type);
     return;
@@ -884,7 +910,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
                 picked.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_ALBUM : MPX_ITEM_MOVIE);
     return;
   case MPX_ITEM_PHOTO:
-    mpx_photo_open(app);
+    open_photo(app);
     return;
   case MPX_ITEM_PHOTO_ALBUM:
     open_titles(app, &picked, MPX_ITEM_PHOTO);
@@ -976,6 +1002,10 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
   switch (action) {
   case MPX_ACTION_PLAY:
   case MPX_ACTION_ROOM:
+    if (item->type == MPX_ITEM_PHOTO) {
+      mpx_app_open_item(app, item);
+      return;
+    }
     if (item->type == MPX_ITEM_TRACK) {
       play_here(app);
       return;
@@ -1060,10 +1090,6 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
     screen = app->stack[0].screen;
     library = app->stack[0].library;
   }
-  /* The one page of a photo library is a list. */
-  if (screen == MPX_SCREEN_LIST && library < app->library_count &&
-      app->libraries[library].type == MPX_ITEM_PHOTO)
-    screen = MPX_SCREEN_LIBRARY;
   for (size_t i = 0u; i < n; ++i) {
     /* A library that is not in the menu is one of all of them. */
     if (rows[i].kind == MPX_MENU_HOME ||

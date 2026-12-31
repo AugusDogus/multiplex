@@ -1778,8 +1778,15 @@ static void test_library(void) {
           "partly watched again");
     reload_home();
     focus_title(&g_a, continue_heading, "101");
+    /* A started title is marked unwatched on its own page. */
+    if (i == 0u) {
+      press(&g_a, MPX_BTN_ACCEPT);
+      settle();
+    }
     press(&g_a, MPX_BTN_MENU);
     choose_option(i ? "Remove from Continue Watching" : "Mark Unwatched");
+    if (i == 0u)
+      press(&g_a, MPX_BTN_BACK);
     CHECK(shelf_named(app, continue_heading) == app->home_count,
           "Home drops it at once");
     reload_home();

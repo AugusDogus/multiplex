@@ -139,7 +139,7 @@ static MpxStatus read_libraries(MpxPlexClient *c, char *keys) {
 static MpxStatus read_hubs(MpxPlexClient *c, char *keys) {
   static MpxPlexHub hubs[8];
   size_t count = 0;
-  const MpxStatus st = mpx_plex_load_hubs(c, "/list", hubs, 8, &count);
+  const MpxStatus st = mpx_plex_load_hubs(c, "/list", false, hubs, 8, &count);
   for (size_t i = 0; st == MPX_OK && i < count; ++i)
     add(keys, hubs[i].key + 1);
   return st;

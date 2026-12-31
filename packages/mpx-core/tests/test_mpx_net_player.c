@@ -3282,11 +3282,11 @@ static void test_live_pms_quirks(void) {
   OK(mpx_plex_fetch_rows(&c, MPX_SOURCE_SERVER, "/library/sections/1/all?type=1",
                          MPX_ITEM_MOVIE, 0, 1, &row, 1, &count, &total));
   assert(count == 1 && total == 1 && !strcmp(row.rating_key, "383633") &&
-         !strcmp(row.subtitle, "1957 \xC2\xB7 1h 37m"));
+         !strcmp(row.subtitle, "1957"));
   OK(mpx_plex_fetch_rows(&c, MPX_SOURCE_SERVER, "/library/sections/2/all?type=4",
                          MPX_ITEM_EPISODE, 0, 1, &row, 1, &count, &total));
   assert(count == 1 && !strcmp(row.show_title, "Silo") &&
-         !strcmp(row.subtitle, "S1 \xC2\xB7 E1 \xC2\xB7 45m"));
+         !strcmp(row.subtitle, "S1 \xC2\xB7 E1"));
   MpxMediaHal media = {.ctx = &state,
                        .open_stream = fake_media_open_count,
                        .play = fake_media_play_ok};

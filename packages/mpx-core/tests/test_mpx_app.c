@@ -4006,6 +4006,247 @@ static size_t lit(void) {
   return n;
 }
 
+/* What a playlist of films and episodes says, one under another. */
+static void test_film_list(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem in[12];
+    for (size_t i = 0u; i < 12u; ++i) {
+      in[i] = title(MPX_ITEM_MOVIE, "1", "Afterglow");
+      snprintf(in[i].rating_key, sizeof(in[i].rating_key), "f%u", (unsigned)i);
+      snprintf(in[i].title, sizeof(in[i].title), "Film %u", (unsigned)i + 1u);
+      strcpy(in[i].subtitle, "2010");
+      strcpy(in[i].poster, "/poster");
+      in[i].duration_ms = 900000u;
+    }
+    in[1].view_offset_ms = 300000u;
+    in[1].progress_pct = 33u;
+    in[2] = title(MPX_ITEM_EPISODE, "e1", "Low Water");
+    strcpy(in[2].show_title, "Tideline");
+    strcpy(in[2].subtitle, "S1 \xC2\xB7 E2");
+    strcpy(in[2].thumb, "/still");
+    in[2].duration_ms = 120000u;
+    MpxCatalogItem of = title(MPX_ITEM_PLAYLIST, "70", "Friday Night");
+    of.kind = MPX_MEDIA_MOVIE;
+    strcpy(of.thumb, "/composite");
+    mpx_app_open_item(&app, &of);
+    fill_list(in, 12u);
+    render("a playlist of films");
+    EXPECT(app.screen == MPX_SCREEN_ALBUM && says("1") && says("Film 1") &&
+               says("2010") && says("15m") && says("2") && says("10m left"),
+           "number, title, year, length and how much is left, tier %u",
+           (unsigned)tiers[t]);
+    EXPECT(says("Tideline") && says("Low Water \xC2\xB7 S1 \xC2\xB7 E2"),
+           "an episode by its show, tier %u", (unsigned)tiers[t]);
+    bool poster = false, still = false;
+    for (size_t i = 0u; i < app.want_count; ++i) {
+      poster = poster || (!strcmp(app.wants[i].path, "/poster") &&
+                          app.wants[i].w < app.wants[i].h && app.wants[i].h <= 96u);
+      still = still || (!strcmp(app.wants[i].path, "/still") &&
+                        app.wants[i].w > app.wants[i].h);
+    }
+    EXPECT(poster && still, "with a small poster, and a still for an episode");
+    wait_ms(400u);
+    EXPECT(!strcmp(app.ambient, "/composite"), "its own picture behind it");
+    for (int i = 0; i < 12; ++i)
+      press(MPX_BTN_DOWN);
+    render("the end of the playlist");
+    EXPECT(app.grid.list.focus == 11u && says("Film 12"),
+           "Down reaches the last of them");
+    press(MPX_BTN_PLAY_PAUSE);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && !strcmp(app.playing.title, "Film 12"),
+           "Play plays that one at once");
+    mpx_app_stop_player(&app);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_DETAIL && !strcmp(app.item.title, "Film 12"),
+           "and a press opens it");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_ALBUM && app.grid.list.focus == 11u,
+           "with Back to where it was");
+  }
+}
+
+/* Whether the backdrop, once it has settled, is this picture, and is drawn. */
+static void expect_backdrop(const char *path, const char *where) {
+  wait_ms(16u);
+  wait_ms(400u);
+  wait_ms(400u);
+  render(where);
+  bool drawn = false;
+  const uint32_t id = (uint32_t)strtoul(path + 1, NULL, 10);
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    drawn = drawn || (list.cmds[i].type == MPX_DRAW_TEXTURE_QUAD &&
+                      list.cmds[i].layer == 0u &&
+                      list.cmds[i].data.texture_quad.texture_id == id);
+  EXPECT(!strcmp(app.ambient, path) && drawn, "%s has '%s' behind it, not '%s'",
+         where, path, app.ambient);
+}
+
+/* Every page has a picture of what it is about, or of its focused tile. */
+static void test_backdrops(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    strcpy(app.libraries[0].art, "#11");
+    strcpy(app.libraries[1].art, "#12");
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_LIBRARIES);
+    expect_backdrop("#11", "All Libraries");
+    press(MPX_BTN_RIGHT);
+    expect_backdrop("#12", "All Libraries, on the second");
+
+    static const struct {
+      MpxLibraryTab tab;
+      MpxItemType type;
+    } tabs[] = {{MPX_TAB_LIBRARY, MPX_ITEM_MOVIE},
+                {MPX_TAB_COLLECTIONS, MPX_ITEM_COLLECTION},
+                {MPX_TAB_PLAYLISTS, MPX_ITEM_PLAYLIST},
+                {MPX_TAB_CATEGORIES, MPX_ITEM_CATEGORY}};
+    for (size_t i = 0u; i < 4u; ++i) {
+      start_live(tiers[t]);
+      mpx_nav_open_library(&app, 0u);
+      app.tab_mask = 31u;
+      mpx_nav_set_tab(&app, (uint8_t)tabs[i].tab);
+      app.row = 0u;
+      MpxCatalogItem in[2] = {title(tabs[i].type, "1", "One"),
+                              title(tabs[i].type, "2", "Two")};
+      /* A category has only what the server puts on its tile. */
+      strcpy(in[0].thumb, "#21");
+      strcpy(in[1].thumb, "#22");
+      fill_list(in, 2u);
+      expect_backdrop("#21", "a tab with focus on it, of its first tile");
+      app.row = 2u;
+      press(MPX_BTN_RIGHT);
+      expect_backdrop("#22", "the focused tile");
+      app.row = 0u;
+      expect_backdrop("#22", "and still that one, with focus back on the tabs");
+    }
+
+    start_live(tiers[t]);
+    MpxCatalogItem of = title(MPX_ITEM_ALBUM, "80", "Signals");
+    of.kind = MPX_MEDIA_MUSIC;
+    strcpy(of.thumb, "#31");
+    strcpy(of.poster, "#31");
+    mpx_app_open_item(&app, &of);
+    expect_backdrop("#31", "an album");
+    MpxCatalogItem song = title(MPX_ITEM_TRACK, "s1", "Slow Envelope");
+    song.kind = MPX_MEDIA_MUSIC;
+    strcpy(song.thumb, "#32");
+    fill_list(&song, 1u);
+    press(MPX_BTN_PLAY_PAUSE);
+    mpx_music_open(&app);
+    expect_backdrop("#32", "the song that plays");
+
+    start_live(tiers[t]);
+    of = title(MPX_ITEM_ARTIST, "81", "The Oscillators");
+    of.kind = MPX_MEDIA_MUSIC;
+    strcpy(of.poster, "#33");
+    mpx_app_open_item(&app, &of);
+    expect_backdrop("#33", "an artist");
+
+    start_live(tiers[t]);
+    of = title(MPX_ITEM_PHOTO_ALBUM, "82", "Harbor");
+    of.kind = MPX_MEDIA_PHOTO;
+    strcpy(of.thumb, "#34");
+    mpx_app_open_item(&app, &of);
+    MpxCatalogItem photos[2] = {title(MPX_ITEM_MOVIE, "v", "A Video"),
+                                title(MPX_ITEM_PHOTO, "p", "A Photo")};
+    photos[1].kind = MPX_MEDIA_PHOTO;
+    fill_list(photos, 2u);
+    expect_backdrop("#34", "an album of photos");
+    EXPECT(says("Play") && app.row == 0u, "with Play");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PHOTO && app.grid.list.focus == 1u,
+           "which shows the first photo");
+  }
+}
+
+/* A press on Continue Watching opens the page on Resume. The pad's Play plays. */
+static void test_continue_watching(void) {
+  for (int play = 0; play < 2; ++play) {
+    start_live(MPX_TIER_2);
+    MpxCatalogItem item = title(MPX_ITEM_MOVIE, "101", "Night Kitchen");
+    item.view_offset_ms = 1800000u;
+    item.progress_pct = 30u;
+    fill(&app.home[0], "Continue Watching", "/hubs/continueWatching/items", &item, 1u);
+    app.home_count = 1u;
+    press(play ? MPX_BTN_PLAY_PAUSE : MPX_BTN_ACCEPT);
+    if (play) {
+      EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 1800000u,
+             "Play goes on at once");
+      continue;
+    }
+    render("its page");
+    const MpxDrawCmd *resume = find_text("Resume");
+    EXPECT(app.screen == MPX_SCREEN_DETAIL && resume != NULL &&
+               resume->color == MPX_COLOR_ON_ACCENT_RGBA8,
+           "with Resume selected");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_pos_ms == 1800000u,
+           "which goes on from there");
+  }
+}
+
+/* Every channel has a box of one size, whatever its logo is like. */
+static void test_channel_logos(void) {
+  enum { NOW = 1798059000 };
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.unix_origin_s = NOW - (int64_t)(app.now_ms / 1000u);
+    app.guide.load = MPX_LOAD_READY;
+    app.guide.channel_count = 3u;
+    for (unsigned i = 0u; i < 3u; ++i) {
+      snprintf(app.guide.channels[i].title, sizeof(app.guide.channels[i].title),
+               "Name %u", i);
+      snprintf(app.guide.channels[i].number, sizeof(app.guide.channels[i].number),
+               "%u.1", i + 4u);
+    }
+    strcpy(app.guide.channels[0].thumb, "/wide");
+    strcpy(app.guide.channels[1].thumb, "/dark");
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_GUIDE);
+    render("logos asked for");
+    unsigned asked = 0u;
+    for (size_t i = 0u; i < app.want_count; ++i) {
+      const MpxArtWant *want = &app.wants[i];
+      if (want->form != MPX_ART_CHANNEL)
+        continue;
+      EXPECT(want->w == want->h, "in a square");
+      MpxArtSlot *slot = &app.art[asked++];
+      *slot = (MpxArtSlot){.hash = want->hash,
+                           .ready = true,
+                           .clear = true,
+                           .w = want->w,
+                           .h = want->h};
+      if (!strcmp(want->path, "/wide"))
+        slot->h = (uint16_t)(want->h / 8u);
+      else
+        slot->dark = true;
+    }
+    EXPECT(asked == 2u, "each logo is asked for once: %u", asked);
+    render("logos");
+    int x[2] = {0, 0}, light = 0;
+    for (size_t i = 0u; i < list.cmd_count; ++i) {
+      const MpxDrawCmd *cmd = &list.cmds[i];
+      if (cmd->type == MPX_DRAW_TEXTURE_QUAD &&
+          cmd->data.texture_quad.texture_id == MPX_APP_ART_FIRST_ID) {
+        EXPECT(cmd->rect.w >= 7 * cmd->rect.h, "a wide one keeps its shape: %dx%d",
+               cmd->rect.w, cmd->rect.h);
+        x[0] = cmd->rect.x + cmd->rect.w / 2;
+      } else if (cmd->type == MPX_DRAW_TEXTURE_QUAD &&
+                 cmd->data.texture_quad.texture_id == MPX_APP_ART_FIRST_ID + 1u) {
+        x[1] = cmd->rect.x + cmd->rect.w / 2;
+      }
+      light += cmd->type == MPX_DRAW_ROUND_RECT_9SLICE && cmd->rect.w == cmd->rect.h &&
+               cmd->color == MPX_COLOR_TEXT_PRIMARY_RGBA8;
+    }
+    EXPECT(x[0] > 0 && x[0] - x[1] <= 1 && x[1] - x[0] <= 1,
+           "all in the middle of the same column: %d and %d", x[0], x[1]);
+    EXPECT(light == 1, "only the dark one has a light ground");
+    const MpxDrawCmd *a = find_text("Name 1"), *b = find_text("Name 2");
+    EXPECT(a != NULL && b != NULL && a->rect.x == b->rect.x && says("4.1") &&
+               says("6.1"),
+           "names and numbers line up, with a logo or without");
+  }
+}
+
 static void test_collection_page(void) {
   for (size_t t = 0u; t < TIERS; ++t)
     for (int playlist = 0; playlist < 2; ++playlist) {
@@ -4449,8 +4690,31 @@ static void test_photos(void) {
     app.libraries[0].type = MPX_ITEM_PHOTO;
     mpx_nav_open_library(&app, 0u);
     MpxList *grid = &app.grid.list;
-    EXPECT(app.screen == MPX_SCREEN_LIST && grid->shape == MPX_SHAPE_PHOTO,
-           "a photo library is a list");
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.tab == MPX_TAB_RECOMMENDED,
+           "a photo library opens like any other");
+    /* A photo of a shelf turns to its neighbours there. */
+    MpxCatalogItem near[3] = {title(MPX_ITEM_PHOTO, "a", "One"),
+                              title(MPX_ITEM_PHOTO, "b", "Two"),
+                              title(MPX_ITEM_PHOTO, "c", "Three")};
+    fill(&app.shelves[0], "Recently Added in Photos", "/hubs/recent", near, 3u);
+    app.shelves[0].list.shape = MPX_SHAPE_PHOTO;
+    app.shelf_count = 1u;
+    app.shelves_load = MPX_LOAD_READY;
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    render("a photo of a shelf");
+    EXPECT(app.screen == MPX_SCREEN_PHOTO && says("Two") && says("2 of 3"),
+           "it opens among those of its shelf");
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.row == 1u &&
+               app.restore_col == 2u,
+           "and Back finds the one last seen");
+    mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+    app.row = 2u;
+    EXPECT(grid->shape == MPX_SHAPE_PHOTO &&
+               !strcmp(grid->path, "/library/sections/1/all?sort=titleSort"),
+           "Library has all of them: %s", grid->path);
     MpxMenuRow rows[MPX_MENU_ROWS];
     (void)mpx_nav_menu_rows(&app, rows);
     EXPECT(rows[mpx_nav_menu_here(&app)].kind == MPX_MENU_LIBRARY &&
@@ -4479,7 +4743,7 @@ static void test_photos(void) {
            "an album and a video are marked");
     press(MPX_BTN_MENU);
     press(MPX_BTN_PLAY_PAUSE);
-    EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_LIST,
+    EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_LIBRARY,
            "one has no options and does not play");
     press(MPX_BTN_RIGHT);
     press(MPX_BTN_ACCEPT);
@@ -4533,7 +4797,7 @@ static void test_photos(void) {
     press(MPX_BTN_RIGHT);
     EXPECT(grid->focus == 5u, "the last one stays");
     press(MPX_BTN_BACK);
-    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 5u &&
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && grid->focus == 5u &&
                grid->load == MPX_LOAD_READY,
            "Back leads to the one last seen, without loading again");
     grid->focus = 3u;
@@ -4541,7 +4805,8 @@ static void test_photos(void) {
     EXPECT(app.screen == MPX_SCREEN_DETAIL && !strcmp(app.item.rating_key, "p3"),
            "a video has a page to play it from");
     press(MPX_BTN_BACK);
-    EXPECT(app.screen == MPX_SCREEN_LIST && grid->focus == 3u, "and Back returns");
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && grid->focus == 3u,
+           "and Back returns");
     grid->focus = 2u;
     press(MPX_BTN_ACCEPT);
     EXPECT(app.screen == MPX_SCREEN_LIST && app.stack_depth == 1u &&
@@ -5592,6 +5857,10 @@ int main(void) {
   test_song_playlist();
   test_play_list();
   test_collection_page();
+  test_film_list();
+  test_backdrops();
+  test_continue_watching();
+  test_channel_logos();
   test_collection_of_shows();
   test_collection_tile();
   test_book_page();
