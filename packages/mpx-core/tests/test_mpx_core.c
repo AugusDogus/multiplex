@@ -2457,11 +2457,14 @@ static MpxStatus sidebar_http(void *ctx, const char *method, const char *url,
                     "{\"ratingKey\":\"11\",\"title\":\"Test\"}]}}";
   } else if (strstr(url, "/library/sections")) {
     payload = "{\"MediaContainer\":{\"Directory\":["
-              "{\"key\":\"3\",\"title\":\"Empty\",\"type\":\"movie\"},"
+              "{\"key\":\"3\",\"title\":\"Empty\",\"type\":\"movie\","
+              "\"updatedAt\":1767139200},"
               "{\"key\":\"1\",\"title\":\"Movies\",\"type\":\"movie\"},"
               "{\"key\":\"2\",\"title\":\"TV Shows\",\"type\":\"show\"},"
-              "{\"key\":\"5\",\"title\":\"Docs\",\"type\":\"movie\"},"
-              "{\"key\":\"6\",\"title\":\"More\",\"type\":\"show\"},"
+              "{\"key\":\"5\",\"title\":\"Docs\",\"type\":\"movie\","
+              "\"art\":\"/:/resources/movie-fanart.jpg\",\"updatedAt\":\"17\"},"
+              "{\"key\":\"6\",\"title\":\"More\",\"type\":\"show\","
+              "\"art\":\"/library/sections/6/art/1\",\"updatedAt\":17},"
               "{\"key\":\"4\",\"title\":\"Anime\",\"type\":\"show\"}]}}";
   } else {
     *resp = (MpxHttpResponse){.status_code = 404, .body_len = 0};
@@ -2509,6 +2512,13 @@ static void run_sidebar_tests(void) {
     EXPECT(!strcmp(app.libraries[i].key, order[i]) &&
                app.libraries[i].pinned == (i < 3),
            "pins in the account's order, then the rest in the server's: %zu", i);
+  EXPECT(!strcmp(app.libraries[3].art, "/library/sections/3/composite/1767139200") &&
+             !strcmp(app.libraries[4].art, "/library/sections/5/composite/17"),
+         "a library without a picture of its own has the server's mosaic: %s, %s",
+         app.libraries[3].art, app.libraries[4].art);
+  EXPECT(!strcmp(app.libraries[5].art, "/library/sections/6/art/1") &&
+             app.libraries[0].art[0] == '\0',
+         "one with its own keeps that, and one without a date has none");
   http.user = NULL;
   EXPECT(mpx_plex_load_libraries(&client, &app) == MPX_OK &&
              app.library_count == 6 && !strcmp(app.libraries[0].key, "3") &&

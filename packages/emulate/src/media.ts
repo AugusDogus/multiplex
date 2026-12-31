@@ -1147,6 +1147,12 @@ export async function streams(
   if (path === "/fixtures/photo.svg") return photo(url.searchParams, "svg");
   if (/^\/library\/(?:metadata|collections)\/[^/]+\/thumb\/\d+$/.test(path))
     return png(artworkPng(path, 400, 600));
+  if (
+    sections.some(
+      (s) => s.updatedAt && path === `/library/sections/${s.key}/composite/${s.updatedAt}`,
+    )
+  )
+    return png(artworkPng(path, 400, 600));
   if (/^\/library\/metadata\/[^/]+\/clearLogo\/\d+$/.test(path)) return png(logoPng(900, 300));
   if (path === "/fixtures/still.png") return new Response(fixture("still.png"));
   if (path === "/fixtures/tone.mp3")

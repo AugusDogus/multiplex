@@ -524,9 +524,15 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     read_text(arr.xml, obj, "title", lib.title, sizeof(lib.title));
     if (!lib.title[0])
       memcpy(lib.title, lib.key, sizeof(lib.key));
-    /* Its own picture, or the server's mosaic of what is in it. */
-    if (!path_text(arr.xml, obj, "art", lib.art))
-      (void)path_text(arr.xml, obj, "composite", lib.art);
+    /* Its own picture, and not the stock one of its type, or the server's mosaic of
+     * what is in it. A listing names neither, but the mosaic is there. */
+    char at[24];
+    if ((!path_text(arr.xml, obj, "art", lib.art) ||
+         !strncmp(lib.art, "/:/resources/", 13u)) &&
+        !path_text(arr.xml, obj, "composite", lib.art) &&
+        mpx_px_catalog_id(arr.xml, obj, "updatedAt", at, sizeof(at)) == MPX_OK)
+      snprintf(lib.art, sizeof(lib.art), "/library/sections/%s/composite/%s", lib.key,
+               at);
     char language[16];
     read_text(arr.xml, obj, "language", language, sizeof(language));
     lib.form = form_of(language);
