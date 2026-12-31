@@ -384,6 +384,8 @@ typedef struct MpxPresence {
   const MpxRoomSeat *slow;
 } MpxPresence;
 MpxPresence mpx_room_presence(const MpxApp *app);
+/* "Maya · Apple TV" is Maya. */
+void mpx_room_name(const MpxRoomSeat *seat, char *out, size_t cap);
 void mpx_ui_avatar(MpxUi *ui, MpxRect r, const char *name);
 
 #endif

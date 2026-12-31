@@ -274,6 +274,18 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                           .action = ROW_PLAYLIST,
                           .arg = (uint32_t)i});
     break;
+  case MPX_PANEL_ROOM:
+    /* Plex lets only the host add people. */
+    if (app->room_host && app->room_linked)
+      add(rows, &n, (Row){.label = "Invite Friends",
+                          .value = "",
+                          .icon = MPX_ICON_INVITE,
+                          .action = ROW_OPEN,
+                          .arg = MPX_PANEL_INVITE});
+    add(rows, &n, (Row){.label = "Leave Room",
+                        .icon = MPX_ICON_LEAVE,
+                        .action = ROW_LEAVE_ROOM});
+    break;
   case MPX_PANEL_PROFILE_PIN:
   case MPX_PANEL_NAME:
   case MPX_PANEL_VALUES:
@@ -465,6 +477,8 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Show Subtitles";
   case MPX_PANEL_ABOUT:
     return "About Multiplex";
+  case MPX_PANEL_ROOM:
+    return "Room";
   case MPX_PANEL_INVITE:
     return "Invite Friends";
   case MPX_PANEL_NONE:
@@ -629,6 +643,11 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     return;
   }
   case ROW_LEAVE_ROOM:
+    if (kind == MPX_PANEL_ROOM) {
+      mpx_app_stop_player(app);
+      mpx_app_leave_room(app);
+      return;
+    }
     if (app->panel_item.episode >= app->room_total)
       return;
     mpx_nav_request(app, MPX_REQUEST_LEAVE_ROOM);
@@ -1151,6 +1170,52 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
                 MPX_COLOR_TEXT_SECONDARY_RGBA8);
 }
 
+/* How many watch along, and how well each keeps up. Returns where it ends. */
+static int16_t render_seats(MpxUi *ui, MpxRect area) {
+  const MpxApp *app = ui->app;
+  const int16_t note = mpx_ui_line(ui->font.caption), row_h = ui->menu_row;
+  const unsigned here = mpx_room_presence(app).present;
+  char many[16];
+  snprintf(many, sizeof(many), "%u viewer%s", here, here == 1u ? "" : "s");
+  mpx_ui_text(ui, (MpxRect){area.x, area.y, area.w, note}, many,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+  int16_t y = (int16_t)((area.y + note + (ui->sd ? 4 : mpx_ui_px(ui, 24))) & ~1);
+  const int16_t face = (int16_t)((row_h * 3 / 4) & ~3), gap = (int16_t)(face / 3);
+  const int16_t dot = (int16_t)((ui->font.note * 2 / 3) & ~1);
+  for (size_t i = 0u; i < app->seat_count && i < MPX_APP_ROOM_USERS; ++i) {
+    const MpxRoomSeat *seat = &app->seats[i];
+    if (!seat->participant.is_present)
+      continue;
+    char name[MPX_APP_NAME_MAX];
+    mpx_room_name(seat, name, sizeof(name));
+    mpx_ui_avatar(ui, (MpxRect){area.x, (int16_t)((y + (row_h - face) / 2) & ~1), face, face},
+                  name);
+    const char *is = seat->ready ? "Ready" : "Buffering";
+    const int16_t is_x =
+        (int16_t)(area.x + area.w - gap - mpx_ui_width(ui, is, ui->font.caption));
+    mpx_ui_text(ui, (MpxRect){is_x, y, (int16_t)(area.x + area.w - is_x), row_h}, is,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+    const int16_t dot_x = (int16_t)(is_x - gap - dot);
+    mpx_ui_fill(ui, (MpxRect){dot_x, (int16_t)((y + (row_h - dot) / 2) & ~1), dot, dot},
+                seat->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8 : MPX_COLOR_WARNING_RGBA8,
+                (int16_t)(dot / 2));
+    const int16_t x = (int16_t)(area.x + face + gap);
+    /* A long name is cut before the word that says it is the viewer's own. */
+    const char *you = i == app->local_seat_index && strcmp(name, "You") ? " (You)" : "";
+    const int16_t you_w = mpx_ui_width(ui, you, ui->font.body);
+    int16_t name_w = mpx_ui_width(ui, name, ui->font.body);
+    if (name_w > dot_x - gap - you_w - x)
+      name_w = (int16_t)(dot_x - gap - you_w - x);
+    mpx_ui_text(ui, (MpxRect){x, y, name_w, row_h}, name, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                ui->font.body, MPX_ALIGN_LEFT);
+    if (you[0] != '\0')
+      mpx_ui_text(ui, (MpxRect){(int16_t)(x + name_w), y, you_w, row_h}, you,
+                  MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+    y = (int16_t)(y + row_h);
+  }
+  return (int16_t)((y + (ui->sd ? 4 : mpx_ui_px(ui, 24))) & ~1);
+}
+
 static void render_about(MpxUi *ui, MpxRect area) {
   static const char *const words[] = {
       ("Version " MPX_VERSION), MPX_NOT_AFFILIATED,
@@ -1206,7 +1271,10 @@ void mpx_ui_panel(MpxUi *ui) {
                      MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 4);
     y = (int16_t)(y + mpx_ui_paragraph_h(ui, w, note, ui->font.caption, 4));
   }
-  y = (int16_t)((y + (ui->sd ? pad / 2 : mpx_ui_px(ui, 32))) & ~1);
+  if (level->kind == MPX_PANEL_ROOM)
+    y = render_seats(ui, (MpxRect){x, y, w, 0});
+  else
+    y = (int16_t)((y + (ui->sd ? pad / 2 : mpx_ui_px(ui, 32))) & ~1);
 
   if (level->kind == MPX_PANEL_PROFILE_PIN) {
     render_pin_pad(

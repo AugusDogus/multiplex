@@ -1304,6 +1304,11 @@ static bool both_waiting(void) {
          g_a.s->app.next.load == MPX_LOAD_READY &&
          g_b.s->app.next.load == MPX_LOAD_READY;
 }
+static bool both_waiting_here(void) {
+  return in_lobby(&g_a) && in_lobby(&g_b) && g_a.s->ws_last_ready_sent &&
+         g_b.s->ws_last_ready_sent &&
+         strcmp(g_a.s->app.room_code, g_b.s->app.room_code) == 0;
+}
 static bool near_end(void) {
   return both_watch() && pos(&g_a) >= 110000u && gap(pos(&g_a), pos(&g_b)) < 1000u;
 }
@@ -1408,6 +1413,73 @@ static void test_next(void) {
   check_moved(room, "206");
   leave_room(&g_a);
   leave_room(&g_b);
+}
+
+/* ---- A room made in the player ------------------------------------------- */
+
+static bool two_present(const Client *c) {
+  unsigned here = 0u;
+  for (size_t i = 0u; i < c->s->app.seat_count; ++i)
+    here += c->s->app.seats[i].participant.is_present;
+  return here == 2u;
+}
+static bool both_see_two(void) { return two_present(&g_a) && two_present(&g_b); }
+static bool a_past_a_skip(void) { return pos(&g_a) > 30000u; }
+static bool a_hung_up(void) {
+  return !g_a.s->plex.ws_connected && g_a.s->playing_key[0] == '\0';
+}
+
+/* The button beside settings. */
+static void press_people(Client *c) {
+  while (c->s->app.hud != MPX_HUD_BUTTONS)
+    press(c, MPX_BTN_UP);
+  press(c, MPX_BTN_LEFT);
+  press(c, MPX_BTN_ACCEPT);
+}
+
+static void test_people(void) {
+  play_solo(&g_a, "102");
+  press(&g_a, MPX_BTN_R1);
+  CHECK(pump_until_ms(8000u, a_past_a_skip), "A is past a skip");
+  press_people(&g_a);
+  CHECK(pump_until_ms(8000u, a_joined_paused), "A has a room of what played");
+  const uint64_t from = g_a.s->app.room_from_ms;
+  CHECK(from > 30000u && g_a.s->app.sync.position_ms == 0u,
+        "which has not begun (from=%" PRIu64 ")", from);
+  char room[MPX_APP_ROOM_CODE_MAX], join[128];
+  snprintf(room, sizeof(room), "%s", g_a.s->app.room_code);
+  snprintf(join, sizeof(join), "/rooms/%s/join", room);
+  (void)harness_request("POST", join, g_b.s->plex.account_token, "{}");
+  open_title(&g_b, "102");
+  open_lobby(&g_b);
+  CHECK(pump_until_ms(8000u, both_waiting_here) && pump_until_ms(8000u, both_see_two),
+        "B in the same lobby, and each sees both");
+  press(&g_a, MPX_BTN_ACCEPT);
+  g_episode = "102";
+  CHECK(pump_until_ms(8000u, both_watch) && converge(b_tracks_a),
+        "both watch (a=%" PRIu64 " b=%" PRIu64 ")", pos(&g_a), pos(&g_b));
+  CHECK(pos(&g_b) > from, "from where A was (b=%" PRIu64 " from=%" PRIu64 ")",
+        pos(&g_b), from);
+  printf("PASS: a room made in the player goes on from %" PRIu64 " ms for both\n",
+         from);
+
+  /* A leaves from the player. The room and B play on. */
+  press_people(&g_a);
+  CHECK(g_a.s->app.panel_depth == 1u, "A looks at who is here");
+  press(&g_a, MPX_BTN_DOWN);
+  press(&g_a, MPX_BTN_ACCEPT);
+  CHECK(g_a.s->app.screen == MPX_SCREEN_DETAIL && !g_a.s->app.in_room,
+        "A left (screen=%d)", (int)g_a.s->app.screen);
+  CHECK(pump_until_ms(8000u, a_hung_up), "A hung up and stopped the film");
+  pump_for_ms(1500u);
+  CHECK(watches(&g_b, "102"), "B watches on");
+  char id[MPX_APP_ROOM_CODE_MAX + 8];
+  snprintf(id, sizeof(id), "\"id\":\"%s\"", room);
+  CHECK(strstr(harness_request("GET", "/rooms", g_a.s->plex.account_token, NULL),
+               id) == NULL,
+        "the room is not in A's list any more");
+  leave_room(&g_b);
+  printf("PASS: Leave Room in the player takes out only who leaves\n");
 }
 
 /* ---- Room after room ------------------------------------------------------ */
@@ -1807,17 +1879,18 @@ int main(int argc, char **argv) {
     bool two;
   } groups[] = {{"watch", test_watch, true},
                 {"next", test_next, true},
+                {"people", test_people, true},
                 {"rooms", test_rooms, false},
                 {"recovery", test_recovery, false},
                 {"library", test_library, false}};
   size_t group = 0u;
-  while (argc == 6 && group < 5u && strcmp(argv[5], groups[group].name) != 0) {
+  while (argc == 6 && group < sizeof(groups) / sizeof(groups[0]) && strcmp(argv[5], groups[group].name) != 0) {
     ++group;
   }
-  if (argc != 6 || group == 5u) {
+  if (argc != 6 || group == sizeof(groups) / sizeof(groups[0])) {
     fprintf(stderr,
             "usage: %s <emulator_port> <ca.pem> <server.pem> <server.key> "
-            "<watch|next|rooms|recovery|library>\n",
+            "<watch|next|people|rooms|recovery|library>\n",
             argv[0]);
     return 2;
   }

@@ -431,6 +431,7 @@ void mpx_app_open_room(MpxApp *app, const MpxCatalogItem *item,
   app->music_on = app->on_song = false;
   app->in_room = true;
   app->room_away = app->room_linked = app->room_host = false;
+  app->room_from_ms = 0u;
   app->room_code[0] = '\0';
   app->seat_count = app->local_seat_index = 0u;
   memset(&app->room, 0, sizeof(app->room));
