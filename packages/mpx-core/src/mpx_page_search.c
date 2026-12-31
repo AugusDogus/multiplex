@@ -2,6 +2,7 @@
 #include "mpx_hangul.h"
 #include "mpx_ui.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* Search: a drawn keyboard on the left, results on the right, grouped and
@@ -334,15 +335,14 @@ static int16_t render_letters(MpxUi *ui, Pad pad, MpxRect area) {
   const MpxKeys keys = ui->app->keys;
   const int16_t gap = ui->sd ? 4 : 8, columns = (int16_t)alphabets[keys].columns;
   int16_t key = (int16_t)((area.h / 7 - gap) & ~1);
-  const int16_t most = mpx_ui_px(ui, 108);
+  const int16_t most = mpx_ui_px(ui, 80);
   if (!ui->sd && key > most)
     key = most;
-  /* Tall on HD, where there is room below, and square on SD. Eight are narrower
-   * than six, and on SD no wider together. */
-  int16_t w = ui->sd ? key : mpx_ui_px(ui, 84);
-  if (columns > 6)
-    w = ui->sd ? (int16_t)((6 * (key + gap) - gap * columns) / columns)
-               : mpx_ui_px(ui, 68);
+  /* As wide as the field over them, and square on SD, where eight are narrower than
+   * six and no wider together. */
+  int16_t w = ui->sd ? key : (int16_t)((area.w + gap) / columns - gap);
+  if (ui->sd && columns > 6)
+    w = (int16_t)((6 * (key + gap) - gap * columns) / columns);
   if (columns * (w + gap) - gap > area.w)
     w = (int16_t)((area.w + gap) / columns - gap);
   const int16_t all = (int16_t)(columns * (w + gap) - gap);
@@ -374,40 +374,52 @@ static int16_t render_letters(MpxUi *ui, Pad pad, MpxRect area) {
 int16_t mpx_ui_keyboard(MpxUi *ui, MpxRect area, const char *text,
                         const char *prompt, int key, MpxTouchKind kind) {
   const Pad pad = {key, kind};
-  const int16_t field_h = (int16_t)(mpx_ui_line(ui->font.title) + 4);
-  const int16_t y = (int16_t)((area.y + field_h + (ui->sd ? 8 : 20)) & ~1);
+  const int16_t field_h =
+      ui->sd ? (int16_t)(mpx_ui_line(ui->font.title) + 4) : ui->action;
+  const int16_t y = (int16_t)((area.y + field_h + (ui->sd ? 8 : mpx_ui_px(ui, 24))) & ~1);
   const int16_t keys = render_letters(
       ui, pad, (MpxRect){area.x, y, area.w, (int16_t)(area.y + area.h - y)});
   /* What the alphabet key leads to, at the end of the field. */
   const char *next = alphabets[next_alphabet(ui->app)].name;
   const int16_t key_w =
       (int16_t)(mpx_ui_width(ui, next, ui->font.body) + (ui->sd ? 14 : 24));
-  const int16_t key_h = (int16_t)((mpx_ui_line(ui->font.body) + 6) & ~1);
+  const int16_t key_h =
+      ui->sd ? (int16_t)((mpx_ui_line(ui->font.body) + 6) & ~1) : field_h;
   render_key(ui, pad,
              (MpxRect){(int16_t)(area.x + keys - key_w),
                        (int16_t)((area.y + (field_h - key_h) / 2) & ~1), key_w,
                        key_h},
              MPX_KEY_ALPHABET, next);
   const bool empty = text[0] == '\0';
+  const uint8_t px = ui->font.body;
+  MpxRect field = {area.x, area.y, (int16_t)(keys - key_w - (ui->sd ? 8 : 16)), field_h};
+  if (!ui->sd) {
+    /* A box, as wherever something is typed. */
+    mpx_ui_fill(ui, field, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
+                (int16_t)(2 * ui->radius));
+    const int16_t in = mpx_ui_px(ui, 20);
+    field.x = (int16_t)(field.x + in);
+    field.w = (int16_t)(field.w - 2 * in);
+  }
   /* Past the caret, which stands where the first letter will. */
   const int16_t hint = empty ? 10 : 0;
-  const int16_t field_w = (int16_t)(keys - key_w - (ui->sd ? 8 : 16));
   /* A long one shows its end, where it is typed. */
   const char *shown = text, *end = text + strlen(text);
-  while (mpx_ui_width(ui, shown, ui->font.title) > field_w)
+  while (mpx_ui_width(ui, shown, px) > field.w)
     (void)mpx_utf8_next(&shown, end);
-  mpx_ui_text(ui, (MpxRect){(int16_t)(area.x + hint), area.y,
-                            (int16_t)(field_w - hint), field_h},
+  mpx_ui_text(ui, (MpxRect){(int16_t)(field.x + hint), field.y,
+                            (int16_t)(field.w - hint), field_h},
               empty ? prompt : shown,
               empty ? MPX_COLOR_TEXT_TERTIARY_RGBA8
                     : MPX_COLOR_TEXT_PRIMARY_RGBA8,
-              ui->font.title, MPX_ALIGN_LEFT);
+              px, MPX_ALIGN_LEFT);
   /* A caret after what was typed. */
-  const int16_t caret = empty ? 0 : mpx_ui_width(ui, shown, ui->font.title);
+  const int16_t caret = empty ? 0 : mpx_ui_width(ui, shown, px);
+  const int16_t caret_h = (int16_t)((px + 6) & ~1);
   mpx_ui_fill(ui,
-              (MpxRect){(int16_t)(area.x + caret + 2),
-                        (int16_t)((area.y + 6) & ~1), ui->sd ? 2 : 3,
-                        (int16_t)((field_h - 12) & ~1)},
+              (MpxRect){(int16_t)(field.x + caret + 2),
+                        (int16_t)((field.y + (field_h - caret_h) / 2) & ~1),
+                        ui->sd ? 2 : 3, caret_h},
               MPX_COLOR_ACCENT_RGBA8, 1);
   return keys;
 }
@@ -422,11 +434,22 @@ void mpx_page_search_render(MpxUi *ui) {
   static const MpxHint plain[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Keyboard"}};
   MpxApp *app = ui->app;
-  mpx_ui_ambient(ui, false);
+  mpx_ui_ambient(ui, true);
   const bool empty = app->query[0] == '\0';
-  const int16_t keys = mpx_ui_keyboard(
-      ui, (MpxRect){ui->x, ui->top, ui->w, (int16_t)(ui->floor - ui->top)},
-      app->query, "Search", app->row == 0u ? app->key_index : -1, MPX_TOUCH_KEY);
+  /* The entry on the left, as wide as the menu, under the name of the page. SD keeps
+   * that line for the keys. */
+  MpxRect area = {ui->x, ui->top, ui->w, (int16_t)(ui->floor - ui->top)};
+  if (!ui->sd) {
+    mpx_ui_text(ui, (MpxRect){ui->x, ui->head_y, ui->menu_w, mpx_ui_line(ui->font.title)},
+                "Search", MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
+                MPX_ALIGN_LEFT);
+    area.y = (int16_t)(mpx_ui_px(ui, 118) & ~1);
+    area.w = ui->menu_w;
+    area.h = (int16_t)(ui->floor - area.y);
+  }
+  const int16_t keys =
+      mpx_ui_keyboard(ui, area, app->query, "Search",
+                      app->row == 0u ? app->key_index : -1, MPX_TOUCH_KEY);
 
   const int16_t x = (int16_t)(ui->x + keys + (ui->sd ? 28 : 2 * ui->gap));
   const int16_t w = (int16_t)(ui->safe.x + ui->safe.w - x);
@@ -436,15 +459,14 @@ void mpx_page_search_render(MpxUi *ui) {
     size_t row = app->row > 0u ? app->row - 1u : 0u;
     MpxShelf *shelf = &app->shelves[row];
     ui->row = (int16_t)(row + 1u);
-    mpx_ui_shelf(ui, &shelf->list, shelf->items, x, w, ui->top, app->row > 0u);
+    mpx_ui_shelf(ui, &shelf->list, shelf->items, x, w, ui->head_y, app->row > 0u);
     /* The next group, as far as it fits. */
     const MpxRect tile = mpx_ui_tile_size(ui, shelf->list.shape);
-    int16_t below = (int16_t)(ui->top + ui->tile_y - ui->shelf_y + tile.h +
+    int16_t below = (int16_t)(ui->head_y + ui->tile_y - ui->shelf_y + tile.h +
                               mpx_ui_name_drop(ui, tile) +
-                              mpx_ui_line(ui->font.body) +
+                              mpx_ui_line(ui->font.caption) +
                               (ui->sd ? 10
-                                      : mpx_ui_line(ui->font.caption) +
-                                            mpx_ui_px(ui, 20)));
+                                      : mpx_ui_line(ui->font.note) + ui->gap));
     ui->row = (int16_t)(row + 2u);
     if (row + 1u < app->shelf_count &&
         below + mpx_ui_line(ui->font.title) <= ui->floor)
@@ -452,18 +474,18 @@ void mpx_page_search_render(MpxUi *ui) {
                    app->shelves[row + 1u].items, x, w, (int16_t)(below & ~1),
                    false);
   } else if (waiting && !empty) {
-    const int16_t size = mpx_ui_px(ui, 72);
-    mpx_ui_spinner(ui,
-                   (MpxRect){(int16_t)(x + (w - size) / 2),
-                             (int16_t)((ui->vp.h - size) / 2 & ~1), size, size},
+    const int16_t size = (int16_t)(mpx_ui_px(ui, 48) & ~1);
+    mpx_ui_spinner(ui, (MpxRect){x, (int16_t)(mpx_ui_px(ui, 118) & ~1), size, size},
                    MPX_COLOR_TEXT_PRIMARY_RGBA8);
   } else {
-    mpx_ui_paragraph(
-        ui, (MpxRect){x, (int16_t)(ui->vp.h * 2 / 5 & ~1), w, 0},
-        mpx_app_query_len(app) == 0u
-            ? "Find movies, shows, episodes and music on this server."
-            : "Nothing on this server matches. Try fewer letters.",
-        MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
+    char text[MPX_APP_QUERY_MAX + 32];
+    if (mpx_app_query_len(app) == 0u)
+      mpx_copy_text(text, sizeof(text),
+                    "Find movies, shows, episodes and music on this server.");
+    else
+      snprintf(text, sizeof(text), "No results for \"%s\"", app->query);
+    mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)(mpx_ui_px(ui, 118) & ~1), w, 0}, text,
+                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 3);
   }
   mpx_ui_rail(ui);
   if (app->row == 0u)

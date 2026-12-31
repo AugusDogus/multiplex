@@ -91,10 +91,11 @@ unsigned mpx_item_type_number(MpxItemType type) {
 int mpx_nav_grid_columns(const MpxApp *app) {
   if (app->grid.list.shape == MPX_SHAPE_ROW)
     return 1;
-  if (app->grid.list.shape == MPX_SHAPE_CARD)
-    return app->tier != MPX_TIER_4 && app->grid.list.assume == MPX_ITEM_CATEGORY
-               ? 4
-               : 3;
+  if (app->grid.list.shape == MPX_SHAPE_CARD) {
+    /* A library's name needs more room on SD than a category's picture. */
+    const bool libraries = app->screen == MPX_SCREEN_LIBRARIES;
+    return app->tier != MPX_TIER_4 ? 4 : libraries && !app->wide ? 2 : 3;
+  }
   const int sd = (int)MPX_FRAME_GRID_COLUMNS_SD + (app->wide ? 1 : 0);
   if (app->grid.list.shape == MPX_SHAPE_PHOTO)
     return app->tier == MPX_TIER_4 ? sd - 1 : (int)MPX_FRAME_GRID_COLUMNS - 2;
@@ -116,7 +117,7 @@ static int32_t shelf_step(const MpxApp *app, const MpxList *list,
           (int32_t)MPX_FRAME_CONTENT_INSET_PX * m.viewport.h /
               (int32_t)MPX_TIER2_LOGICAL_H;
   if (app->screen == MPX_SCREEN_SEARCH)
-    *room = *room * 5 / 8;
+    *room = *room * (app->tier == MPX_TIER_4 ? 5 : 6) / 8;
   return w + m.poster_gap;
 }
 
@@ -384,14 +385,18 @@ static void add_person_shelves(MpxApp *app) {
     if (at == count)
       break;
     const bool episodes = all[at].type == MPX_ITEM_EPISODE;
-    char path[224];
+    char path[224], heading[MPX_APP_SUBTITLE_MAX];
+    const char *const words[] = {
+        episodes ? "Episodes" : all[at].library->title, " with ", app->item.title};
+    for (size_t i = 0u, n = 0u; i < 3u; ++i, n = strlen(heading))
+      mpx_copy_text(heading + n, sizeof(heading) - n, words[i]);
     snprintf(path, sizeof(path),
              "/library/sections/%s/all?type=%u&%s&sort=originallyAvailableAt:desc",
              all[at].library->key,
              episodes ? 4u : mpx_item_type_number(all[at].type),
              app->item.rating_key);
     shelf_init(app, app->shelf_count++, MPX_SHAPE_POSTER,
-               episodes ? "Episodes" : all[at].library->title, path)
+               heading, path)
         ->list.assume = all[at].type;
   }
   if (app->shelf_count == 0u)
@@ -464,7 +469,8 @@ static void enter(MpxApp *app) {
              app->item.type == MPX_ITEM_ALBUM ? "/library/metadata/%s/children"
                                               : "/playlists/%s/items",
              app->item.rating_key);
-    grid_open(app, path, app->item.title, MPX_SHAPE_ROW, MPX_ITEM_TRACK);
+    grid_open(app, path, app->item.title, MPX_SHAPE_ROW,
+              app->item.kind == MPX_MEDIA_MUSIC ? MPX_ITEM_TRACK : MPX_ITEM_MOVIE);
     break;
   case MPX_SCREEN_SEASON:
     memset(&app->detail, 0, sizeof(app->detail));
@@ -647,7 +653,9 @@ bool mpx_nav_back(MpxApp *app) {
                app->screen == MPX_SCREEN_PHOTO ||
                ref.screen == MPX_SCREEN_HOME ||
                ref.screen == MPX_SCREEN_LIBRARY ||
-               ref.screen == MPX_SCREEN_LIST) &&
+               ref.screen == MPX_SCREEN_LIST ||
+               (ref.screen == MPX_SCREEN_ALBUM &&
+                ref.item.type == MPX_ITEM_PLAYLIST)) &&
               intact(app, &ref);
   settle(app);
   app->screen = ref.screen;
@@ -742,13 +750,14 @@ static void open_libraries(MpxApp *app) {
     MpxCatalogItem item = {.type = MPX_ITEM_CATEGORY,
                            .kind = app->libraries[i].kind};
     mpx_copy_text(item.title, sizeof(item.title), app->libraries[i].title);
-    mpx_copy_text(item.subtitle, sizeof(item.subtitle), app->server_name);
-    /* A card on SD has no room for both. */
-    if (app->libraries[i].pinned && app->tier != MPX_TIER_4)
-      mpx_join_text(item.subtitle, sizeof(item.subtitle), "Pinned");
+    memcpy(item.art, app->libraries[i].art, sizeof(item.art));
     mpx_list_put(&grid->list, grid->items, (uint32_t)i, &item);
   }
   grid->list.total = (uint32_t)app->library_count;
+  if (app->has_live_tv) {
+    const MpxCatalogItem live = {.type = MPX_ITEM_CATEGORY, .title = "Live TV"};
+    mpx_list_put(&grid->list, grid->items, grid->list.total++, &live);
+  }
   grid->list.load = MPX_LOAD_READY;
 }
 
@@ -786,7 +795,7 @@ bool mpx_item_started(const MpxCatalogItem *item) {
   return item != NULL && (item->view_offset_ms > 0u || item->progress_pct > 0u);
 }
 
-/* A collection or a playlist of films: a header over the grid of its titles. */
+/* A collection or an album of photos: a header over the grid of what is in it. */
 static void open_titles(MpxApp *app, const MpxCatalogItem *item,
                         MpxItemType type) {
   char path[224];
@@ -854,7 +863,12 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     return;
   case MPX_ITEM_CATEGORY:
     if (app->screen == MPX_SCREEN_LIBRARIES) {
-      mpx_nav_open_library(app, (uint16_t)app->grid.list.focus);
+      const uint16_t at = (uint16_t)app->grid.list.focus;
+      app->stack_depth = 0u;
+      if (at < app->library_count)
+        mpx_nav_open_library(app, at);
+      else
+        mpx_nav_go(app, MPX_SCREEN_GUIDE);
       return;
     }
     mpx_nav_push(app);
@@ -873,15 +887,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
     mpx_photo_open(app);
     return;
   case MPX_ITEM_PHOTO_ALBUM:
-    mpx_nav_push(app);
-    snprintf(path, sizeof(path), "/library/metadata/%s/children",
-             picked.rating_key);
-    mpx_nav_open_list(app, path, picked.title, MPX_ITEM_PHOTO);
-    return;
-  case MPX_ITEM_PLAYLIST:
-    if (picked.kind == MPX_MEDIA_MUSIC)
-      break;
-    open_titles(app, &picked, MPX_ITEM_MOVIE);
+    open_titles(app, &picked, MPX_ITEM_PHOTO);
     return;
   case MPX_ITEM_MOVIE:
   case MPX_ITEM_SHOW:
@@ -889,6 +895,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   case MPX_ITEM_EPISODE:
   case MPX_ITEM_ARTIST:
   case MPX_ITEM_ALBUM:
+  case MPX_ITEM_PLAYLIST:
     break;
   }
   if (app->screen == MPX_SCREEN_HOME && app->home_row < app->home_count &&
@@ -922,6 +929,8 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
     return 0u;
   if (mpx_play_list_plays(app, item))
     out[n++] = MPX_ACTION_PLAY;
+  if (item->type == MPX_ITEM_PHOTO_ALBUM)
+    return n;
   const bool list = item->type == MPX_ITEM_COLLECTION ||
                     (item->type == MPX_ITEM_PLAYLIST && app->is_demo_mode);
   if (item->kind == MPX_MEDIA_MUSIC || list || item->type == MPX_ITEM_PLAYLIST) {
@@ -972,7 +981,8 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
       return;
     }
     if (item->type == MPX_ITEM_ARTIST || item->type == MPX_ITEM_ALBUM ||
-        item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST) {
+        item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST ||
+        item->type == MPX_ITEM_PHOTO_ALBUM) {
       mpx_play_list_play(app, item);
       return;
     }
@@ -1005,6 +1015,13 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
 
 /* ---- Menu ---------------------------------------------------------------- */
 
+const char *mpx_nav_library_icon(MpxItemType type) {
+  return type == MPX_ITEM_ARTIST  ? MPX_ICON_MUSIC
+         : type == MPX_ITEM_SHOW  ? MPX_ICON_SCREEN
+         : type == MPX_ITEM_PHOTO ? MPX_ICON_LIBRARY
+                                  : MPX_ICON_FILM;
+}
+
 size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
   size_t n = 0u;
   bool pinned = false, unpinned = false;
@@ -1022,13 +1039,7 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
     if (!pinned || app->libraries[i].pinned)
       rows[n++] = (MpxMenuRow){MPX_MENU_LIBRARY, (uint16_t)i,
                                app->libraries[i].title,
-                               app->libraries[i].type == MPX_ITEM_ARTIST
-                                   ? MPX_ICON_MUSIC
-                               : app->libraries[i].type == MPX_ITEM_SHOW
-                                   ? MPX_ICON_SCREEN
-                               : app->libraries[i].type == MPX_ITEM_PHOTO
-                                   ? MPX_ICON_LIBRARY
-                                   : MPX_ICON_FILM};
+                               mpx_nav_library_icon(app->libraries[i].type)};
   if (app->has_live_tv)
     rows[n++] = (MpxMenuRow){MPX_MENU_LIVE, 0u, "Live TV", MPX_ICON_TV};
   /* With nothing pinned every library is already listed. */

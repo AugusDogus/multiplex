@@ -401,7 +401,7 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_CROSS "\xEE\x80\x8D"
 #define MPX_ICON_CIRCLE "\xEE\x80\x8E"
 #define MPX_ICON_SQUARE "\xEE\x80\x8F"
-#define MPX_ICON_TRIANGLE "\xEE\x80\x90"
+#define MPX_ICON_STAR "\xEE\x80\x90"
 #define MPX_ICON_DELETE "\xEE\x80\x91"
 #define MPX_ICON_SPACE "\xEE\x80\x92"
 #define MPX_ICON_LOCK "\xEE\x80\x93"
@@ -410,7 +410,7 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_LEAVE "\xEE\x80\x96"
 #define MPX_ICON_INVITE "\xEE\x80\x97"
 #define MPX_ICON_CHECK_ON "\xEE\x80\x98"
-#define MPX_ICON_SORT "\xEE\x80\x99"
+#define MPX_ICON_FILTER "\xEE\x80\x99"
 #define MPX_ICON_LEFT "\xEE\x80\x9A"
 #define MPX_ICON_RIGHT "\xEE\x80\x9B"
 #define MPX_ICON_UP "\xEE\x80\x9C"
@@ -424,6 +424,7 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_NEXT "\xEE\x80\xA4"
 #define MPX_ICON_PREVIOUS "\xEE\x80\xA5"
 #define MPX_ICON_PLAYING "\xEE\x80\xA6"
+#define MPX_ICON_PIN "\xEE\x80\xA7"
 #define MPX_ICON_PLAY "\xE2\x96\xB6"
 
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,

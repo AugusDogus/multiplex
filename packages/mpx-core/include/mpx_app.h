@@ -230,6 +230,7 @@ typedef struct MpxGrid {
 typedef struct MpxPlayList {
   uint32_t next;
   uint32_t first; /* The one Play starts, counted from one. 0 is none. */
+  uint32_t photo; /* The first photo, which it does in an album of them. */
   bool begun;     /* That one has been begun, */
   bool at_place;  /* and is the chapter a spoken book is at. */
   bool all_songs, all_albums, all_play, all_long;
@@ -262,6 +263,7 @@ typedef struct MpxLibrary {
   bool pinned;
   MpxCjkForm form; /* The language it is kept in, */
   MpxKeys keys;    /* and the alphabet of that. */
+  char art[MPX_APP_PATH_MAX];
 } MpxLibrary;
 
 typedef enum MpxLibraryTab {
@@ -322,7 +324,7 @@ typedef struct MpxSettings {
 /* What only an item's own metadata carries. */
 typedef struct MpxDetail {
   MpxLoad load;
-  char ratings[48], director[112], genres[64], picture[32];
+  char score[8], director[112], genres[64], picture[32];
   char next[24]; /* The episode that Play starts on a show. */
   char guid[72];
   uint32_t part_id;
@@ -545,12 +547,21 @@ typedef struct MpxArtSlot {
   uint64_t used_frame, ready_ms;
   uint16_t w, h; /* A logo's own size, which is within what was asked. */
   bool ready;
+  bool dark;  /* Too dark to read on our pages. */
+  bool clear; /* It has a clear background. */
 } MpxArtSlot;
+
+typedef enum MpxArtForm {
+  MPX_ART_FILLS = 0, /* Cut to exactly that size. */
+  MPX_ART_TITLE,     /* A title's logo: whole, within that size, on a clear
+                      * background, and refused when it is dark. */
+  MPX_ART_CHANNEL    /* A channel's, which may be dark and may be opaque. */
+} MpxArtForm;
 
 typedef struct MpxArtWant {
   uint32_t hash;
   uint16_t w, h;
-  bool logo; /* Whole, within that size, on a clear background. */
+  MpxArtForm form;
   char path[MPX_APP_PATH_MAX];
 } MpxArtWant;
 

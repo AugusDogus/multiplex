@@ -554,7 +554,7 @@ static MpxStatus load_item(MpxPlexClient *c, MpxApp *app) {
   char path[128];
   snprintf(path, sizeof(path), "/library/metadata/%s/related?count=12",
            app->item.rating_key);
-  open_shelf(&app->shelves[n], "More Like This", MPX_SHAPE_POSTER,
+  open_shelf(&app->shelves[n], "Related", MPX_SHAPE_POSTER,
              MPX_SOURCE_FIRST_HUB, path);
   app->shelves[n].list.page = 12u;
   app->shelf_count = n + 1u;

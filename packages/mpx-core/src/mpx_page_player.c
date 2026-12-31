@@ -529,25 +529,43 @@ static int16_t render_chip(MpxUi *ui) {
   else if (!stands && room.waiting > 1u)
     snprintf(text, sizeof(text), "Waiting for %u people", room.waiting);
   else
-    snprintf(text, sizeof(text), "%u watching \xC2\xB7 %s", room.present,
-             synced ? "In sync" : "Syncing");
+    mpx_copy_text(text, sizeof(text), synced ? "In sync" : "Syncing");
+  /* Then how many are here. */
+  char many[12] = "";
+  if (!arriving && app->room_linked)
+    snprintf(many, sizeof(many), "%u", room.present);
   const int16_t h = ui->tab_h, pad = (int16_t)(h / 3);
-  const int16_t dot = (int16_t)((h / 4) & ~1);
+  const int16_t dot = (int16_t)((h / 3) & ~1), mark = ui->font.body;
+  const int16_t count = many[0] != '\0'
+                            ? (int16_t)(pad + mark + 6 +
+                                        mpx_ui_width(ui, many, ui->font.caption))
+                            : 0;
   int16_t w = (int16_t)(mpx_ui_width(ui, text, ui->font.caption) + 2 * pad +
-                        dot + pad / 2);
+                        dot + pad / 2 + count);
   if (w > ui->safe.w / 2 && !arriving)
     w = (int16_t)(ui->safe.w / 2);
-  MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - w), ui->top, w, h};
-  mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xE0u),
+  MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - w), ui->head_y, w, h};
+  mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xE0u),
               (int16_t)(h / 2));
+  const MpxColor state =
+      synced ? MPX_COLOR_SYNC_ACTIVE_RGBA8 : MPX_COLOR_WARNING_RGBA8;
   mpx_ui_fill(ui,
               (MpxRect){(int16_t)(r.x + pad), (int16_t)((r.y + (h - dot) / 2) & ~1),
                         dot, dot},
-              synced ? MPX_COLOR_SYNC_ACTIVE_RGBA8 : MPX_COLOR_WARNING_RGBA8,
-              (int16_t)(dot / 2));
+              state, (int16_t)(dot / 2));
   const int16_t x = (int16_t)(r.x + pad + dot + pad / 2);
-  mpx_ui_text(ui, (MpxRect){x, r.y, (int16_t)(r.x + w - pad - x), h}, text,
-              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+  const int16_t end = (int16_t)(r.x + w - pad);
+  mpx_ui_text(ui, (MpxRect){x, r.y, (int16_t)(end - count - x), h}, text,
+              synced ? state : MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
+              MPX_ALIGN_LEFT);
+  if (count > 0) {
+    const int16_t at = (int16_t)(end - count + pad);
+    mpx_ui_icon(ui, (MpxRect){at, r.y, mark, h}, MPX_ICON_PEOPLE,
+                MPX_COLOR_TEXT_PRIMARY_RGBA8);
+    mpx_ui_text(ui, (MpxRect){(int16_t)(at + mark + 6), r.y,
+                              (int16_t)(end - at - mark - 6), h},
+                many, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+  }
   return r.x;
 }
 
@@ -591,7 +609,7 @@ static void render_up_next(MpxUi *ui, uint32_t seconds, int16_t bottom) {
   const MpxRect r = {(int16_t)(ui->safe.x + ui->safe.w - ui->panel_w),
                      (int16_t)((bottom - h) & ~1), ui->panel_w, h};
   mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xF0u),
-              ui->radius);
+              (int16_t)(2 * ui->radius));
   int16_t y = (int16_t)((r.y + pad) & ~1);
   const int16_t x = (int16_t)(r.x + pad);
   mpx_ui_text(ui, (MpxRect){x, y, inner, line}, when,
@@ -642,7 +660,6 @@ static void render_failed(MpxUi *ui) {
                              "the rest of this stream.",
       [MPX_FAILURE_PICTURE] = "This console cannot play what the server sent."};
   static const char *const labels[] = {"Try Again", "Lower Quality", "Back to Room"};
-  static const char *const icons[] = {MPX_ICON_AGAIN, NULL, NULL};
   const MpxApp *app = ui->app;
   shade_foot(ui, (int16_t)((ui->hint_y - ui->hint_h / 2) & ~1));
   if (mpx_nav_busy(app, MPX_REQUEST_TUNE)) {
@@ -669,8 +686,7 @@ static void render_failed(MpxUi *ui) {
   int16_t inner = (int16_t)-mpx_ui_px(ui, 16);
   for (size_t i = 0u; i < n; ++i)
     inner = (int16_t)(inner + mpx_ui_px(ui, 16) +
-                      mpx_ui_button_w(ui, ui->action, icons[ways[i]] != NULL,
-                                      labels[ways[i]]));
+                      mpx_ui_button_w(ui, ui->action, false, labels[ways[i]]));
   if (inner < ui->copy_w - 2 * pad)
     inner = (int16_t)(ui->copy_w - 2 * pad);
   const int16_t w = (int16_t)((inner + 2 * pad + 1) & ~1);
@@ -680,13 +696,13 @@ static void render_failed(MpxUi *ui) {
                      (int16_t)(((ui->vp.h - h) / 2) & ~1), w, h};
   const int16_t x = (int16_t)(r.x + pad);
   mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
-              ui->radius);
+              (int16_t)(2 * ui->radius));
   mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)((r.y + pad) & ~1), inner, 0}, text,
                    MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 7);
   const int16_t y = (int16_t)((r.y + h - pad - ui->action) & ~1);
   int16_t at = x;
   for (size_t i = 0u; i < n; ++i)
-    at = prompt_button(ui, at, y, icons[ways[i]], labels[ways[i]], (uint8_t)i,
+    at = prompt_button(ui, at, y, NULL, labels[ways[i]], (uint8_t)i,
                        true);
   mpx_ui_hints(ui, hints, 2u);
 }
@@ -743,7 +759,8 @@ void mpx_page_player_render(MpxUi *ui) {
   touch_hud(ui, ui->vp, shown ? MPX_HUD_HIDDEN : MPX_HUD_BAR, -1, 0u);
   const bool live = app->player_kind == MPX_MEDIA_LIVE_TV;
   /* The bar sits above the hints; an episode row pushes it up. */
-  int16_t bar_y = (int16_t)((ui->hint_y - mpx_ui_px(ui, 36) - line) & ~1);
+  int16_t bar_y =
+      (int16_t)((ui->hint_y - mpx_ui_px(ui, ui->sd ? 36 : 26) - line) & ~1);
   if (app->hud >= MPX_HUD_EPISODES)
     bar_y = (int16_t)((ui->shelf_y - mpx_ui_px(ui, 24) - line) & ~1);
   if (app->player_waiting || app->player_late)
@@ -759,7 +776,7 @@ void mpx_page_player_render(MpxUi *ui) {
   /* Shade enough behind the text for a white picture, clear in the middle. It is
    * nearly whole behind the title, where a black bar over the film may end. */
   const int16_t head = mpx_ui_line(ui->font.title);
-  const int16_t titled = (int16_t)((ui->top + head + line) & ~1);
+  const int16_t titled = (int16_t)((ui->head_y + head + line) & ~1);
   const int16_t clear = (int16_t)((ui->vp.h / 8) & ~1);
   mpx_ui_fade(ui, (MpxRect){0, 0, ui->vp.w, titled}, shade(0xF0u), shade(0xF0u),
               shade(0xF0u), shade(0xF0u));
@@ -775,7 +792,7 @@ void mpx_page_player_render(MpxUi *ui) {
   /* The guide's own times decide what a channel has on. */
   const MpxProgram *on_air = live ? mpx_guide_on_air(app) : NULL;
   const int16_t left = ui->x;
-  mpx_ui_text(ui, (MpxRect){left, ui->top, (int16_t)(right - left - 16), head},
+  mpx_ui_text(ui, (MpxRect){left, ui->head_y, (int16_t)(right - left - 16), head},
               on_air != NULL ? on_air->title
               : episode      ? item->show_title
                              : item->title,
@@ -790,13 +807,19 @@ void mpx_page_player_render(MpxUi *ui) {
     mpx_join_text(facts, sizeof(facts), item->title);
   } else {
     mpx_join_text(facts, sizeof(facts), item->subtitle);
+    if (item->duration_ms > 0u && !live) {
+      char length[24];
+      (void)mpx_format_duration(item->duration_ms, length, sizeof(length));
+      mpx_join_text(facts, sizeof(facts), length);
+    }
     if (on_air != NULL)
       mpx_join_text(facts, sizeof(facts), on_air->episode);
   }
   mpx_ui_text(ui,
-              (MpxRect){left, (int16_t)((ui->top + head) & ~1),
-                        (int16_t)(ui->safe.w - (left - ui->safe.x)), line},
-              facts, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
+              (MpxRect){left, (int16_t)((ui->head_y + head) & ~1),
+                        (int16_t)(ui->safe.w - (left - ui->safe.x)),
+                        mpx_ui_line(ui->font.caption)},
+              facts, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
               MPX_ALIGN_LEFT);
 
   /* Time, track, time left. */
@@ -828,7 +851,7 @@ void mpx_page_player_render(MpxUi *ui) {
       lag = app->live_behind_ms + app->player_pos_ms > at
                 ? app->live_behind_ms + app->player_pos_ms - at
                 : 0u;
-    char where[40] = "Live";
+    char where[40] = "LIVE";
     if (lag > 0u) {
       (void)mpx_format_clock(lag, elapsed, sizeof(elapsed));
       snprintf(where, sizeof(where), "%s behind live", elapsed);
@@ -849,10 +872,13 @@ void mpx_page_player_render(MpxUi *ui) {
       mpx_ui_text(ui, (MpxRect){end, bar_y, left_w, line}, remaining,
                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, MPX_ALIGN_RIGHT);
       const int16_t track_x = (int16_t)(x + live_w + 14);
-      mpx_ui_progress(ui,
-                      (MpxRect){track_x, (int16_t)((bar_y + (line - 6) / 2) & ~1),
-                                (int16_t)(end - 14 - track_x), 6},
-                      now - on_air->begins_s, on_air->ends_s - on_air->begins_s);
+      const int16_t thick = ui->sd ? 6 : mpx_ui_px(ui, 10);
+      MpxRect track = {track_x, (int16_t)((bar_y + (line - thick) / 2) & ~1),
+                       (int16_t)(end - 14 - track_x), thick};
+      const uint32_t of = on_air->ends_s - on_air->begins_s;
+      mpx_ui_progress(ui, track, 0u, of);
+      track.w = (int16_t)((uint64_t)track.w * (now - on_air->begins_s) / of);
+      mpx_ui_fill(ui, track, MPX_COLOR_LIVE_RGBA8, (int16_t)(thick / 2));
     }
   } else {
     int16_t time_w = mpx_ui_width(ui, "0:00:00", ui->font.body);
@@ -894,13 +920,14 @@ void mpx_page_player_render(MpxUi *ui) {
   int16_t buttons_x = (int16_t)(ui->safe.x + ui->safe.w);
   if (has_settings(app)) {
     static const char *const icons[] = {MPX_ICON_SUBTITLES, MPX_ICON_SETTINGS};
+    const int16_t wide = mpx_ui_button_w(ui, ui->action, true, NULL);
     for (int i = 1; i >= 0; --i) {
-      buttons_x = (int16_t)(buttons_x - ui->action);
-      touch_hud(ui, (MpxRect){buttons_x, buttons_y, ui->action, ui->action},
+      buttons_x = (int16_t)(buttons_x - wide);
+      touch_hud(ui, (MpxRect){buttons_x, buttons_y, wide, ui->action},
                 MPX_HUD_BUTTONS, i, MPX_BTN_ACCEPT);
       (void)mpx_ui_button(ui, buttons_x, buttons_y, ui->action, icons[i], NULL,
                           app->hud == MPX_HUD_BUTTONS && app->col == i, false);
-      buttons_x = (int16_t)(buttons_x - 12);
+      buttons_x = (int16_t)(buttons_x - (ui->sd ? 12 : mpx_ui_px(ui, 16)));
     }
   }
   render_skip(ui, (int16_t)(buttons_y - 12), app->hud == MPX_HUD_BAR);

@@ -32,6 +32,8 @@ void mpx_play_list_add(MpxPlayList *list, const MpxCatalogItem *item) {
   list->all_play = list->all_play && plays;
   list->all_long = list->all_long && is_long_song(item);
   list->ms += plays ? item->duration_ms : 0u;
+  if (list->photo == 0u && item->type == MPX_ITEM_PHOTO)
+    list->photo = list->next;
   if (list->first == 0u && plays) {
     list->first = list->next;
     list->begun = is_film(item) && mpx_item_started(item);
@@ -82,6 +84,7 @@ bool mpx_play_list_path(const MpxCatalogItem *item, char *path, size_t cap) {
     form = "/library/metadata/%s/allLeaves";
     break;
   case MPX_ITEM_ALBUM:
+  case MPX_ITEM_PHOTO_ALBUM:
     form = "/library/metadata/%s/children";
     break;
   default:
@@ -141,10 +144,15 @@ void mpx_play_list_changed(MpxApp *app) {
 void mpx_play_list_put(MpxApp *app, const MpxPlayList *is) {
   const bool opening = app->play_list.load != MPX_LOAD_READY;
   app->play_list.is = *is;
+  /* An album of photos shows them, and skips its videos. */
+  if (app->item.type == MPX_ITEM_PHOTO_ALBUM) {
+    app->play_list.is.first = is->photo;
+    app->play_list.is.begun = false;
+  }
   app->play_list.load = MPX_LOAD_READY;
   app->play_list.stale = false;
   /* Play was the first thing on the page, and there is none after all. */
-  if (opening && is->first == 0u && app->row == 0u) {
+  if (opening && app->play_list.is.first == 0u && app->row == 0u) {
     MpxItemAction actions[5];
     app->col = 0u;
     if (app->grid.list.total > 0u ||
@@ -175,6 +183,11 @@ void mpx_play_list_play(MpxApp *app, const MpxCatalogItem *item) {
     const uint32_t first = app->play_list.is.first - 1u;
     const MpxCatalogItem *it =
         mpx_list_at(&app->grid.list, app->grid.items, first);
+    if (it != NULL && it->type == MPX_ITEM_PHOTO) {
+      mpx_page_grid_focus(app, first);
+      mpx_photo_open(app);
+      return;
+    }
     if (it != NULL && it->type == MPX_ITEM_TRACK) {
       mpx_app_play_songs(app, &app->grid.list, app->grid.items, first);
       return;
@@ -184,7 +197,8 @@ void mpx_play_list_play(MpxApp *app, const MpxCatalogItem *item) {
       return;
     }
   }
-  if (item->rating_key[0] == '\0' || !mpx_play_list_plays(app, item))
+  if (item->rating_key[0] == '\0' || item->type == MPX_ITEM_PHOTO_ALBUM ||
+      !mpx_play_list_plays(app, item))
     return;
   mpx_nav_request(app, MPX_REQUEST_PLAY);
   if (app->request.kind != MPX_REQUEST_PLAY)
