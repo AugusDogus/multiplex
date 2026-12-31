@@ -335,6 +335,59 @@ static bool has_settings(const MpxApp *app) {
   return app->player_kind != MPX_MEDIA_LIVE_TV;
 }
 
+typedef enum HudButton {
+  HUD_SUBTITLES,
+  HUD_PEOPLE, /* Who watches along, or a room of what plays. */
+  HUD_SETTINGS
+} HudButton;
+
+static size_t hud_buttons(const MpxApp *app, HudButton out[3]) {
+  size_t n = 0u;
+  if (!has_settings(app))
+    return n;
+  out[n++] = HUD_SUBTITLES;
+  if (app->in_room || app->playing.type == MPX_ITEM_MOVIE ||
+      app->playing.type == MPX_ITEM_EPISODE)
+    out[n++] = HUD_PEOPLE;
+  out[n++] = HUD_SETTINGS;
+  return n;
+}
+
+/* The lobby of what plays, as from its page, which Leave goes back to. Start goes
+ * on from here. */
+static void make_room(MpxApp *app) {
+  const MpxCatalogItem item = app->playing;
+  const uint64_t from = app->player_pos_ms;
+  mpx_app_stop_player(app);
+  mpx_app_open_room(app, &item, NULL);
+  app->room_from_ms = from;
+}
+
+static void tick_buttons(MpxApp *app, uint32_t pressed) {
+  HudButton buttons[3];
+  const size_t n = hud_buttons(app, buttons);
+  if (app->col >= n)
+    app->col = (uint8_t)(n - 1u);
+  if ((pressed & MPX_BTN_LEFT) != 0u) {
+    if (app->col > 0u)
+      --app->col;
+  } else if ((pressed & MPX_BTN_RIGHT) != 0u) {
+    if (app->col + 1u < n)
+      ++app->col;
+  } else if ((pressed & MPX_BTN_DOWN) != 0u) {
+    app->hud = MPX_HUD_BAR;
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    const HudButton button = buttons[app->col];
+    if (button == HUD_PEOPLE && !app->in_room) {
+      make_room(app);
+      return;
+    }
+    mpx_panel_open(app, button == HUD_PEOPLE ? MPX_PANEL_ROOM : MPX_PANEL_PLAYER);
+    if (button == HUD_SUBTITLES)
+      mpx_panel_open(app, MPX_PANEL_SUBTITLES);
+  }
+}
+
 void mpx_page_player_scrub(MpxApp *app, uint32_t at, uint32_t of) {
   if (app->player_kind == MPX_MEDIA_LIVE_TV || of == 0u || at > of)
     return;
@@ -442,17 +495,7 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
   }
   switch (app->hud) {
   case MPX_HUD_BUTTONS:
-    if ((pressed & MPX_BTN_LEFT) != 0u)
-      app->col = 0u;
-    else if ((pressed & MPX_BTN_RIGHT) != 0u)
-      app->col = 1u;
-    else if ((pressed & MPX_BTN_DOWN) != 0u)
-      app->hud = MPX_HUD_BAR;
-    else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-      mpx_panel_open(app, MPX_PANEL_PLAYER);
-      if (app->col == 0u)
-        mpx_panel_open(app, MPX_PANEL_SUBTITLES);
-    }
+    tick_buttons(app, pressed);
     break;
   case MPX_HUD_EPISODES:
     if ((pressed & MPX_BTN_UP) != 0u)
@@ -488,8 +531,9 @@ void mpx_page_player_tick(MpxApp *app, uint32_t pressed, uint64_t delta_ms) {
     else if ((pressed & MPX_BTN_RIGHT) != 0u)
       skip(app, STEP_MS);
     else if ((pressed & MPX_BTN_UP) != 0u && has_settings(app)) {
+      HudButton buttons[3];
       app->hud = MPX_HUD_BUTTONS;
-      app->col = 1u;
+      app->col = (uint8_t)(hud_buttons(app, buttons) - 1u);
     } else if ((pressed & MPX_BTN_DOWN) != 0u && has_chapters(app))
       open_chapters(app);
     else if ((pressed & MPX_BTN_DOWN) != 0u && has_episodes(app))
@@ -915,20 +959,25 @@ void mpx_page_player_render(MpxUi *ui) {
     }
   }
 
-  /* Subtitles and settings, above the right end. */
+  /* Subtitles, people and settings, above the right end. The focused one says what
+   * it is. */
   const int16_t buttons_y = (int16_t)((bar_y - ui->action - 8) & ~1);
   int16_t buttons_x = (int16_t)(ui->safe.x + ui->safe.w);
-  if (has_settings(app)) {
-    static const char *const icons[] = {MPX_ICON_SUBTITLES, MPX_ICON_SETTINGS};
-    const int16_t wide = mpx_ui_button_w(ui, ui->action, true, NULL);
-    for (int i = 1; i >= 0; --i) {
-      buttons_x = (int16_t)(buttons_x - wide);
-      touch_hud(ui, (MpxRect){buttons_x, buttons_y, wide, ui->action},
-                MPX_HUD_BUTTONS, i, MPX_BTN_ACCEPT);
-      (void)mpx_ui_button(ui, buttons_x, buttons_y, ui->action, icons[i], NULL,
-                          app->hud == MPX_HUD_BUTTONS && app->col == i, false);
-      buttons_x = (int16_t)(buttons_x - (ui->sd ? 12 : mpx_ui_px(ui, 16)));
-    }
+  static const char *const icons[] = {MPX_ICON_SUBTITLES, MPX_ICON_PEOPLE,
+                                      MPX_ICON_SETTINGS};
+  const char *const names[] = {"Subtitles", app->in_room ? "Room" : "Watch Together",
+                               "Settings"};
+  HudButton buttons[3];
+  for (size_t i = hud_buttons(app, buttons); i-- > 0u;) {
+    const bool focused = app->hud == MPX_HUD_BUTTONS && app->col == i;
+    const char *name = focused ? names[buttons[i]] : NULL;
+    const int16_t wide = mpx_ui_button_w(ui, ui->action, true, name);
+    buttons_x = (int16_t)(buttons_x - wide);
+    touch_hud(ui, (MpxRect){buttons_x, buttons_y, wide, ui->action},
+              MPX_HUD_BUTTONS, (int)i, MPX_BTN_ACCEPT);
+    (void)mpx_ui_button(ui, buttons_x, buttons_y, ui->action, icons[buttons[i]],
+                        name, focused, false);
+    buttons_x = (int16_t)(buttons_x - (ui->sd ? 12 : mpx_ui_px(ui, 16)));
   }
   render_skip(ui, (int16_t)(buttons_y - 12), app->hud == MPX_HUD_BAR);
   if (app->hud == MPX_HUD_EPISODES)

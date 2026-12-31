@@ -1734,6 +1734,68 @@ static void journey_room(void) {
   no_freeze("while leaving");
 }
 
+static bool people_named(void) { return says("Room"); }
+static bool together_named(void) { return says("Watch Together"); }
+static bool people_shown(void) {
+  return says("1 viewer") && says("(You)") && says("Ready") && says("Leave Room");
+}
+static bool friends_shown(void) {
+  return app()->panel_depth == 2u && app()->people_count > 0u;
+}
+static bool invited(void) {
+  return app()->request.kind == MPX_REQUEST_NONE && app()->people[0].chosen;
+}
+static bool hung_up(void) {
+  return !state()->plex.ws_connected && g_player.state == MPX_PLAYER_IDLE;
+}
+
+static void journey_people(void) {
+  puts("A room made in the player, slow server");
+  sign_in();
+  open_grid(0u);
+  press(MPX_BTN_ACCEPT);
+  settle();
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = 1000u;
+  eventually(played_on, "a film plays alone");
+  press(MPX_BTN_R1);
+  g_mark_ms = 30000u;
+  eventually(played_on, "further on");
+  slow();
+  press(MPX_BTN_UP);
+  prompt(MPX_BTN_LEFT, together_named, "Watch Together beside settings");
+  const uint64_t left = g_player.position_ms;
+  prompt(MPX_BTN_ACCEPT, lobby_shown, "opens the lobby of the film");
+  eventually(in_lobby, "the room is joined");
+  run_ms(1000);
+  CHECK(says("Resume"), "which goes on from where it was");
+  no_freeze("while joining");
+  server("{\"delayMs\":0}");
+  press(MPX_BTN_ACCEPT);
+  g_mark_ms = left;
+  eventually(played_on, "and plays there");
+  CHECK(g_player.position_ms < left + 15000u, "and not far on: %u of %u",
+        (unsigned)g_player.position_ms, (unsigned)left);
+  CHECK(app()->player_in_room, "in the room");
+  press(MPX_BTN_UP);
+  prompt(MPX_BTN_LEFT, people_named, "people beside settings");
+  prompt(MPX_BTN_ACCEPT, panel_open, "open a panel");
+  eventually(people_shown, "with who is here");
+  press(MPX_BTN_ACCEPT);
+  eventually(friends_shown, "the friends to invite");
+  press(MPX_BTN_ACCEPT);
+  eventually(invited, "one is invited");
+  press(MPX_BTN_BACK);
+  g_mark_ms = g_player.position_ms + 1000u;
+  eventually(played_on, "the film plays on behind it");
+  slow();
+  press(MPX_BTN_DOWN);
+  prompt(MPX_BTN_ACCEPT, on_detail, "Leave Room goes back to the film's page");
+  CHECK(!app()->in_room, "out of the room");
+  eventually(hung_up, "and it hangs up and stops the film");
+  no_freeze("while leaving from the player");
+}
+
 static bool has_shelves(void) { return app()->shelf_count > 0u; }
 static bool demo(void) { return app()->is_demo_mode; }
 
@@ -2173,6 +2235,7 @@ int main(int argc, char **argv) {
                   {"photos", journey_photos},
                   {"live", journey_live},
                   {"room", journey_room},
+                  {"people", journey_people},
                   {"touch", journey_touch},
                   {"away", journey_away},
                   {"revoked", journey_revoked},

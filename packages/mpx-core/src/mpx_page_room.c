@@ -49,8 +49,16 @@ MpxPresence mpx_room_presence(const MpxApp *app) {
   return room;
 }
 
+/* Where Start begins: where the room is, or, in one that has not begun, where the
+ * viewer was when they made it. */
+static uint64_t starts_at(const MpxApp *app) {
+  return app->sync.paused && app->sync.position_ms == 0u
+             ? app->room_from_ms
+             : mpx_sync_projected_position_ms(&app->sync, app->now_ms);
+}
+
 static void start(MpxApp *app) {
-  uint64_t at = mpx_sync_projected_position_ms(&app->sync, app->now_ms);
+  uint64_t at = starts_at(app);
   if (app->player_dur_ms > 0u && at >= app->player_dur_ms)
     at = 0u;
   const bool playing = !app->sync.paused;
@@ -63,6 +71,9 @@ static void start(MpxApp *app) {
     (void)mpx_sync_apply(&app->sync, &evt);
   app->room_away = false;
   mpx_app_play(app, &app->playing, (uint32_t)at);
+  /* What waits behind the lobby is at the room's beginning. */
+  app->player_seek = at > 0u && at == app->room_from_ms;
+  app->room_from_ms = 0u;
 }
 
 void mpx_page_room_tick(MpxApp *app, uint32_t pressed) {
@@ -94,9 +105,8 @@ void mpx_page_room_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
-/* "Maya · Apple TV" is Maya. */
-static void first_name(const char *name, char *out, size_t cap) {
-  mpx_copy_text(out, cap, name);
+void mpx_room_name(const MpxRoomSeat *seat, char *out, size_t cap) {
+  mpx_copy_text(out, cap, seat->display_name);
   char *sep = strstr(out, " \xC2\xB7 ");
   if (sep != NULL)
     *sep = '\0';
@@ -125,7 +135,7 @@ static void lobby_hint(const MpxApp *app, char *out, size_t cap) {
     if (seat->participant.is_present)
       continue;
     if (missing < 2u)
-      first_name(seat->display_name, names[missing], sizeof(names[missing]));
+      mpx_room_name(seat, names[missing], sizeof(names[missing]));
     ++missing;
   }
   static const char rest[] = "not joined yet. You can start without them.";
@@ -189,7 +199,7 @@ void mpx_page_room_render(MpxUi *ui) {
   int16_t x = ui->x;
   for (size_t i = 0u; i < n; ++i) {
     const char *label = actions[i] == LOBBY_START
-                            ? (app->sync.paused && app->sync.position_ms == 0u
+                            ? (app->sync.paused && starts_at(app) == 0u
                                    ? "Start"
                                    : "Resume")
                         : actions[i] == LOBBY_NEXT
@@ -223,7 +233,7 @@ void mpx_page_room_render(MpxUi *ui) {
     if (left + step > ui->safe.x + ui->safe.w)
       break;
     char name[MPX_APP_NAME_MAX];
-    first_name(person->display_name, name, sizeof(name));
+    mpx_room_name(person, name, sizeof(name));
     const bool here = person->participant.is_present;
     const MpxColor state = !here           ? MPX_COLOR_TEXT_TERTIARY_RGBA8
                            : person->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8

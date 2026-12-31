@@ -1170,6 +1170,99 @@ static void test_player(void) {
   EXPECT(app.screen == MPX_SCREEN_DETAIL, "back again returns to the page");
 }
 
+/* From the bar to a button of the player's controls, which says its name. */
+static bool to_button(const char *name) {
+  for (int i = 0; i < 3 && app.hud != MPX_HUD_BUTTONS; ++i)
+    press(MPX_BTN_UP);
+  for (int i = 0; i < 3; ++i)
+    press(MPX_BTN_RIGHT);
+  for (int i = 0; i < 3; ++i) {
+    render("a button of the player");
+    if (says(name))
+      return true;
+    press(MPX_BTN_LEFT);
+  }
+  return false;
+}
+
+/* The people button: who watches along, or alone a room of what plays. */
+static void test_player_people(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_demo(tiers[t]);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_ACCEPT);
+    app.is_demo_mode = false;
+    app.home_load = MPX_LOAD_READY;
+    strcpy(app.playing.rating_key, "101");
+    const uint64_t at = app.player_pos_ms;
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && at > 0u, "a film plays alone");
+    press(MPX_BTN_UP);
+    render("controls");
+    EXPECT(says("Settings"), "Up leads to settings, tier %u", (unsigned)tiers[t]);
+    press(MPX_BTN_LEFT);
+    render("controls");
+    EXPECT(says("Watch Together"), "with people beside it");
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_LEFT);
+    render("controls");
+    EXPECT(says("Subtitles"), "and subtitles first");
+    EXPECT(to_button("Watch Together"), "back to people");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_ROOM && app.in_room &&
+               app.request.kind == MPX_REQUEST_ROOM,
+           "which opens the lobby of the film");
+    app.request.kind = MPX_REQUEST_NONE;
+    app.room_linked = app.room_host = true;
+    app.sync.paused = true;
+    app.sync.position_ms = 0u;
+    render("the lobby");
+    EXPECT(says("Resume"), "Start goes on from there");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && app.player_in_room &&
+               app.player_pos_ms == at && app.player_seek && !app.sync.paused,
+           "at %" PRIu64 ", not %" PRIu64, at, app.player_pos_ms);
+
+    static const char *const names[] = {"Robin", "Maya \xC2\xB7 Apple TV",
+                                        "Bartholomew Featherstonehaugh-Cholmondeley"};
+    app.seat_count = MPX_APP_ROOM_USERS;
+    for (size_t i = 0u; i < MPX_APP_ROOM_USERS; ++i) {
+      app.seats[i] = (MpxRoomSeat){.ready = i != 1u};
+      app.seats[i].participant.is_present = i != 7u;
+      mpx_copy_text(app.seats[i].display_name, sizeof(app.seats[i].display_name),
+                    i < 3u ? names[i] : i == 7u ? "Absent" : "Someone");
+    }
+    app.local_seat_index = 0u;
+    EXPECT(to_button("Room"), "in a room it is called that");
+    press(MPX_BTN_ACCEPT);
+    render("who watches along");
+    EXPECT(says("7 viewers") && says("Robin") && says_part("(You)") && says("Maya") &&
+               says("Buffering") && says("Ready") && !says("Absent"),
+           "who is here, and how each keeps up, tier %u", (unsigned)tiers[t]);
+    EXPECT(says("Invite Friends") && says("Leave Room"), "and what there is to do");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 2u && app.request.kind == MPX_REQUEST_FRIENDS,
+           "the friends to invite");
+    app.request.kind = MPX_REQUEST_NONE;
+    press(MPX_BTN_BACK);
+    app.room_host = false;
+    render("a guest's");
+    EXPECT(!says("Invite Friends") && says("Leave Room"),
+           "Plex lets only the host invite");
+    press(MPX_BTN_BACK);
+    EXPECT(app.panel_depth == 0u && app.screen == MPX_SCREEN_PLAYER,
+           "Back closes it, and the film plays on");
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(!app.in_room && app.screen == MPX_SCREEN_DETAIL && app.panel_depth == 0u,
+           "Leave Room goes back to the film's page");
+    app.playing.kind = MPX_MEDIA_LIVE_TV;
+    mpx_app_play(&app, &app.playing, 0u);
+    press(MPX_BTN_UP);
+    EXPECT(app.hud == MPX_HUD_BAR, "a channel has no such buttons");
+  }
+}
+
 /* Nothing is left to stream where a title ends. */
 static void test_seek_to_end(void) {
   start_demo(MPX_TIER_3);
@@ -5876,6 +5969,7 @@ int main(void) {
   test_artwork_that_failed();
   test_title_logo();
   test_player();
+  test_player_people();
   test_seek_to_end();
   test_corner_gaps();
   test_player_frame();

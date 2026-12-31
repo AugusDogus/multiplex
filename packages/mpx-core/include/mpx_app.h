@@ -453,6 +453,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_SUBTITLE_LANGUAGE,
   MPX_PANEL_SHOW_SUBTITLES,
   MPX_PANEL_ABOUT,
+  MPX_PANEL_ROOM, /* Who watches along, from the player. */
   MPX_PANEL_INVITE
 } MpxPanelKind;
 
@@ -528,7 +529,7 @@ typedef struct MpxPageRef {
 typedef enum MpxHud {
   MPX_HUD_HIDDEN = 0,
   MPX_HUD_BAR,     /* The scrubber has focus. */
-  MPX_HUD_BUTTONS, /* Subtitles and settings. */
+  MPX_HUD_BUTTONS, /* Subtitles, people and settings. */
   MPX_HUD_EPISODES,
   MPX_HUD_CHAPTERS
 } MpxHud;
@@ -840,6 +841,7 @@ typedef struct MpxApp {
    * player and back until the viewer leaves. */
   bool in_room, room_host;
   bool room_away; /* Stepped back to the lobby while the room plays on. */
+  uint64_t room_from_ms; /* Where Start begins a room made in the player. */
   MpxPlexRoom room;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;

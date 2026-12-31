@@ -392,6 +392,34 @@ static void player_room(MpxApp *app) {
   app->in_room = app->player_in_room = app->room_linked = true;
 }
 
+/* The button for who watches along, and what it opens in a full room. */
+static void player_people_button(MpxApp *app) {
+  player_room(app);
+  press(app, MPX_BTN_UP);
+  press(app, MPX_BTN_LEFT);
+}
+
+static void player_people(MpxApp *app) {
+  static const char *const names[] = {"Robin", "Maya",
+                                      "Bartholomew Featherstonehaugh", "Kai"};
+  app->seat_count = MPX_APP_ROOM_USERS;
+  for (size_t i = 0u; i < MPX_APP_ROOM_USERS; ++i) {
+    app->seats[i] = (MpxRoomSeat){.ready = i != 2u,
+                                  .participant = {.is_present = true}};
+    strcpy(app->seats[i].display_name, names[i % 4u]);
+  }
+  app->local_seat_index = 0u;
+  player_people_button(app);
+  press(app, MPX_BTN_ACCEPT);
+  rest(app);
+}
+
+static void player_together(MpxApp *app) {
+  player(app);
+  press(app, MPX_BTN_UP);
+  press(app, MPX_BTN_LEFT);
+}
+
 static void player_skip(MpxApp *app) {
   player(app);
   app->player_paused = false;
@@ -1543,6 +1571,9 @@ const Scene scenes[] = {
     {"room", room},
     {"player", player},
     {"player-room", player_room},
+    {"player-people-button", player_people_button},
+    {"player-people", player_people},
+    {"player-together", player_together},
     {"player-skip", player_skip},
     {"player-skip-controls", player_skip_controls},
     {"player-settings", player_settings},
