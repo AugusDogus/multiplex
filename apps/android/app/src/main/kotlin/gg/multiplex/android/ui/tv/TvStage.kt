@@ -3,6 +3,7 @@ package gg.multiplex.android.ui.tv
 import android.graphics.Bitmap
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -23,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +45,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -79,6 +82,8 @@ internal data class TvStage(
     /** Shown only on a title's own page, where there is room for them. */
     val score: String? = null,
     val credit: String? = null,
+    /** From where down names stand on the artwork, which is dimmed there. Null where they stand below it. */
+    val namesFrom: Dp? = null,
 ) {
     companion object {
         fun of(server: VerifiedServer, item: MediaItem, page: Boolean = false): TvStage {
@@ -179,12 +184,15 @@ private const val SAMPLE_HEIGHT = 18
 @Composable
 internal fun TvBackdrop(stage: TvStage?) {
     val server = stage?.server?.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
-    TvBackdrop { width, height -> stage?.art?.let { path -> server?.let { LibraryClient.backdropUrl(it, path, width, height) } } }
+    TvBackdrop(stage?.namesFrom, NAMES_SCRIM) { width, height -> stage?.art?.let { path -> server?.let { LibraryClient.backdropUrl(it, path, width, height) } } }
 }
 
-/** [picture] gives the address of the artwork for a size in pixels. A page with text over the artwork has it [dimmed]. */
+/** How far artwork dims under names, so that the year below them keeps a contrast of 4.5 even over plain white. */
+internal const val NAMES_SCRIM = 0.7f
+
+/** [picture] gives the address of the artwork for a size in pixels. From [dimmedFrom] down, where the page has text over it, it dims by [scrim]. */
 @Composable
-internal fun TvBackdrop(dimmed: Boolean = false, picture: (Float, Float) -> String?) {
+internal fun TvBackdrop(dimmedFrom: Dp?, scrim: Float, picture: (Float, Float) -> String?) {
     val palette = Multiplex.palette
     val still = Multiplex.env.reducedMotion
     val height = Multiplex.viewport.vh(MultiplexTokens.Primitive.HeroHeightVh)
@@ -192,6 +200,11 @@ internal fun TvBackdrop(dimmed: Boolean = false, picture: (Float, Float) -> Stri
     val wanted = with(LocalDensity.current) { picture(width.toPx(), height.toPx()) }
     var shown by remember { mutableStateOf(wanted) }
     var tint by remember { mutableStateOf(palette.canvas) }
+    val dim by animateFloatAsState(if (dimmedFrom == null) 0f else scrim, Multiplex.fadeSpec(), label = "dim")
+    // It keeps its place while it fades out.
+    var from by remember { mutableStateOf(dimmedFrom ?: height) }
+    SideEffect { if (dimmedFrom != null) from = dimmedFrom }
+    val ease = Tv.gap * 5
     val context = LocalContext.current
     LaunchedEffect(wanted) {
         delay(MultiplexTokens.Motion.SheetMs.toLong())
@@ -215,7 +228,8 @@ internal fun TvBackdrop(dimmed: Boolean = false, picture: (Float, Float) -> Stri
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            if (dimmed) drawRect(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity))
+                            val full = from.toPx()
+                            drawRect(Brush.verticalGradient(listOf(palette.canvas.copy(alpha = 0f), palette.canvas.copy(alpha = dim)), full - ease.toPx(), full))
                             drawRect(Brush.horizontalGradient(0f to Color.Transparent, FADE_ACROSS to Color.Black), blendMode = BlendMode.DstIn)
                             drawRect(Brush.verticalGradient(FADE_DOWN to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                         },

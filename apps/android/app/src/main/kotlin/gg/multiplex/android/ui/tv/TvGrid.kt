@@ -62,7 +62,7 @@ internal data class TvGridModel(val lines: List<TvLine>, val columns: Int) {
 
 /** Puts the picture of the focused card behind the page, and that of the first one before focus has been in [grid]. */
 @Composable
-internal fun OnStage(grid: TvGridModel, focus: TvFocus) = OnStage((lastFocused(focus, grid::at) ?: grid.lines.firstOrNull()?.cards?.first())?.stage)
+internal fun OnStage(grid: TvGridModel, focus: TvFocus) = OnStage((lastFocused(focus, grid::at) ?: grid.lines.firstOrNull()?.cards?.first())?.stage, namesFrom = Tv.px(0))
 
 /** The width of one card when [columns] of them fill the page beside [reserved] on the right. */
 @Composable

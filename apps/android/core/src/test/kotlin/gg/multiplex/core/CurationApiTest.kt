@@ -309,6 +309,9 @@ class CurationApiTest {
         assertEquals("/library/sections/1/art/9", movies.copy(art = "/library/sections/1/art/9").picture)
         assertEquals("/:/resources/movie-fanart.jpg", movies.copy(composite = null).picture)
         assertNull(Section("1", "movie", "Movies").picture)
+        val bare = PlexJson.decodeFromString(Section.serializer(), """{"key":"4","type":"artist","title":"Audiobooks","updatedAt":1767139200}""")
+        assertEquals("most servers name neither", "/library/sections/4/composite/1767139200", bare.picture)
+        assertEquals("before a stock one", "/library/sections/4/composite/1767139200", bare.copy(art = "/:/resources/artist-fanart.jpg").picture)
     }
 
     @Test

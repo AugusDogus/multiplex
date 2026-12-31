@@ -27,16 +27,25 @@ enum class MediaKind(val label: String) {
     }
 }
 
-/** [art] is the library's picture, and [composite] Plex's mosaic of what is in it. */
+/** [art] is the library's picture, and [composite] Plex's mosaic of what is in it. Most servers name neither. */
 @Serializable
-data class Section(val key: String, val type: String, val title: String, val art: String? = null, val composite: String? = null) {
-    /** What stands for this library alone: Plex gives those without art of their own a stock picture of their type. */
-    val picture: String? get() = art?.takeUnless { it.startsWith(STOCK) } ?: composite ?: art
-
-    private companion object {
-        const val STOCK = "/:/resources/"
-    }
+data class Section(
+    val key: String,
+    val type: String,
+    val title: String,
+    val art: String? = null,
+    val composite: String? = null,
+    @Serializable(with = LenientInt::class) val updatedAt: Int? = null,
+) {
+    /**
+     * What stands for this library alone: Plex gives those without art of their own a stock picture of their
+     * type. The mosaic is at its address also where the listing leaves it out.
+     */
+    val picture: String? get() = art?.takeUnless { it.startsWith(STOCK) } ?: composite ?: updatedAt?.let { "/library/sections/$key/composite/$it" } ?: art
 }
+
+/** Where Plex keeps the pictures that are the same on every server. */
+private const val STOCK = "/:/resources/"
 
 /** Plex `Stream.streamType`: 1 video, 2 audio, 3 subtitle. Other stream types are ignored. */
 enum class StreamKind(val wire: Int) {

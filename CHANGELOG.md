@@ -44,6 +44,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android TV: the picture of the selected title, collection, playlist, category or library stands behind the page everywhere, also in All Libraries, Downloads, Search and the music player.
 - Android phones and TV: a finished download shows the size of its file. One that is under way or has failed is a poster too, with how far it is, Cancel and Try Again. Offline Downloads shows posters instead of a list.
 - Android TV: the letters beside a library have a dark ground of their own, so they can be read over a light picture.
+- Android TV: All Libraries shows the mosaic of posters of the selected library behind the page, also where the server does not name one. Names and years under posters, and the rows of playlists and albums, can be read over any picture.
 - Android tablets: pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.
 - Android phones and tablets: signing in, connecting and a server that does not answer at the start are a card with the logo.
 - Android phones and TV: a page that has nothing to show while your server does not answer says so in its middle, with Try Again.
