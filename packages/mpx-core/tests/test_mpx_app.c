@@ -4247,6 +4247,54 @@ static void test_mosaic_backdrop(void) {
   }
 }
 
+/* How wide the frame of the focused tile is, as it is drawn. */
+static int16_t frame_w(void) {
+  int16_t w = 0;
+  for (size_t i = 0u; i < list.cmd_count; ++i)
+    if (list.cmds[i].type == MPX_DRAW_ROUND_RECT_9SLICE &&
+        list.cmds[i].color == MPX_FOCUS_OUTLINE_RGBA8 && list.cmds[i].rect.w > w)
+      w = list.cmds[i].rect.w;
+  return w;
+}
+
+/* The frame of a tile is whole at both ends of a row, and beside the keys. */
+static void test_whole_frames(void) {
+  static const MpxTileShape shapes[] = {MPX_SHAPE_POSTER, MPX_SHAPE_ALBUM,
+                                        MPX_SHAPE_PHOTO, MPX_SHAPE_CARD};
+  const MpxCatalogItem item = title(MPX_ITEM_MOVIE, "1", "One");
+  for (size_t t = 0u; t < TIERS; ++t) {
+    for (size_t s = 0u; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
+      start_live(tiers[t]);
+      app.screen = MPX_SCREEN_LIST;
+      mpx_list_init(&app.grid.list, app.grid.items, MPX_APP_GRID_ITEMS,
+                    MPX_APP_GRID_PAGE, shapes[s], "All");
+      app.grid.list.total = 24u;
+      app.grid.list.load = MPX_LOAD_READY;
+      for (uint32_t i = 0u; i < 24u; ++i)
+        mpx_list_put(&app.grid.list, app.grid.items, i, &item);
+      render("the first of a row");
+      const int16_t first = frame_w();
+      app.grid.list.focus = (uint32_t)mpx_nav_grid_columns(&app) - 1u;
+      render("the last of a row");
+      EXPECT(first > 0 && frame_w() == first,
+             "the last frame is as wide as the first: %d of %d, tier %u, shape %u",
+             (int)frame_w(), (int)first, (unsigned)tiers[t], (unsigned)shapes[s]);
+    }
+    start_live(tiers[t]);
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+    strcpy(app.query, "one");
+    MpxCatalogItem episode = title(MPX_ITEM_EPISODE, "2", "Low Water");
+    fill(&app.shelves[0], "Episodes", "/e", &episode, 1u);
+    app.shelves[0].list.shape = MPX_SHAPE_STILL;
+    app.shelf_count = 1u;
+    app.shelves_load = MPX_LOAD_READY;
+    app.row = 1u;
+    render("an episode that was found");
+    EXPECT(says("Low Water"), "it has its name under it, tier %u",
+           (unsigned)tiers[t]);
+  }
+}
+
 /* Every page has a picture of what it is about, or of its focused tile. */
 static void test_backdrops(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
@@ -6026,6 +6074,7 @@ int main(void) {
   test_film_list();
   test_backdrops();
   test_mosaic_backdrop();
+  test_whole_frames();
   test_continue_watching();
   test_channel_logos();
   test_collection_of_shows();

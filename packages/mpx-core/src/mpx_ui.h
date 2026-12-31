@@ -58,8 +58,8 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
 int16_t mpx_ui_px(const MpxUi *ui, int32_t reference);
 int16_t mpx_ui_line(uint8_t font_px);
 MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape);
-/* What a grid leaves free at its right edge for the frame of the last tile. SD
- * cuts everything off where not every television shows it. */
+/* What a grid leaves free at its right edge for the frame of the last tile, as
+ * nothing is drawn where not every television shows it. */
 int16_t mpx_ui_frame(const MpxUi *ui);
 
 void mpx_ui_fill(MpxUi *ui, MpxRect r, MpxColor color, int16_t radius);

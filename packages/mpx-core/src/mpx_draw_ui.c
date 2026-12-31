@@ -125,7 +125,7 @@ MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list) {
 }
 
 int16_t mpx_ui_frame(const MpxUi *ui) {
-  return ui->sd ? (int16_t)(ui->rim + ui->lift) : 0;
+  return (int16_t)(ui->rim + ui->lift + (ui->glass ? MPX_FOCUS_GLOW_RADIUS_PX : 0));
 }
 
 MpxRect mpx_ui_tile_size(const MpxUi *ui, MpxTileShape shape) {
@@ -1266,7 +1266,14 @@ static MpxRect shelf_tile(const MpxUi *ui, MpxTileShape shape) {
 void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused) {
   const MpxApp *app = ui->app;
-  const MpxRect size = shelf_tile(ui, list->shape);
+  MpxRect size = shelf_tile(ui, list->shape);
+  const int32_t step = size.w + ui->gap;
+  if (ui->sd && size.w + ui->lift + ui->rim > w) {
+    /* Beside the keys of search there is less room than one episode takes. */
+    const int16_t wide = even(w - ui->lift - ui->rim);
+    size.h = even(size.h * wide / size.w);
+    size.w = wide;
+  }
   const int16_t head = mpx_ui_line(ui->font.title);
   /* Its lower letters stay clear of the light around a lifted tile. */
   const int16_t head_y = ui->sd ? y : (int16_t)(y - mpx_ui_px(ui, 4));
@@ -1290,7 +1297,6 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   (int16_t)(end - clip_top)};
   if (ui->status == MPX_OK)
     keep(ui, mpx_draw_clip_push_bleed(ui->list, clip, ui->layer));
-  const int32_t step = size.w + ui->gap;
   /* Until the first page says how many there are, show a full row of shapes. */
   const uint32_t total = list->load == MPX_LOAD_READY
                              ? list->total
