@@ -418,7 +418,8 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             is PlexResult.Err -> return failed(children.error)
             is PlexResult.Ok -> children.value
         }
-        state.update { it.copy(children = loaded, error = if (virtual) null else it.error) }
+        // The tile it was opened from may have counted before something was added.
+        state.update { it.copy(item = if (virtual) it.item.copy(leafCount = loaded.size) else it.item, children = loaded, error = if (virtual) null else it.error) }
         if (item.type == "artist") {
             val songs = client.songs(server, item.ratingKey)
             return when (songs) {
@@ -435,6 +436,12 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
             is PlexResult.Err -> failed(target.error)
             is PlexResult.Ok -> state.update { it.copy(target = target.value?.let(PlayState::Ready) ?: PlayState.Nothing) }
         }
+    }
+
+    /** Changes what the page of [playlist] lists, before its server is told or after it refused. */
+    fun arrange(server: VerifiedServer, playlist: MediaItem, change: (List<MediaItem>) -> List<MediaItem>) = entry(server, playlist).update { current ->
+        val children = change(current.children ?: return@update current)
+        current.copy(item = current.item.copy(leafCount = children.size), children = children, target = PlayTarget.ofList(children)?.let(PlayState::Ready) ?: PlayState.Nothing)
     }
 
     /** Adds what is like [item] to its page. Extra rows are not worth a message when they fail. */

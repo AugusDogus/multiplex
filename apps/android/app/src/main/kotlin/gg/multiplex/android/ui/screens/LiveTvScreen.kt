@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -41,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.Opening
@@ -49,10 +48,10 @@ import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.ChannelLogo
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.android.ui.tv.serverImage
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgCell
@@ -120,8 +119,12 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     val slotMinutes = MultiplexTokens.Primitive.EpgSlotMinutes
     val channelColumn = viewport.width * (MultiplexTokens.Primitive.EpgChannelColumnPct / 100f)
     val hourWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_HOUR
+    val channelWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_CHANNELS
     val slotWidth = hourWidth / SLOTS_PER_HOUR
-    val rowHeight = viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
+    val names = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.toDp() } * PHONE_NAME_LINES
+    val row = viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
+    val logoHeight = if (viewport.isExpanded) row - spacing.half else spacing.gutter * 2
+    val rowHeight = maxOf(row, if (viewport.isExpanded) names else logoHeight + names)
     val headerHeight = spacing.gutter * 2
     val slots = ((tv.windowEndMs - tv.windowStartMs) / (slotMinutes * 60_000L)).toInt()
     val cells = remember(tv) { EpgGrid.layout(tv.guide, tv.windowStartMs, tv.windowEndMs, slotMinutes) }
@@ -134,9 +137,9 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding())) {
         Row(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, edge, Multiplex.sheetShape)) {
-            Column(Modifier.width(channelColumn)) {
+            Column(Modifier.width(channelWidth)) {
                 Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { NowPill(clock.format(Date(now))) }
-                channels.forEach { ChannelCell(it, rowHeight) }
+                channels.forEach { ChannelCell(it, channelWidth, logoHeight, rowHeight) }
             }
             Box(Modifier.width(1.dp).height(headerHeight + rowHeight * channels.size).background(edge))
             // One scroller for the hours, the programs and the line, so they can never drift apart.
@@ -175,20 +178,39 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     }
 }
 
+/** A channel's logo with its name and number: beside it where the column is wide, under it on a phone. */
 @Composable
-private fun ChannelCell(channel: Channel, height: Dp) {
+private fun ChannelCell(channel: Channel, width: Dp, logoHeight: Dp, height: Dp) {
     val palette = Multiplex.palette
+    val type = MaterialTheme.typography
+    val spacing = Multiplex.spacing
     val server = LocalServer.current
-    Column(Modifier.fillMaxWidth().height(height).padding(horizontal = Multiplex.spacing.half), verticalArrangement = Arrangement.Center) {
-        val size = Multiplex.spacing.gutter
-        // The number beside the logo leaves the name two lines, enough for most to be read in full.
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
-            channel.thumb?.let { serverImage(server, it, size, size) }?.let { AsyncImage(it, null, Modifier.size(size), contentScale = ContentScale.Fit) }
-            channel.vcn?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1) }
+    val names = @Composable {
+        Text(channel.title, style = type.labelMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        channel.vcn?.let { Text(it, style = type.bodySmall, color = palette.textSecondary, maxLines = 1) }
+    }
+    if (Multiplex.viewport.isExpanded) {
+        Row(Modifier.fillMaxWidth().height(height).padding(horizontal = spacing.half), Arrangement.spacedBy(spacing.half), Alignment.CenterVertically) {
+            ChannelLogo(server, channel.thumb, logoHeight * LOGO_RATIO, logoHeight)
+            Column(Modifier.weight(1f)) { names() }
         }
-        Text(channel.title, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    } else {
+        Column(Modifier.fillMaxWidth().height(height).padding(horizontal = spacing.half), Arrangement.Center) {
+            ChannelLogo(server, channel.thumb, width - spacing.half * 2, logoHeight)
+            Spacer(Modifier.height(spacing.quarter / 2))
+            names()
+        }
     }
 }
+
+/** Most channels have a wide logo, and a square one still fills this box from top to bottom. */
+internal const val LOGO_RATIO = 1.75f
+
+/** A phone's channel column in shares of the token's, so the names have room under the logos. */
+private const val PHONE_CHANNELS = 1.3f
+
+/** Lines of the smallest text a channel has under its logo on a phone, with the gaps around them. */
+private const val PHONE_NAME_LINES = 2.6f
 
 @Composable
 private fun ProgramCell(cell: EpgCell, slotWidth: Dp, nowOffset: Dp, live: Boolean, tuning: Boolean, onTune: () -> Unit) {

@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -59,6 +60,7 @@ import gg.multiplex.core.reach.Servers
 
 const val MARK_WATCHED = "Mark Watched"
 const val MARK_UNWATCHED = "Mark Unwatched"
+const val REMOVE_FROM_PLAYLIST = "Remove from Playlist"
 const val REMOVE_FROM_CONTINUE_WATCHING = "Remove from Continue Watching"
 
 /** Names the long press for TalkBack: it opens a menu rather than acting. */
@@ -187,9 +189,9 @@ internal fun runItemAction(action: ItemAction, server: VerifiedServer, item: Med
     }
 }
 
-/** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. */
+/** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. A playlist that can be changed adds [onRemove]. */
 @Composable
-internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false) {
+internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false, onRemove: (() -> Unit)? = null) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = Multiplex.sheetShape) {
         val nav = LocalNavigator.current
         val server = LocalServer.current
@@ -216,6 +218,7 @@ internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolea
                 onClick = { run(action) },
             )
         }
+        if (onRemove != null) DropdownMenuItem({ Text(REMOVE_FROM_PLAYLIST) }, { onDismiss(); onRemove() }, leadingIcon = { Icon(Icons.Default.PlaylistRemove, null) })
     }
 }
 

@@ -66,13 +66,13 @@ import gg.multiplex.tokens.MultiplexTokens
 @Composable
 private fun Titled(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
-        Heading(title)
+        ContentsHeading(title)
         content()
     }
 }
 
 @Composable
-private fun Heading(title: String) {
+internal fun ContentsHeading(title: String) {
     Text(title, style = MaterialTheme.typography.headlineMedium, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() })
 }
 
@@ -112,7 +112,7 @@ internal fun TechnicalStrip(rows: List<InfoRow>) {
 private val HOLDS_ITEMS = setOf("show", "season", "artist", "album", "collection", "playlist", "photoalbum")
 
 /** What is inside the item: seasons, episodes, albums, tracks, or a collection's or playlist's titles. With [waits] its server has to be back for them. */
-internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppViewModel, waits: Boolean) {
+internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppViewModel, waits: Boolean, drag: RowDrag, gap: Dp) {
     val item = details.item
     val children = details.children
     if (item.type !in HOLDS_ITEMS) return
@@ -124,6 +124,7 @@ internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppView
     val seasons = children.filter { it.type == "season" }
     val episodes = children.filter { it.type == "episode" }
     when {
+        isFilmList(details) -> filmRows(details, viewModel, drag, gap)
         item.type == "playlist" -> rows("contents", children, viewModel, numbered = false, showArt = true)
         item.type == "album" -> rows("contents", children, viewModel, numbered = true, showArt = false)
         seasons.isNotEmpty() -> item(key = "seasons") { Seasons(seasons) }
@@ -139,7 +140,7 @@ private fun Seasons(seasons: List<MediaItem>) {
     val spacing = Multiplex.spacing
     val width = posterWidth()
     Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        Heading("Seasons")
+        ContentsHeading("Seasons")
         LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {
             items(seasons, key = { it.ratingKey }) { season ->
                 val leaves = season.leafCount?.takeIf { it > 0 }
@@ -314,7 +315,7 @@ internal fun CastRow(roles: List<Tag>) {
     val spacing = Multiplex.spacing
     val width = if (Multiplex.viewport.isExpanded) CastPhoto + spacing.gutter * 2 else Multiplex.viewport.width * CAST_FRACTION
     Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        Heading("Cast & Crew")
+        ContentsHeading("Cast & Crew")
         LazyRow(contentPadding = PaddingValues(horizontal = spacing.half)) {
             items(roles.take(MAX_CAST)) { role ->
                 val open = Cast.idOf(role)?.let { id -> Modifier.clip(Multiplex.tileShape).clickable(onClickLabel = "Open") { nav.push(Page.Person(server, id, role.tag, role.thumb)) } }

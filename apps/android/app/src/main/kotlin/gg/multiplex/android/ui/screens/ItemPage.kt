@@ -153,17 +153,24 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
     val item = details.item
     val expanded = Multiplex.viewport.isExpanded
     val waits = isSaid(details.error, lacks = details.children == null)
+    val gap = spacing.gutter + spacing.half
+    // Rows of a list are nearer to each other than the parts of a page, which then bring the gap themselves.
+    val isFilmList = isFilmList(details)
+    val drag = remember(page.key) { RowDrag(list) }
+    LaunchedEffect(details.children) { drag.settled() }
+    val (above, below) = with(LocalDensity.current) { LocalChromePadding.current.calculateTopPadding().roundToPx() to bottomClearance().roundToPx() }
+    LaunchedEffect(drag.held != null) { drag.scrollAtEdges(above, below) }
     LazyColumn(
         Modifier.fillMaxSize(),
         state = list,
         contentPadding = PaddingValues(bottom = bottomClearance()),
-        verticalArrangement = Arrangement.spacedBy(spacing.gutter + spacing.half),
+        verticalArrangement = if (isFilmList) Arrangement.Top else Arrangement.spacedBy(gap),
     ) {
         item(key = "header") { Header(details, viewModel) }
         details.error?.takeUnless { waits }?.let { error ->
             item(key = "error") {
                 val scope = rememberCoroutineScope()
-                Gutters { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
+                Box(Modifier.padding(horizontal = spacing.gutter).padding(top = if (isFilmList) gap else 0.dp)) { InlineMessage(error, onRetry = { scope.launch { viewModel.loadDetails(page.server, page.item) } }) }
             }
         }
         // Wide screens have room for the summary beside the poster.
@@ -171,7 +178,7 @@ internal fun ItemPage(page: Page.Item, viewModel: AppViewModel) {
         if (summary != null && !expanded) item(key = "about") { Gutters { About(summary) } }
         val technical = MediaReport.strip(item)
         if (technical.isNotEmpty()) item(key = "technical") { TechnicalStrip(technical) }
-        itemContents(details, viewModel, waits)
+        itemContents(details, viewModel, waits, drag, gap)
         if (item.roles.isNotEmpty()) item(key = "cast") { CastRow(item.roles) }
     }
 }

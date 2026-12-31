@@ -43,7 +43,6 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
@@ -53,13 +52,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.ChannelLogo
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.LOGO_RATIO
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -235,8 +235,7 @@ private const val CHANNEL_SHARE = 0.75f
 private fun ChannelCell(channel: Channel, server: VerifiedServer, modifier: Modifier) {
     val palette = Multiplex.palette
     Row(modifier.padding(end = Tv.half), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
-        val size = Tv.action
-        serverImage(server, channel.thumb, size, size)?.let { AsyncImage(it, null, Modifier.size(size), contentScale = ContentScale.Fit) }
+        ChannelLogo(server, channel.thumb, Tv.action * LOGO_RATIO, Tv.action)
         Column(Modifier.weight(1f)) {
             Text(channel.title, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             channel.vcn?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1) }

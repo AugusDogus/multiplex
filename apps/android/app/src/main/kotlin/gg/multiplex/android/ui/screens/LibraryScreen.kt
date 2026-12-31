@@ -259,7 +259,7 @@ private fun CategoryTile(category: LibraryCategory, onClick: () -> Unit) {
 /** A finished download: the server it came from, and what its file takes on this device. */
 internal data class LocalCopy(val server: VerifiedServer, val item: MediaItem, val bytes: Long) {
     /** What stands under its title: the year, or the episode, and the size. */
-    val lines: List<String> get() = MediaFacts.cardLines(item).let { it.dropLast(1) + (it.takeLast(1) + MediaReport.fileSize(bytes)).joinToString(" · ") }
+    val lines: List<String> get() = linesWith(item, MediaReport.fileSize(bytes))
 }
 
 /** This profile's finished downloads from every connected server. */
