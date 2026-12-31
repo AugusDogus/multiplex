@@ -1421,6 +1421,10 @@ test("removeFromContinueWatching, section hubs, collections, playlists, watchlis
   expect(await move(second?.playlistItemID, `?after=${first?.playlistItemID}`)).toBe(200);
   expect(await entries()).toMatchObject([{ ratingKey: "101" }, { ratingKey: "102" }]);
   expect(await move(first?.playlistItemID, "?after=1")).toBe(404);
+  const taken = `/playlists/${newPlKey}/items/${first?.playlistItemID}`;
+  expect((await request(taken, token, "DELETE")).status).toBe(200);
+  expect(await entries()).toMatchObject([{ ratingKey: "102" }]);
+  expect((await request(taken, token, "DELETE")).status).toBe(404);
   expect((await request(`/playlists/${newPlKey}`, token, "DELETE")).status).toBe(200);
 
   // Discover Watchlist

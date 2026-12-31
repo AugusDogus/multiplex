@@ -505,6 +505,17 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
       return metadata([serializePlaylist(created)]);
     }
     if (req.method === "DELETE") {
+      const [, plFrom, taken] = /^\/playlists\/(\d+)\/items\/(\d+)$/.exec(path) ?? [];
+      if (plFrom) {
+        const pl = playlists.find((entry) => entry.ratingKey === plFrom);
+        const place = pl?.entries.findIndex((entry) => entry.id === Number(taken)) ?? -1;
+        if (!pl || place < 0)
+          return Response.json({ error: "Unknown playlist item." }, { status: 404 });
+        if (pl.smart)
+          return Response.json({ error: "A smart playlist fills itself." }, { status: 400 });
+        pl.entries.splice(place, 1);
+        return metadata([serializePlaylist(pl)]);
+      }
       const plDel = /^\/playlists\/(\d+)$/.exec(path)?.[1];
       if (plDel) {
         const idx = playlists.findIndex((entry) => entry.ratingKey === plDel);
