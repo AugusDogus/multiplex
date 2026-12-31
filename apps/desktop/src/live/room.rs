@@ -79,6 +79,10 @@ impl Worker {
 
     pub(super) fn local_playback_ready(&mut self, tel: &PlaybackTelemetry, now: Instant) -> bool {
         let connected = self.room.as_ref().is_some_and(Syncplay::connected);
+        if self.is_still() {
+            self.last_progress = None;
+            return false;
+        }
         // A picture held for the room could go on at any moment.
         if self.chase.is_holding() {
             self.last_progress = None;
@@ -425,6 +429,92 @@ mod tests {
                 assert!(worker.queue.is_empty());
                 let opened = |u| matches!(u, Update::Details(..) | Update::Stopped);
                 assert!(!fixture.updates.try_iter().any(opened));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// What the room hears first of these two: where it is taken, or that this seat is ready.
+    fn next_word(told: &mpsc::Receiver<String>) -> Option<serde_json::Value> {
+        std::iter::from_fn(|| told.recv_timeout(Duration::from_millis(500)).ok())
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+            .find(|frame| {
+                frame["State"]["playstate"]["doSeek"] == true || frame["Set"]["ready"].is_object()
+            })
+    }
+
+    /// A minute ago the server went away in a room at 0:40, and now it is back.
+    #[test]
+    fn a_room_goes_back_only_to_what_nobody_saw() -> TestResult {
+        for (bob, goes_back) in [
+            (Some(false), true),
+            // He has a server of his own, or Plex's own app, or has not said anything.
+            (Some(true), false),
+            (None, false),
+        ] {
+            with_fixture(|worker, fixture| {
+                let preroll = async_transcode(worker, fixture)?;
+                let [film, _] = films(worker)?;
+                worker.player.as_mut().ok_or("player")?.seek_ms(40_000)?;
+                let (origin, told) = rooms(true)?;
+                let own = worker.session.clone();
+                worker.session = own.with_rooms_at(&origin);
+                let made = worker.handle(Command::Create(Box::new(film), vec![2]));
+                worker.session = own;
+                made?;
+                worker.tick()?;
+                let ready =
+                    |is_ready: bool| serde_json::json!({"Set":{"ready":{"isReady":is_ready}}});
+                assert_eq!(next_word(&told), Some(ready(true)));
+
+                worker.break_off(&Error::Transport("stream".into()));
+                assert_eq!(next_word(&told), Some(ready(false)));
+                let now_ms = crate::net::now_ms();
+                let room = worker.room_mut()?;
+                room.state.syncplay.apply(SyncplayEvent::RemoteState {
+                    now_ms: now_ms - 60_000,
+                    from_device_id: "bob".into(),
+                    command_id: 9,
+                    paused: false,
+                    position_ms: 40_000,
+                    local_position_ms: None,
+                });
+                for (name, is_ready) in [("alice", Some(false)), ("bob", bob)] {
+                    let user_id = 1;
+                    let seat = crate::state::Connection { user_id, is_ready };
+                    room.state.connections.insert(name.into(), seat);
+                }
+                room.look(now_ms - 60_000);
+                room.look(now_ms);
+
+                worker.go_on_by_itself(true);
+                let at = |worker: &Worker| -> TestResult<u64> {
+                    let player = worker.player.as_ref().ok_or("player")?;
+                    Ok(player.telemetry().position_ms)
+                };
+                let opened_at = at(worker)?;
+                if goes_back {
+                    assert_eq!(opened_at, 40_000);
+                } else {
+                    assert!((100_000..103_000).contains(&opened_at), "{opened_at}");
+                }
+                // It loads, and then the first picture stands: neither is a picture that runs.
+                worker.tick()?;
+                preroll.set(Preroll::Ready);
+                worker.tick()?;
+                assert!(worker.is_still());
+                assert_eq!(next_word(&told), None, "nobody has a picture yet");
+
+                worker.player.as_mut().ok_or("player")?.play()?;
+                worker.tick()?;
+                assert!(!worker.is_still());
+                if goes_back {
+                    let word = next_word(&told).ok_or("the room was not told")?;
+                    assert_eq!(word["State"]["playstate"]["position"], 40.0);
+                    assert_eq!(word["State"]["playstate"]["paused"], false);
+                }
+                assert_eq!(next_word(&told), Some(ready(true)));
                 Ok(())
             })?;
         }

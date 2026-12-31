@@ -4,6 +4,7 @@ use crate::{
     net::{Error, Result},
     playback::{PlaybackTelemetry, TransportState},
 };
+use mpx_protocol::DriftConfig;
 use std::time::{Duration, Instant};
 
 /// A stream lost again within this long of being reopened is not coming back.
@@ -67,7 +68,64 @@ impl Lost {
     }
 }
 
+/// A picture that stands because its stream was lost.
+#[derive(Default)]
+pub(super) struct Still {
+    /// Whether the server was gone meanwhile.
+    pub(super) was_gone: bool,
+}
+
 impl Worker {
+    /// Whether the picture stands since its stream was lost, also while that is opened again.
+    pub(super) fn is_still(&self) -> bool {
+        self.still.is_some()
+    }
+
+    /// Notices that the picture runs again, with the `(frames, position)` of the last look at it. If
+    /// nobody in the room had one either, the room comes back to here. Otherwise somebody watched on,
+    /// and this seat catches up with them.
+    pub(super) fn follow_return(&mut self, tel: &PlaybackTelemetry, before: Option<(u64, u64)>) {
+        let Some(player) = self
+            .player
+            .as_mut()
+            .filter(|player| player.playback_ready())
+        else {
+            return;
+        };
+        let runs = match before {
+            Some((frames, _)) if tel.presented_frames > 0 => tel.presented_frames > frames,
+            Some((_, at)) => tel.position_ms > at,
+            None => false,
+        };
+        if !runs && tel.state == TransportState::Playing {
+            return;
+        }
+        let Some(still) = self.still.take() else {
+            return;
+        };
+        let now_ms = crate::net::now_ms();
+        let Some(room) = self.room.as_mut().filter(|_| still.was_gone) else {
+            return;
+        };
+        let Some(back) = room.goes_back_to(now_ms) else {
+            return;
+        };
+        let mut returns = || -> Result<()> {
+            self.chase.is_met(player.as_mut())?;
+            // Usually it was opened there. Then the room is only a moment behind, and gets here.
+            let drift = DriftConfig::default();
+            if tel.position_ms.abs_diff(back) > drift.hard_seek_threshold_ms {
+                player.seek_ms(back)?;
+                self.chase.sent(now_ms);
+            }
+            room.control(back, None)?;
+            Ok(())
+        };
+        if let Err(error) = returns() {
+            (self.send)(Update::Status(error.to_string()));
+        }
+    }
+
     pub(super) fn has_stopped(&self) -> bool {
         matches!(self.flow, Flow::Stopped(_))
     }
@@ -131,6 +189,8 @@ impl Worker {
             lost.plays = tel.state != TransportState::Paused;
         }
         lost.is_gone = error.is_lost();
+        let is_gone = lost.is_gone || self.watch.is_gone();
+        self.still.get_or_insert_default().was_gone |= is_gone;
         lost.why = if lost.is_gone {
             "Playback stopped because the server no longer answers.".into()
         } else {
@@ -205,6 +265,9 @@ impl Worker {
     pub(super) fn go_on_by_itself(&mut self, was_gone: bool) {
         if let Some(lost) = &mut self.lost {
             lost.fruitless = if was_gone { 0 } else { lost.fruitless + 1 };
+        }
+        if let Some(still) = &mut self.still {
+            still.was_gone |= was_gone;
         }
         self.reopen();
     }

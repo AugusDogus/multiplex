@@ -63,6 +63,12 @@ impl Chase {
         self.opened = Some(now_ms);
     }
 
+    /// The room came to where the player is, so there is nothing to catch up with.
+    pub(super) fn is_met(&mut self, player: &mut dyn LivePlayer) -> Result<(), PlaybackError> {
+        self.opened = None;
+        self.end(player)
+    }
+
     /// The player opens where the room is, so this command is already carried out.
     pub(super) fn heard(&mut self, outcome: &SyncplayOutcome) {
         self.command = Some(outcome.command_id);
