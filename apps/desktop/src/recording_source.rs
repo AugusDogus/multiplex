@@ -5,6 +5,7 @@
 //! HLS demuxer does, it takes the time from there instead. This source does that: it finds the place
 //! by the recording's own clock, and stamps what it sends with the time that clock gives.
 use crate::{
+    head_start::Reserve,
     http_source::{Reader, Stopped, describe, lock, pad_templates},
     recording::{self, PACKET, Reading, SECOND, Timeline, packets},
 };
@@ -68,6 +69,13 @@ glib::wrapper! {
         @implements gst::URIHandler;
 }
 
+impl RecordingSource {
+    /// Lets the source see whether the player that reads from it has picture left without it.
+    pub(crate) fn follow(&self, reserve: Reserve) {
+        self.imp().reader.follow(reserve);
+    }
+}
+
 fn clock_time(ticks: u64) -> ClockTime {
     ClockTime::from_nseconds(ticks.saturating_mul(100_000) / 9)
 }
@@ -97,7 +105,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct RecordingSource {
-        reader: Reader,
+        pub(super) reader: Reader,
         playing: Mutex<Playing>,
         length: Mutex<Option<ClockTime>>,
     }
