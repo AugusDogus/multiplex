@@ -2,11 +2,12 @@ import type { Problem } from "../../client/problem";
 
 /**
  * - `Dropped`: the server says that it has no such stream.
+ * - `Refused`: it answered, and the browser hides what. Once it is there, that means `Dropped`.
  * - `CutShort`: it ended well before the title does.
  * - `Unanswered`: something did not come. The server may be gone.
  * - `Stuck`: the picture stands still, and nothing says why.
  */
-type LossKind = "Dropped" | "CutShort" | "Unanswered" | "Stuck";
+type LossKind = "Dropped" | "Refused" | "CutShort" | "Unanswered" | "Stuck";
 
 /** How a stream broke off, as the player saw it, and what the player can do about it. */
 export type StreamLoss = {
@@ -19,6 +20,8 @@ export type StreamLoss = {
   readonly rest?: () => void;
   /** Asks for the rest of the same stream again. */
   readonly carryOn?: () => void;
+  /** Has the server make the stream anew, and goes on loading behind what is there already. */
+  readonly renew?: () => void;
 };
 
 /** What is done about a loss, for once nothing of the stream is left to play. */

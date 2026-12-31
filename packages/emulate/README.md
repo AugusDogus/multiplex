@@ -93,7 +93,9 @@ that the account has pinned. A third server is listed and never answers.
 - Start a tracked HLS session with `GET /video/:/transcode/universal/start.m3u8?session=film`
   and release it with `GET /video/:/transcode/universal/stop?session=film`.
   The same routes under `/music/` use the shared HLS fixture. Check
-  `activeTranscodes` at `/emulate/status`. Reset clears all sessions.
+  `activeTranscodes` at `/emulate/status`. Reset clears all sessions. The pieces of a session that
+  was released or cleared are answered with 404 and, as on a real server, without CORS headers, so a
+  page in a browser cannot tell that from a network that is gone.
 - An approved token can read active room summaries at `/emulate/rooms`.
   The regular `/rooms` listing still requires membership.
 

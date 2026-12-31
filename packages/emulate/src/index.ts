@@ -2,7 +2,7 @@ import { Result, Schema as S } from "effect";
 import { archiveIdentifier, ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
 import { type Films, readFilms } from "./films";
-import { library, machineIdentifier, songFile, streams } from "./media";
+import { isPiece, library, machineIdentifier, songFile, streams } from "./media";
 import { partFiles } from "./partFiles";
 import { rooms } from "./rooms";
 
@@ -170,7 +170,11 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
         if (userId !== undefined && listener.upgrade(req, { data: { userId } })) return;
       }
       const response = await route(req, url, token);
-      for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
+      // A real server leaves them out for a piece of a stream that it has forgotten, so that a
+      // browser reports a lost network and no 404.
+      const isHidden = response.status === 404 && isPiece(url.pathname);
+      if (!isHidden)
+        for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
       return response;
     },
     websocket: {

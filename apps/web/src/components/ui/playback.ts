@@ -109,6 +109,8 @@ export function usePlayback(
     readonly onStreamLost: ((loss: StreamLoss) => boolean) | undefined;
     /** The server has sent something that plays. */
     readonly onStreamFlows: (() => void) | undefined;
+    /** What it sent can be played now. Told before `onReadiness`. */
+    readonly onStreamRuns: (() => void) | undefined;
     readonly onReadiness: ((ready: boolean) => void) | undefined;
   },
 ) {
@@ -341,6 +343,9 @@ export function usePlayback(
       readiness();
     },
     onTimeUpdate: () => {
+      // More can come just before the last of it has played, and then it never stopped to wait.
+      const state = media.current?.readyState ?? 0;
+      if (state >= HTMLMediaElement.HAVE_FUTURE_DATA) options.onStreamRuns?.();
       sync();
       sample("Tick");
     },
@@ -380,6 +385,7 @@ export function usePlayback(
     },
     onStalled: () => readiness({ stalled: true }),
     onCanPlay: () => {
+      options.onStreamRuns?.();
       setWaiting(false);
       follower.loaded();
       readiness({ waiting: false, stalled: false });

@@ -697,6 +697,23 @@ test("video and music transcodes close independently without leaking sessions", 
   expect(await active()).toBe(0);
 });
 
+test("a piece of a stream that is no more is a 404 that no page can read", async () => {
+  const root = "/video/:/transcode/universal";
+  const cors = "Access-Control-Allow-Origin";
+  await request(`${root}/decision?session=gone`);
+  const playlist = await (await request(`${root}/start.m3u8?session=gone`)).text();
+  const piece = playlist.split("\n").find((line) => line.includes(".ts")) ?? "";
+  const there = await request(piece);
+  expect([there.status, there.headers.get(cors)]).toEqual([200, "*"]);
+  await request(`${root}/stop?session=gone`);
+  const gone = await request(piece);
+  expect([gone.status, gone.headers.get(cors)]).toEqual([404, null]);
+  // The same name can be used again, after another decision.
+  await request(`${root}/decision?session=gone`);
+  await request(`${root}/start.m3u8?session=gone&offset=4`);
+  expect((await request(piece)).status).toBe(200);
+});
+
 test("faults and reset are isolated to one server", async () => {
   await request("/video/:/transcode/universal/decision?session=film");
   await request("/video/:/transcode/universal/start.m3u8?session=film");

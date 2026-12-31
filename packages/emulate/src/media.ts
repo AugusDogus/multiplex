@@ -1013,13 +1013,14 @@ async function playlist(
   // The four pre-encoded segments share one continuous eight-second timeline.
   if (q.get("waitForSegments") === "1")
     await Promise.all([0, 1, 2, 3].map((i) => clip(i).arrayBuffer()));
+  const of = session ? `?session=${encodeURIComponent(session)}` : "";
   for (let i = first; i < (live ? first + liveSegments : segments); i++) {
     if (!film && i > first && i % 4 === 0) lines.push("#EXT-X-DISCONTINUITY");
     // Live segments are numbered by the clock, two seconds each.
     if (live) lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(i * 2000).toISOString()}`);
     lines.push(
       "#EXTINF:2.000,",
-      film ? `/video/films/${film.id}/${i}.ts` : `/video/segments/${i}.ts`,
+      film ? `/video/films/${film.id}/${i}.ts${of}` : `/video/segments/${i}.ts${of}`,
     );
   }
   if (!live) lines.push("#EXT-X-ENDLIST");
@@ -1030,6 +1031,8 @@ async function playlist(
 const knownPlatforms = new Set(["web", "chrome", "safari", "firefox", "ios", "tvos", "android"]);
 /** Sessions streaming now, and sessions the transcoder has decided how to play. */
 type Transcoder = { readonly transcodes: Set<string>; readonly decided: Set<string> };
+/** Whether `path` is a piece of a stream. */
+export const isPiece = (path: string) => /^\/video\/(segments|films\/[^/]+)\/\d+\.ts$/.test(path);
 export async function streams(
   url: URL,
   transcoder?: Transcoder,
@@ -1039,6 +1042,9 @@ export async function streams(
   profile = url.searchParams.get("X-Plex-Client-Profile-Extra") ?? "",
 ) {
   const path = url.pathname;
+  const session = url.searchParams.get("session");
+  if (isPiece(path) && session && transcoder && !transcoder.transcodes.has(session))
+    return new Response(null, { status: 404 });
   const segment = films?.segment(path);
   if (segment) return new Response(segment, { headers: tsHeaders });
   if (films && path === "/photo/:/transcode") {
@@ -1047,7 +1053,6 @@ export async function streams(
   }
   const picture = films?.picture(path);
   if (picture) return new Response(Bun.file(picture));
-  const session = url.searchParams.get("session");
   if (
     path === "/video/:/transcode/universal/decision" ||
     path === "/music/:/transcode/universal/decision"
