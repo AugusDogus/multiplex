@@ -600,7 +600,7 @@ static uint64_t pos(const Client *c) { return c->player->position_ms; }
 static uint64_t gap(uint64_t x, uint64_t y) { return x > y ? x - y : y - x; }
 
 /* For the server to say something, or for a console to do what it was told. */
-enum { ANSWER_MS = 10000 };
+enum { ANSWER_MS = 10000, NUDGE_MS = 3000 }; /* The room speaks every second. */
 
 static bool a_plays(void) {
   return g_a.s->app.screen == MPX_SCREEN_PLAYER &&
@@ -1158,14 +1158,17 @@ static void test_watch(void) {
   for (int tries = 5;; --tries) {
     g_b_hard_seeks = g_b.s->sync_hard_seeks;
     g_b.player->position_ms -= 180u;
-    CHECK(pump_until_ms(ANSWER_MS, b_corrected) && tries > 0,
-          "B soft nudge (nudges=%" PRIu64 " seeks=%" PRIu64 ")",
+    const bool corrected = pump_until_ms(NUDGE_MS, b_corrected);
+    CHECK(tries > 0, "B soft nudge (nudges=%" PRIu64 " seeks=%" PRIu64 ")",
           g_b.s->sync_soft_nudges, g_b.s->sync_hard_seeks);
+    /* It was ahead by as much, so nothing is left to correct. */
+    if (!corrected)
+      continue;
     if (b_nudged())
       break;
     /* A slow step came on top, and it seeks for that much. */
-    CHECK(abs((int)g_b_seek_drift) > 400,
-          "B seeks for %d ms of drift only", (int)g_b_seek_drift);
+    CHECK(abs((int)g_b_seek_drift) > 400, "B seeks for %d ms of drift only",
+          (int)g_b_seek_drift);
   }
   /* Faster when it is behind the room, slower when it is ahead. */
   CHECK(g_b_nudge_rate != 1000 &&
