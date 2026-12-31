@@ -30,7 +30,7 @@ struct TVDetailView: View {
     private var shown: MediaItem { app.placed(full ?? item) }
 
     var body: some View {
-        TVTitledPage(spotlight: app.spotlight(for: shown), showsCredit: true) { actions } content: { contents }
+        TVTitledPage(spotlight: app.spotlight(for: shown), showsCredit: true, isList: item.type == "album") { actions } content: { contents }
         .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.readings)) { await load() }
         // It opens with what its tile knew, which is not all of it.
         .gap(full == nil)

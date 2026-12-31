@@ -48,11 +48,13 @@ struct TVShelfPage<Shelves: View>: View {
 struct TVTitledPage<Actions: View, Content: View>: View {
     let spotlight: TVSpotlight
     var showsCredit = false
+    /// Whether what scrolls is a list or a grid, whose words stand on the picture.
+    var isList = false
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        TVPage(resting: spotlight, isPinned: true) { _ in
+        TVPage(resting: spotlight, isPinned: true, dimming: isList ? .belowTitle : .none) { _ in
             TVTitleBlock(spotlight: spotlight, showsCredit: showsCredit)
                 .padding(.leading, TVFrame.inset)
                 .padding(.top, TVFrame.inset)

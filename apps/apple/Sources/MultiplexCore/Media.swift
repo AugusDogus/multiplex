@@ -35,22 +35,25 @@ public struct LibrarySection: Codable, Sendable, Hashable, Identifiable {
     public let type: String
     public let title: String
     private let art: String?
-    /// Plex's mosaic of what is in it.
+    /// Plex's mosaic of what is in it. A listing does not always name it.
     private let composite: String?
+    private let updatedAt: LenientNumber?
     public var id: String { key }
 
-    public init(key: String, type: String, title: String, art: String? = nil, composite: String? = nil) {
+    public init(key: String, type: String, title: String, art: String? = nil, composite: String? = nil, updatedAt: Int? = nil) {
         self.key = key
         self.type = type
         self.title = title
         self.art = art
         self.composite = composite
+        self.updatedAt = updatedAt.map { LenientNumber(Double($0)) }
     }
 
     /// What stands for this library alone: Plex gives those without art of their own a stock picture of their type.
     public var picturePath: String? {
         if let art, !art.hasPrefix("/:/resources/") { return art }
-        return composite ?? art
+        let mosaic = updatedAt?.value.map { "/library/sections/\(PlexURL.encodePathSegment(key))/composite/\($0.whole)" }
+        return composite ?? mosaic ?? art
     }
 }
 
@@ -1418,6 +1421,8 @@ public struct MediaTag: Codable, Sendable, Hashable {
 /// Anything else reads as absent, so it never costs the item it belongs to.
 struct LenientNumber: Codable, Sendable, Hashable {
     let value: Double?
+
+    init(_ value: Double?) { self.value = value }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()

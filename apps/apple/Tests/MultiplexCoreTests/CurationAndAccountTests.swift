@@ -415,6 +415,21 @@ struct PlaylistTests {
         #expect(path(nil, nil) == nil)
     }
 
+    @Test func aLibraryListedWithoutAPictureHasItsMosaic() throws {
+        func path(_ more: String) throws -> String? {
+            try JSONDecoder().decode(LibrarySection.self, from: Data(#"{"key":"1","type":"movie","title":"Movies"\#(more)}"#.utf8)).picturePath
+        }
+        let mosaic = "/library/sections/1/composite/1767200000"
+        #expect(try path(#","updatedAt":1767200000"#) == mosaic)
+        #expect(try path(#","updatedAt":"1767200000""#) == mosaic)
+        #expect(try path(#","updatedAt":1767200000,"art":"/:/resources/movie-fanart.jpg""#) == mosaic)
+        #expect(try path(#","updatedAt":1767200000,"art":"/library/sections/1/art/5""#) == "/library/sections/1/art/5")
+        #expect(try path(#","updatedAt":1767200000,"composite":"/library/sections/1/composite/9""#) == "/library/sections/1/composite/9")
+        // One odd detail costs the picture, not the library.
+        #expect(try path(#","updatedAt":{}"#) == nil)
+        #expect(try path("") == nil)
+    }
+
     @Test func invalidPlaylistWritesSendNothing() async throws {
         let http = FakeHTTP([:])
         let ctx = liveContext(http)

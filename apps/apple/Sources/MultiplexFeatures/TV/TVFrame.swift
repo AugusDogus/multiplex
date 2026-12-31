@@ -147,6 +147,7 @@ struct TVPage<Content: View>: View {
     var resting: TVSpotlight?
     /// The page is about one thing, whatever on it has focus.
     var isPinned = false
+    var dimming = TVDimming.none
     @ViewBuilder let content: (TVSpotlight?) -> Content
     @State private var stage = TVStage()
     @State private var isShown = false
@@ -154,7 +155,7 @@ struct TVPage<Content: View>: View {
     var body: some View {
         let shown = isPinned ? resting : stage.spotlight ?? resting
         TVScreen {
-            TVAmbient(url: shown?.backdrop)
+            TVAmbient(url: shown?.backdrop, dimming: dimming)
             content(shown)
         }
         .environment(stage)
@@ -177,10 +178,20 @@ struct TVPage<Content: View>: View {
     }
 }
 
+/// Where the picture behind a page is dimmed, so that the quietest words read on it however bright it is.
+enum TVDimming {
+    case none
+    /// Everywhere: names of tiles stand all over it.
+    case page
+    /// Under the rows of a list.
+    case belowTitle
+}
+
 /// The focused item's backdrop, top right, fading into the canvas; its own color tints the rest, a
 /// little stronger toward the far corner.
 struct TVAmbient: View {
     let url: URL?
+    var dimming = TVDimming.none
     @State private var shown: Loaded?
     @Environment(\.pictureRound) private var round
     @Environment(\.multiplexTheme) private var theme
@@ -208,6 +219,7 @@ struct TVAmbient: View {
                         LinearGradient(colors: [tint.opacity(strong / 3), tint.opacity(strong)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     }
                     picture(shown.image)
+                    dimmed
                 }
                 .id(shown.url)
                 .transition(.opacity)
@@ -227,6 +239,21 @@ struct TVAmbient: View {
             }
             guard !Task.isCancelled, next != shown else { return }
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) { shown = next }
+        }
+    }
+
+    @ViewBuilder private var dimmed: some View {
+        let palette = theme.palette
+        let shade = palette.canvas.color.opacity(Contrast.dimming(ground: palette.canvas.green, wordOpacity: palette.textSecondary.alpha))
+        switch dimming {
+        case .none: EmptyView()
+        case .page: shade
+        case .belowTitle:
+            VStack(spacing: 0) {
+                LinearGradient(colors: [shade.opacity(0), shade], startPoint: .center, endPoint: .bottom)
+                    .frame(height: TVFrame.shelfTop - TVFrame.gap)
+                shade
+            }
         }
     }
 
