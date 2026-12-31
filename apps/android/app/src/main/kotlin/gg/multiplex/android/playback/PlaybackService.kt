@@ -43,6 +43,8 @@ import gg.multiplex.core.playback.FilmLength
 import gg.multiplex.core.playback.PlaybackPlanner
 import gg.multiplex.core.playback.StreamRecovery
 import gg.multiplex.core.reach.ServerLoss
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +52,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * In-process bridge for ExoPlayer signals that Media3's MediaController IPC does not relay
@@ -106,6 +112,7 @@ internal object PlaybackCueBridge {
 class PlaybackService : MediaSessionService() {
     private val transcodes get() = (application as MultiplexApplication).graph.transcodes
     private var session: MediaSession? = null
+    private val scope = MainScope()
 
     override fun onCreate() {
         super.onCreate()
@@ -118,16 +125,17 @@ class PlaybackService : MediaSessionService() {
         val http = DefaultHttpDataSource.Factory()
         val places = QueuedPlaces()
         val openings = Openings(places)
+        val recovery = StreamRecovery(SystemClock::elapsedRealtime)
         val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
+            recovery.opensInMs.let { if (it > 0) throw TooSoon(it) }
             spec.withUri(openings.of(spec.uri)).also { decide(http, it) }
         }
         val main = Handler(Looper.getMainLooper())
-        val recovery = StreamRecovery(SystemClock::elapsedRealtime)
         var onLoss = {}
         val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(
                 StreamSources(sources) { item ->
-                    PatientLoads(recovery, item.localConfiguration?.subtitleConfigurations.orEmpty().map { it.uri }.toSet()) { main.post { onLoss() } }
+                    PatientLoads(recovery, item.localConfiguration?.uri, item.localConfiguration?.subtitleConfigurations.orEmpty().map { it.uri }.toSet()) { main.post { onLoss() } }
                 },
             )
             // [recovery] gives up before this does.
@@ -151,9 +159,11 @@ class PlaybackService : MediaSessionService() {
         }
         onLoss = ::tellWait
         openings.follow(player)
+        // Also when it is back: only now does it begin to need its time.
+        scope.launch { (application as MultiplexApplication).graph.servers.known.map { it.gone.isNotEmpty() }.distinctUntilChanged().drop(1).collect { recovery.serverAway() } }
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
-                recovery.flows()
+                recovery.flows(piece = mediaLoadData.dataType == C.DATA_TYPE_MEDIA)
                 tellWait()
             }
         })
@@ -182,12 +192,8 @@ class PlaybackService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 val refused = generateSequence<Throwable>(error) { it.cause }
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
-                if (refused != null && recovery.reopens(refused.responseCode)) {
+                if (recovery.reopens(refused?.responseCode, serverLoss(error))) {
                     // The player keeps its position and whether it was paused.
-                    player.prepare()
-                    return
-                }
-                if (serverLoss(error) != null && recovery.goesOn()) {
                     player.prepare()
                     return
                 }
@@ -205,6 +211,7 @@ class PlaybackService : MediaSessionService() {
                     Player.STATE_ENDED, Player.STATE_IDLE -> transcodes.stop()
                     Player.STATE_BUFFERING -> transcodes.transition(player.currentMediaItem?.mediaId)
                 }
+                if (playbackState == Player.STATE_READY) recovery.goesOn()
                 tellWait()
             }
 
@@ -283,6 +290,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        scope.cancel()
         transcodes.stop()
         PlaybackCueBridge.clear()
         PlaybackCueBridge.bufferedPositionMs = null

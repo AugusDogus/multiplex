@@ -2,6 +2,7 @@ package gg.multiplex.android
 
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -37,22 +38,31 @@ class PatientPlaybackTest {
 
     @Volatile private var playlist = 200
 
-    private val pms = MockWebServer().apply {
+    /** The beginning of every MP4 piece, for video that is sent as it is. Null for pieces that need none. */
+    @Volatile private var beginning: Int? = null
+
+    /** When each stream was asked for, on the player's clock. */
+    private val opened = CopyOnWriteArrayList<Long>()
+
+    private fun server() = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = request.requestUrl ?: return MockResponse().setResponseCode(400)
                 val what = url.pathSegments.last()
                 asked += listOfNotNull(what, url.queryParameter("offset")).joinToString(" ")
+                if (what == "start.m3u8") opened += SystemClock.elapsedRealtime()
+                val map = if (beginning == null) "" else "#EXT-X-MAP:URI=\"init.mp4\"\n"
                 return when {
                     what.endsWith(".ts") -> MockResponse().setResponseCode(pieces)
+                    what == "init.mp4" -> MockResponse().setResponseCode(beginning ?: 404)
                     what == "decision" -> MockResponse().setResponseCode(playlist)
-                    else -> MockResponse().setResponseCode(playlist).setBody("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n" + (0 until 60).joinToString("") { "#EXTINF:2.0,\n$it.ts\n" } + "#EXT-X-ENDLIST\n")
+                    else -> MockResponse().setResponseCode(playlist).setBody("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:VOD\n$map" + (0 until 60).joinToString("") { "#EXTINF:2.0,\n$it.ts\n" } + "#EXT-X-ENDLIST\n")
                 }
             }
         }
     }
 
-    private fun playing(paused: Boolean = false, body: (Player) -> Unit) = pms.use {
+    private fun playing(paused: Boolean = false, body: (Player) -> Unit) = server().use {
         it.start()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         val controller = MediaSession.ControllerInfo.createTestOnlyControllerInfo("test", 0, 0, 0, 0, true, Bundle.EMPTY, true)
@@ -96,6 +106,73 @@ class PatientPlaybackTest {
         assertEquals(listOf("decision 40", "start.m3u8 40"), asked.filterNot { it.endsWith(".ts") }.take(2))
         assertNull(player.playerError)
         assertFalse("the viewer had paused it", player.playWhenReady)
+    }
+
+    /** A server that was away and starts: it answers everything with 503 until the player says that it waits. */
+    private fun starting() {
+        beginning = 503
+        playlist = 503
+        pass(60_000) { PlaybackCueBridge.waitsFor.value != null }
+        assertEquals(ServerLoss.Failing, PlaybackCueBridge.waitsFor.value)
+        asked.clear()
+        opened.clear()
+    }
+
+    /** Lets [ms] pass in which the player has to go on waiting, without an error and saying so. */
+    private fun waits(player: Player, ms: Long, until: () -> Boolean = { false }) {
+        var silentMs = 0L
+        pass(ms) {
+            assertNull("after ${opened.size} openings", player.playerError)
+            silentMs = if (PlaybackCueBridge.waitsFor.value == null) silentMs + STEP_MS else 0
+            assertTrue("says nothing after ${opened.size} openings", silentMs <= STEP_MS)
+            until()
+        }
+    }
+
+    @Test
+    fun `a server that has just started gets some time until it can make a stream again`() {
+        for (refusal in listOf(404, 400, 500)) {
+            PlaybackCueBridge.clear()
+            restarted(refusal)
+        }
+    }
+
+    private fun restarted(refusal: Int) = playing(paused = true) { player ->
+        starting()
+        // It answers, but has no pieces of a new stream yet. Their beginning is the first thing it cannot send.
+        beginning = refusal
+        playlist = 200
+        waits(player, 20_000) { opened.size == 3 }
+        assertEquals("$refusal", 3, opened.size)
+        assertTrue("further apart each time: $opened", opened[2] - opened[1] > opened[1] - opened[0] + 2_000)
+        assertEquals("decided on each time, at the same place", List(3) { listOf("decision 40", "start.m3u8 40") }.flatten(), asked.filter { "40" in it && !it.endsWith(".ts") })
+        assertFalse("the viewer had paused it", player.playWhenReady)
+        asked.clear()
+        beginning = 200
+        waits(player, 20_000) { "init.mp4" in asked }
+        assertTrue("$asked", "init.mp4" in asked)
+    }
+
+    @Test
+    fun `a server that never makes the stream again is not asked forever`() = playing(paused = true) { player ->
+        starting()
+        beginning = 404
+        playlist = 200
+        pass(90_000) { player.playerError != null }
+        assertNotNull(player.playerError)
+        assertNull("the error says it now", PlaybackCueBridge.waitsFor.value)
+        // The one that was waited for, and four more.
+        assertEquals(5, opened.size)
+    }
+
+    @Test
+    fun `a stream dropped without the server going away is opened once more, and no more`() {
+        beginning = 404
+        playing(paused = true) { player ->
+            pass(60_000) { player.playerError != null }
+            assertNotNull(player.playerError)
+            assertEquals(2, opened.size)
+        }
     }
 
     @Test
