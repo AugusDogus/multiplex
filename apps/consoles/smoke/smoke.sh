@@ -344,8 +344,8 @@ journey_music() {
   mark
   menu_to all
   screen 20 10 'every library'
-  press right
-  press right
+  # Two across, and Music is the third.
+  press down
   press accept
   screen 20 5 'the music library'
   sleep 1
