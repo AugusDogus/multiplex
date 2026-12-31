@@ -425,13 +425,6 @@ private struct PlayerContent: View {
             MultiplexDeckCircleIcon(systemImage: "airplayvideo")
                 .accessibilityHidden(true)
                 .overlay { AirPlayButton().accessibilityLabel("AirPlay") }
-            if app.room.isActive {
-                Button { roomVisible.toggle() } label: { MultiplexDeckCircleIcon(systemImage: "person.2.fill") }
-                    .accessibilityLabel(WatchTogetherCopy.title)
-            } else if app.player.hasMatchingPlaybackServer, let item, item.playable == .video, failure == nil {
-                Button { inviting = .playing(item) } label: { MultiplexDeckCircleIcon(systemImage: "person.badge.plus") }
-                    .accessibilityLabel(WatchTogetherCopy.title)
-            }
             if app.player.queue?.upNext.isEmpty == false {
                 Button { queueVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "list.bullet") }
                     .accessibilityLabel("Queue")
@@ -445,6 +438,14 @@ private struct PlayerContent: View {
                         .environment(\.multiplexTheme, theme)
                         .presentationCompactAdaptation(.popover)
                     }
+            }
+            // Right before the settings, as in every app.
+            if app.room.isActive {
+                Button { roomVisible.toggle() } label: { MultiplexDeckCircleIcon(systemImage: "person.2.fill") }
+                    .accessibilityLabel(WatchTogetherCopy.title)
+            } else if app.player.hasMatchingPlaybackServer, let item, item.playable == .video, failure == nil {
+                Button { inviting = .playing(item) } label: { MultiplexDeckCircleIcon(systemImage: "person.badge.plus") }
+                    .accessibilityLabel(WatchTogetherCopy.title)
             }
             if !isLive {
                 Button { settingsVisible = true } label: { MultiplexDeckCircleIcon(systemImage: "gearshape.fill") }

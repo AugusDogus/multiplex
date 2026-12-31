@@ -301,12 +301,13 @@ public struct PlayerScreen: View {
             if hasSubtitles {
                 button(.subtitles, "Subtitles", "captions.bubble")
             }
-            button(.settings, "Settings", "slider.horizontal.3")
+            // Right before the settings, as in every app.
             if app.room.isActive {
                 button(.room, WatchTogetherCopy.title, "person.2.fill")
             } else if app.player.hasMatchingPlaybackServer, app.player.current?.playable == .video {
                 button(.startRoom, WatchTogetherCopy.title, "person.2.fill")
             }
+            button(.settings, "Settings", "slider.horizontal.3")
         }
         .buttonStyle(TVActionStyle())
         .padding(.trailing, TVFrame.inset)
