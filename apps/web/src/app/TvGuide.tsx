@@ -11,21 +11,10 @@ import { runResult } from "./run";
 import { Problem } from "../client/problem";
 import { Button } from "../components/ui/button";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
-import { useServerImage } from "./serverImages";
+import { Picture, useServerPicture } from "./serverImages";
 
-/** Dark enough for white words on them in either color scheme: at least 4.5 to 1. */
-const programTones = [
-  "bg-blue-700 hover:bg-blue-800",
-  "bg-green-700 hover:bg-green-800",
-  "bg-purple-700 hover:bg-purple-800",
-  "bg-orange-700 hover:bg-orange-800",
-  "bg-pink-700 hover:bg-pink-800",
-  "bg-teal-700 hover:bg-teal-800",
-  "bg-red-700 hover:bg-red-800",
-  "bg-indigo-700 hover:bg-indigo-800",
-  "bg-yellow-700 hover:bg-yellow-800",
-  "bg-cyan-700 hover:bg-cyan-800",
-] as const;
+/** As tall in the column of channels as in the programs beside it. */
+const rowHeight = "h-22 lg:h-16";
 
 const minuteMs = 60_000;
 const guideAgeMs = 5 * minuteMs;
@@ -192,7 +181,7 @@ function GuideGrid(props: {
       className="bg-card text-card-foreground relative w-full overflow-hidden rounded-xl border shadow-sm"
     >
       <div className="flex">
-        <div className="bg-muted/20 flex w-20 shrink-0 flex-col border-r lg:w-48">
+        <div className="bg-muted/20 flex w-24 shrink-0 flex-col border-r lg:w-56">
           {/* Here rather than on the line below, where it would cover the hours. */}
           <time className="flex h-8 items-center justify-center text-[11px] font-semibold whitespace-nowrap tabular-nums lg:text-sm">
             Now {clock(now)}
@@ -218,11 +207,11 @@ function GuideGrid(props: {
                 </div>
               ))}
             </div>
-            {guides.map((guide, row) => (
+            {guides.map((guide) => (
               <Row
                 key={guide.channel.id}
                 guide={guide}
-                row={row}
+                now={now}
                 window={window}
                 loading={props.loading}
                 onTune={props.onTune}
@@ -244,9 +233,13 @@ function GuideGrid(props: {
   );
 }
 
+/**
+ * Every channel has a box of the same size for its logo, which is square with one and very wide with
+ * another. A faint edge keeps a dark one apart from a dark page, and a white one from a light page.
+ */
 function ChannelButton(props: { readonly channel: Channel; readonly onClick: () => void }) {
   const { channel } = props;
-  const logo = useServerImage(channel.thumb, 80, 80);
+  const logo = useServerPicture(channel.thumb, 160, 160);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -255,27 +248,35 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
             type="button"
             aria-label={`Watch ${channel.title}`}
             onClick={props.onClick}
-            className="hover:bg-muted/50 focus-visible:ring-ring flex h-16 w-full cursor-pointer flex-col items-center justify-center gap-1 border-t p-1.5 text-center lg:flex-row lg:justify-start lg:gap-3 lg:p-2 lg:text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
+            className={cn(
+              "hover:bg-muted/50 focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center gap-1 border-t p-1.5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset lg:flex-row lg:justify-start lg:gap-3 lg:p-2 lg:text-left",
+              rowHeight,
+            )}
           />
         }
       >
-        {logo === undefined ? (
-          <span
-            aria-hidden="true"
-            className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded text-sm font-bold lg:size-10"
-          >
-            {channel.vcn ?? channel.title.slice(0, 1)}
-          </span>
-        ) : (
-          <img src={logo} alt="" className="size-8 shrink-0 rounded object-contain lg:size-10" />
-        )}
+        <span className="flex h-10 w-20 shrink-0 items-center justify-center lg:h-11">
+          <Picture
+            of={logo}
+            alt=""
+            className="object-contain drop-shadow-[0_0_1px_var(--foreground)]"
+            icon={
+              <span
+                aria-hidden="true"
+                className="bg-muted text-muted-foreground flex size-full items-center justify-center rounded px-1 text-sm font-bold"
+              >
+                <span className="truncate">{channel.callSign ?? channel.title.slice(0, 1)}</span>
+              </span>
+            }
+          />
+        </span>
         <span className="grid max-w-full min-w-0">
           <span className="truncate text-[11px] leading-tight font-medium lg:text-sm lg:leading-normal">
             {channel.title}
           </span>
           {channel.vcn === undefined ? null : (
-            <span className="text-muted-foreground hidden truncate text-xs lg:block">
-              Channel {channel.vcn}
+            <span className="text-muted-foreground truncate text-[11px] leading-tight tabular-nums lg:text-xs lg:leading-normal">
+              {channel.vcn}
             </span>
           )}
         </span>
@@ -295,16 +296,16 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
 
 function Row(props: {
   readonly guide: ChannelGuide;
-  readonly row: number;
+  readonly now: number;
   readonly window: GuideWindow;
   readonly loading: boolean;
   readonly onTune: (channel: Channel) => void;
 }) {
-  const { guide, row, window } = props;
+  const { guide, now, window } = props;
   if (props.loading)
     return (
       <Skelly name="tv-guide-row" loading visual="shimmer">
-        <div className="flex h-16 gap-1 border-t p-0.5" aria-busy="true">
+        <div className={cn("flex gap-1 border-t p-0.5", rowHeight)} aria-busy="true">
           <span className="sr-only">Loading the guide for {guide.channel.title}</span>
           <div className="bg-muted h-full w-1/4 rounded-md" />
           <div className="bg-muted h-full w-1/3 rounded-md" />
@@ -314,15 +315,15 @@ function Row(props: {
     );
   if (guide.programs.length === 0)
     return (
-      <div className="h-16 border-t p-0.5">
+      <div className={cn("border-t p-0.5", rowHeight)}>
         <div className="bg-muted/50 text-muted-foreground flex h-full items-center justify-center rounded-md text-sm">
           No programming scheduled
         </div>
       </div>
     );
   return (
-    <div className="relative h-16 border-t">
-      {guide.programs.map((program, index) => {
+    <div className={cn("relative border-t", rowHeight)}>
+      {guide.programs.map((program) => {
         const place = Guide.place(window, program);
         // Too narrow to see or press.
         if (place === undefined || place.width < 0.003) return null;
@@ -330,7 +331,7 @@ function Row(props: {
           <ProgramCell
             key={program.beginsAtMs}
             program={program}
-            tone={programTones[(row + index) % programTones.length] ?? programTones[0]}
+            isOn={program.beginsAtMs <= now && now < program.endsAtMs}
             left={percent(place.start)}
             width={percent(place.width)}
             isLong={place.width >= longFraction}
@@ -344,7 +345,8 @@ function Row(props: {
 
 function ProgramCell(props: {
   readonly program: Program;
-  readonly tone: string;
+  /** Whether it is on now. */
+  readonly isOn: boolean;
   readonly left: string;
   readonly width: string;
   readonly isLong: boolean;
@@ -369,8 +371,10 @@ function ProgramCell(props: {
             onClick={props.onClick}
             style={{ left: props.left, width: props.width }}
             className={cn(
-              "border-card focus-visible:ring-ring absolute inset-y-0 flex cursor-pointer flex-col items-start overflow-clip rounded-md border-2 p-2 text-left text-white transition-colors outline-none focus-visible:ring-2",
-              props.tone,
+              "border-card focus-visible:ring-ring absolute inset-y-0 flex cursor-pointer flex-col items-start overflow-clip rounded-md border-2 p-2 text-left transition-colors outline-none focus-visible:ring-2",
+              props.isOn
+                ? "bg-[color-mix(in_srgb,var(--card),var(--foreground)_22%)] hover:bg-[color-mix(in_srgb,var(--card),var(--foreground)_28%)]"
+                : "bg-[color-mix(in_srgb,var(--card),var(--foreground)_6%)] hover:bg-[color-mix(in_srgb,var(--card),var(--foreground)_12%)]",
             )}
           />
         }
