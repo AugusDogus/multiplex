@@ -216,14 +216,14 @@ enum Subtitle {
 const QUIET: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(1);
 
-/// How much of a converted film is loaded ahead, by time and by size. GStreamer's own limits are 5
-/// seconds and 2 MB, which a server that restarts outlasts. By size a stream of 20 Mbit/s still gets
-/// 33 seconds.
+/// How much of a film or song is loaded ahead, by time, and by size at most. GStreamer's own limits
+/// are 5 seconds and 2 MB, which a server that restarts outlasts. Up to 30 Mbit/s the time decides, so
+/// the memory this takes grows with the bitrate. At 80 Mbit/s it is 13 seconds.
 const AHEAD: ClockTime = ClockTime::from_seconds(35);
-const AHEAD_BYTES: i32 = 80 << 20;
-/// How full that is, in percent, once playback can begin, and when it is about to stop: 5 seconds, as
-/// before, and less than one.
-const ENOUGH: i32 = 14;
+const AHEAD_BYTES: i32 = 128 << 20;
+/// How full that is, in percent, once playback can begin, and when it is about to stop: 1.4 seconds or
+/// 5 MB, and half of that.
+const ENOUGH: i32 = 4;
 const NEARLY_OUT: i32 = 2;
 /// No more of a song than that is played after a failure: its clock can run on without any sound.
 const SONG_LASTS_AT_MOST: Duration = Duration::from_secs(40);
@@ -337,6 +337,12 @@ impl InWindowPlayer {
                 #[cfg(target_os = "linux")]
                 if let Some(source) = element.downcast_ref::<crate::http_source::HttpSource>() {
                     source.follow(start.clone(), reserve.clone());
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(source) =
+                    element.downcast_ref::<crate::recording_source::RecordingSource>()
+                {
+                    source.follow(reserve.clone());
                 }
                 None
             }
@@ -583,7 +589,9 @@ impl PlaybackBackend for InWindowPlayer {
         self.reserve.set(false);
         self.failed = None;
         self.shown = (0, Instant::now());
-        self.loads_ahead = self.hls && kind != MediaKind::LiveTv;
+        let is_remote = url::Url::parse(key).is_ok_and(|url| url.scheme() != "file");
+        self.loads_ahead =
+            is_remote && matches!(kind, MediaKind::Movie | MediaKind::Tv | MediaKind::Music);
         let (bytes, time) = if self.loads_ahead {
             (AHEAD_BYTES, AHEAD.nseconds() as i64)
         } else {
@@ -872,7 +880,10 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU16, Ordering},
+    };
 
     #[test]
     fn negotiated_hdr_and_sdr_keep_their_transfer()
@@ -1365,6 +1376,247 @@ mod tests {
                 run_for(&mut player, Duration::from_millis(5))?;
             }
             assert!(last > 59_000, "it ended at {last}, jumps: {jumps}");
+        }
+        Ok(())
+    }
+
+    /// Serves a film as its file, as a Plex server does that can be stopped: then it resets every
+    /// connection and refuses new ones.
+    #[cfg(target_os = "linux")]
+    struct Original {
+        url: String,
+        is_stopped: Arc<AtomicBool>,
+        /// Where each request began, and how much of the file was sent for it.
+        sent: Arc<Mutex<Vec<(u64, u64)>>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Original {
+        fn serve(path: std::path::PathBuf) -> std::io::Result<Self> {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let served = Self {
+                url: format!("http://{address}/{name}"),
+                is_stopped: Arc::default(),
+                sent: Arc::default(),
+            };
+            let (is_stopped, sent) = (served.is_stopped.clone(), served.sent.clone());
+            std::thread::spawn(move || -> std::io::Result<()> {
+                let mut listener = Some(listener);
+                loop {
+                    std::thread::sleep(Duration::from_millis(1));
+                    if is_stopped.load(Ordering::Acquire) {
+                        listener = None;
+                        continue;
+                    }
+                    let open = match listener.take() {
+                        Some(open) => open,
+                        None => std::net::TcpListener::bind(address)?,
+                    };
+                    open.set_nonblocking(true)?;
+                    if let Ok((socket, _)) = open.accept() {
+                        let (path, is_stopped, sent) =
+                            (path.clone(), is_stopped.clone(), sent.clone());
+                        std::thread::spawn(move || Self::answer(socket, &path, &is_stopped, &sent));
+                    }
+                    listener = Some(open);
+                }
+            });
+            Ok(served)
+        }
+
+        /// How far into the file the last request got.
+        fn reaches(&self) -> u64 {
+            let sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+            sent.last().map_or(0, |(start, length)| start + length)
+        }
+
+        fn answer(
+            mut socket: std::net::TcpStream,
+            path: &std::path::Path,
+            is_stopped: &AtomicBool,
+            sent: &Mutex<Vec<(u64, u64)>>,
+        ) -> std::io::Result<()> {
+            use std::io::{Read, Seek, SeekFrom, Write};
+            socket.set_nonblocking(false)?;
+            // A connection closed before all that was asked is read is reset, so a byte stays.
+            let mut request = vec![];
+            while !request.ends_with(b"\r\n\r") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte)?;
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).to_lowercase();
+            let from = request.split("range: bytes=").nth(1);
+            let from = from.and_then(|range| range.split('-').next()?.parse().ok());
+            let mut file = std::fs::File::open(path)?;
+            let size = file.metadata()?.len();
+            let start = from.unwrap_or(0);
+            let status = if from.is_some() {
+                format!(
+                    "206 Partial Content\r\nContent-Range: bytes {start}-{}/{size}",
+                    size - 1
+                )
+            } else {
+                "200 OK\r\nAccept-Ranges: bytes".to_owned()
+            };
+            let length = size - start;
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n"
+            )?;
+            file.seek(SeekFrom::Start(start))?;
+            let request = {
+                let mut sent = sent.lock().unwrap_or_else(|e| e.into_inner());
+                sent.push((start, 0));
+                sent.len() - 1
+            };
+            socket.set_write_timeout(Some(Duration::from_millis(20)))?;
+            let mut block = vec![0; 64 * 1024];
+            loop {
+                let len = file.read(&mut block)?;
+                let mut rest = &block[..len];
+                while !rest.is_empty() {
+                    if is_stopped.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    match socket.write(rest) {
+                        Ok(written) => {
+                            rest = &rest[written..];
+                            sent.lock().unwrap_or_else(|e| e.into_inner())[request].1 +=
+                                written as u64;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                if len == 0 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// A film of so many seconds that really has so many Mbit/s: a small one lasts long in any buffer.
+    /// An MP4 keeps its index at the end. Also says how many bytes a millisecond takes.
+    #[cfg(target_os = "linux")]
+    fn heavy(
+        dir: &std::path::Path,
+        name: &str,
+        mbits: u64,
+        seconds: u64,
+    ) -> std::result::Result<(std::path::PathBuf, u64), Box<dyn std::error::Error>> {
+        let ffmpeg = |args: String| -> TestResult {
+            let args = args.split(' ');
+            let status = std::process::Command::new("ffmpeg")
+                .current_dir(dir)
+                .args(args)
+                .status()?;
+            assert!(status.success());
+            Ok(())
+        };
+        let encoder = if name.starts_with("hevc") {
+            format!(
+                "libx265 -tag:v hvc1 -x265-params \
+                 log-level=error:keyint=48:vbv-maxrate={mbits}000:vbv-bufsize={mbits}000"
+            )
+        } else {
+            format!("libx264 -g 48 -minrate {mbits}M -maxrate {mbits}M -bufsize {mbits}M")
+        };
+        ffmpeg(format!(
+            "-loglevel error -f lavfi -i testsrc2=size=640x360:rate=24,noise=alls=80:allf=t \
+             -f lavfi -i sine=sample_rate=48000 -t 3 -pix_fmt yuv420p -b:v {mbits}M \
+             -c:v {encoder} -preset ultrafast -c:a aac part-{name}"
+        ))?;
+        ffmpeg(format!(
+            "-loglevel error -stream_loop {} -i part-{name} -map 0 -c copy {name}",
+            seconds / 3 - 1
+        ))?;
+        let film = dir.join(name);
+        let per_ms = std::fs::metadata(&film)?.len() / (seconds * 1_000);
+        assert!(per_ms > mbits * 100, "{per_ms} bytes in a millisecond");
+        Ok((film, per_ms))
+    }
+
+    /// Plays a film from 4 s on until half a minute more of it was sent.
+    #[cfg(target_os = "linux")]
+    fn play_original(
+        served: &Original,
+        per_ms: u64,
+    ) -> std::result::Result<InWindowPlayer, Box<dyn std::error::Error>> {
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        player.load(&served.url, MediaKind::Movie, 60_000)?;
+        let start = Instant::now();
+        while player.telemetry().position_ms < 300 {
+            assert!(start.elapsed().as_secs() < 20, "{:?}", player.telemetry());
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
+        player.seek_ms(4_000)?;
+        while player.telemetry().position_ms < 5_000
+            || served.reaches() < per_ms * (player.telemetry().position_ms + 31_000)
+        {
+            assert!(start.elapsed().as_secs() < 20, "{:?}", player.telemetry());
+            run_for(&mut player, Duration::from_millis(5))?;
+        }
+        Ok(player)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_original_film_loads_half_a_minute_ahead_and_shows_all_of_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let films = [
+            ("h264.mkv", 25),
+            ("hevc.mp4", 25),
+            ("hevc.mkv", 12),
+            ("h264.mp4", 12),
+        ];
+        let shows = |name: &str, mbits| -> TestResult {
+            let (film, per_ms) = heavy(dir.path(), name, mbits, 42)?;
+            let served = Original::serve(film)?;
+            let mut player = play_original(&served, per_ms)?;
+            served.is_stopped.store(true, Ordering::Release);
+            let stopped_at = player.telemetry().position_ms;
+            let start = Instant::now();
+            while player.tick(0).is_ok() && !player.telemetry().is_cut_short() {
+                assert!(start.elapsed().as_secs() < 50, "{:?}", player.telemetry());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let ended = player.telemetry().position_ms;
+            assert!(ended > stopped_at + 28_000, "{stopped_at} to {ended} ms");
+            Ok(())
+        };
+        std::thread::scope(|scope| {
+            let shown = films.map(|(name, mbits)| {
+                let shows = &shows;
+                let shown = move || shows(name, mbits).map_err(|e| e.to_string());
+                (name, scope.spawn(shown))
+            });
+            for (name, shown) in shown {
+                let shown = shown.join().map_err(|_| format!("{name} failed"))?;
+                shown.map_err(|e| format!("{name}: {e}"))?;
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_original_film_goes_on_loading_when_its_server_is_back() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (film, per_ms) = heavy(dir.path(), "h264.mkv", 25, 60)?;
+        let served = Original::serve(film)?;
+        let mut player = play_original(&served, per_ms)?;
+        served.is_stopped.store(true, Ordering::Release);
+        run_for(&mut player, Duration::from_secs(3))?;
+        let before = served.reaches();
+        served.is_stopped.store(false, Ordering::Release);
+        // More than was still on its way.
+        let start = Instant::now();
+        while served.reaches() < before + 2_000 * per_ms {
+            assert!(start.elapsed().as_secs() < 20, "{:?}", player.telemetry());
+            run_for(&mut player, Duration::from_millis(5))?;
         }
         Ok(())
     }

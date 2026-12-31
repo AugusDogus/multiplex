@@ -66,7 +66,7 @@ impl HttpSource {
     /// Lets the source see how the player that reads from it is doing.
     pub(crate) fn follow(&self, start: HeadStart, reserve: Reserve) {
         *lock(&self.imp().start) = Some(start);
-        self.imp().follow(reserve);
+        self.imp().reader.follow(reserve);
     }
 }
 
@@ -285,6 +285,10 @@ pub(crate) struct Reader {
 }
 
 impl Reader {
+    /// Lets the reader see whether what plays still lasts without the server.
+    pub fn follow(&self, reserve: Reserve) {
+        *lock(&self.reserve) = reserve;
+    }
     /// Forgets what was read. The first request waits for `next`.
     pub fn reset(&self) {
         lock(&self.cancel).wake = None;
@@ -483,7 +487,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct HttpSource {
-        reader: Reader,
+        pub(super) reader: Reader,
         /// The address as it was given, which may name another piece to read instead.
         given: Mutex<Option<String>>,
         pub(super) start: Mutex<Option<HeadStart>>,
@@ -632,9 +636,6 @@ mod imp {
     }
 
     impl HttpSource {
-        pub(super) fn follow(&self, reserve: Reserve) {
-            *lock(&self.reader.reserve) = reserve;
-        }
         /// Demuxers and parsers ask once, on the first bytes, how long the file is and whether it
         /// can seek. `BaseSrc` answers from its segment, and has looked at `size` for the last time
         /// before the request was made, so the segment has to learn the length before any byte.
