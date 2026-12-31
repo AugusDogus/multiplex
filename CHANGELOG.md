@@ -94,7 +94,8 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android phones and TV: when your server is off or still starting, messages say so and name it, instead of asking you to check your connection.
 - Android phones and TV: a film you close while your server is off keeps its place, also if you close the app right after. The place never replaces a newer one from another device.
 - Android phones and TV: starting a film while your server is off no longer says that it plays without Skip Intro. It says that the server cannot be reached.
-- Android phones and TV: a film goes on by itself, at the same place, after your server was off or restarted. It plays what it has loaded, then says that the server cannot be reached and keeps asking for ten minutes. A film the server cuts short no longer counts as watched.
+- Android phones and TV: a film goes on by itself, at the same place, after your server was off or restarted. It plays what it has loaded, then says that the server cannot be reached and keeps asking for ten minutes. A server that has just started gets some time until it can play again. A film the server cuts short no longer counts as watched.
+- Android phones and TV: a download that plays while your server is away no longer offers Watch Together, which nobody else could follow.
 - Android, iPhone, iPad and Apple TV: the dashboard of your Plex server shows what a device really gets, such as converted sound, and not only what is in the file.
 - Android phones and TV: 4K and HEVC films that need only their sound converted no longer turn plain green in places.
 - Web on iPhone: after going on in the middle of a film, captions, "Skip intro" and rooms are no longer some seconds off. Films also start and jump sooner there.

@@ -199,7 +199,7 @@ private fun Playing(status: PlaybackStatus.Active, room: TogetherState.InRoom?, 
     val playing = details?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
     val loaded = video?.takeIf { it.item.ratingKey == status.nowPlaying.ratingKey }
     val server = loaded?.server
-    val buttons = playerButtons(synced, canInviteHere(status, loaded))
+    val buttons = playerButtons(synced, canInviteHere(status, loaded, viewModel))
     val live = status.nowPlaying.live
     val liveView = rememberLiveView(status, viewModel)
     val duration = status.durationMs?.takeUnless { live }
