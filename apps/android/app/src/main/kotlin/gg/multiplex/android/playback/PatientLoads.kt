@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackSelect
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import gg.multiplex.core.playback.StreamRecovery
 import gg.multiplex.core.reach.ServerLoss
+import java.io.IOException
 
 /** Null when the server did answer, or when it is something else that went wrong. */
 @OptIn(UnstableApi::class)
@@ -31,15 +32,19 @@ private val LOST = setOf(
     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
 )
 
+/** The server is given some time before the stream is asked for again. The player only loads meanwhile, so nothing takes it for stopped. */
+internal class TooSoon(val leftMs: Long) : IOException("the stream is opened in $leftMs ms")
+
 /**
  * Keeps asking a server that does not answer, as [recovery] says. Media3 gives up after a few seconds,
  * and then stops the player the next time it stutters, whatever is still loaded. Any other error ends the
  * load after the usual tries, and stops the player only once it needs more.
  *
- * [extras] are files a film plays without, such as subtitles. The film is not kept waiting for them.
+ * [stream] is what opens the film. [extras] are files it plays without, such as subtitles, which it is
+ * not kept waiting for.
  */
 @OptIn(UnstableApi::class)
-internal class PatientLoads(private val recovery: StreamRecovery, private val extras: Set<Uri>, private val onLoss: () -> Unit) : DefaultLoadErrorHandlingPolicy() {
+internal class PatientLoads(private val recovery: StreamRecovery, private val stream: Uri?, private val extras: Set<Uri>, private val onLoss: () -> Unit) : DefaultLoadErrorHandlingPolicy() {
     private fun lossIn(info: LoadErrorInfo): ServerLoss? = serverLoss(info.exception).takeIf { info.loadEventInfo.dataSpec.uri !in extras }
 
     /** The tries are counted here: an error over this number would stop the player at once. */
@@ -49,8 +54,9 @@ internal class PatientLoads(private val recovery: StreamRecovery, private val ex
         if (lossIn(info) == null) super.getFallbackSelectionFor(options, info) else null
 
     override fun getRetryDelayMsFor(info: LoadErrorInfo): Long {
+        generateSequence<Throwable>(info.exception) { it.cause }.filterIsInstance<TooSoon>().firstOrNull()?.let { return it.leftMs }
         val loss = lossIn(info) ?: return if (info.errorCount > super.getMinimumLoadableRetryCount(info.mediaLoadData.dataType)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
-        val delayMs = recovery.retryDelayMs(loss, info.loadEventInfo.loadDurationMs)
+        val delayMs = recovery.retryDelayMs(loss, info.loadEventInfo.loadDurationMs, opens = info.loadEventInfo.dataSpec.uri == stream)
         onLoss()
         return delayMs ?: C.TIME_UNSET
     }
