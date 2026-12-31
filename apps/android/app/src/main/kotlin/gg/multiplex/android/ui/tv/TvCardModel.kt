@@ -25,7 +25,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.downloads.DownloadState
-import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.tileTitle
 import gg.multiplex.android.ui.screens.Avatar
@@ -33,6 +32,7 @@ import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.screens.canMark
 import gg.multiplex.android.ui.screens.initials
 import gg.multiplex.android.ui.screens.roomParticipants
+import gg.multiplex.android.ui.screens.shortStatus
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
@@ -117,9 +117,9 @@ internal sealed interface TvCardModel {
         override val key: String get() = "unfinished:${ticket.key}"
         override val shape: CardShape get() = CardShape.of(item.type)
         override val label: String get() = MediaFacts.title(item)
-        override val lines: List<String> get() = listOf(downloadStatus(state))
+        override val lines: List<String> get() = listOf(shortStatus(state))
         override val image: String? get() = MediaFacts.poster(item)
-        override val stage: TvStage? get() = null
+        override val stage: TvStage? get() = server?.let { TvStage.of(it, item) }
     }
 
     data class Person(override val server: VerifiedServer, val name: String, val role: String?, override val image: String?, val page: TvPage?, override val key: String) : TvCardModel {

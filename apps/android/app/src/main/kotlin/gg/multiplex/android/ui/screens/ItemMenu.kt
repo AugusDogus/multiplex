@@ -242,7 +242,7 @@ internal fun CardMenuButton(title: String, onClick: () -> Unit) {
  * behind its button or a long press. [onClick] opens it unless a row does something else.
  */
 @Composable
-internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifier = Modifier, width: Dp? = null, onClick: (() -> Unit)? = null) {
+internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifier = Modifier, width: Dp? = null, lines: List<String> = MediaFacts.cardLines(item), onClick: (() -> Unit)? = null) {
     val nav = LocalNavigator.current
     val server = LocalServer.current
     // Episodes among other titles are shown as their show; only an episode list shows stills.
@@ -257,7 +257,7 @@ internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifi
             aspect = aspect,
             width = width ?: posterWidth(aspect),
             onClick = onClick ?: { nav.open(server, item) },
-            lines = MediaFacts.cardLines(item),
+            lines = lines,
             progress = item.progress?.takeIf { it > 0f },
             menu = if (!hasMenu) null else ({ CardMenuButton(title) { menu = true } }),
             onLongClick = if (!hasMenu) null else ({ menu = true }),

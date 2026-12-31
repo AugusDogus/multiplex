@@ -10,6 +10,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -33,6 +37,16 @@ internal val LocalStage = staticCompositionLocalOf<(TvStage?) -> Unit> { {} }
 internal fun OnStage(stage: TvStage?) {
     val set = LocalStage.current
     SideEffect { set(stage) }
+}
+
+/** What [find] says focus is on. While focus is beside it, on tabs or letters, that is what focus was on before. */
+@Composable
+internal fun <T> lastFocused(focus: TvFocus, find: (FocusSpot) -> T?): T? {
+    val here = focus.current
+    var last by remember(focus) { mutableStateOf<FocusSpot?>(null) }
+    val found = here?.let(find)
+    SideEffect { if (found != null) last = here }
+    return found ?: last?.let(find)
 }
 
 /** The tabs of a page, and which is open. */

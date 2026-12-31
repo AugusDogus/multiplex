@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,7 +23,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
@@ -28,14 +34,19 @@ import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalReturns
+import gg.multiplex.android.ui.screens.RowPicture
 import gg.multiplex.android.ui.screens.lengthOf
 import gg.multiplex.android.ui.screens.nothingWith
+import gg.multiplex.android.ui.screens.rowAspect
+import gg.multiplex.android.ui.screens.rowPicture
+import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Appearances
 import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.tokens.MultiplexAspect
 import kotlinx.coroutines.launch
 
 /** How many of the cast a page lists. */
@@ -82,6 +93,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     val shelves = remember(details) { itemShelves(server, details) }
     val grid = remember(children, item.type) { if (item.type in GRIDS) TvGridModel.of(cardsOf(server, children)) else null }
     val tracks = if (item.type in LISTS) children else emptyList()
+    val pictures = tracks.map(::rowAspect).distinct()
     // What the page shows is right all the same when only its server is gone, which the notice says.
     val failed = details.error?.takeUnless { isSaid(it, lacks = details.children == null) }
     val focus = nav.focus(page)
@@ -107,7 +119,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
                     }
                 }
                 if (details.children == null && failed == null && !plays(item)) item(key = SKELETON) { ChildrenSkeleton() }
-                tracks.forEachIndexed { index, track -> item(key = trackRow(index, track).key) { TrackRow(index, track, item, onPlay = { nav.play(server, track, children) }, onOptions = { nav.openPanel(TvPanel.Options(server, track, onPage = false)) }) } }
+                tracks.forEachIndexed { index, track -> item(key = trackRow(index, track).key) { TrackRow(index, track, item, server, pictures, onPlay = { nav.play(server, track, children) }, onOptions = { nav.openPanel(TvPanel.Options(server, track, onPage = false)) }) } }
                 if (grid != null) gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
                 shelves(shelves, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
                 if (details.children?.isEmpty() == true && !plays(item) && shelves.isEmpty()) {
@@ -153,19 +165,34 @@ private const val SKELETON_COLUMNS = 6
 
 private fun trackRow(index: Int, track: MediaItem) = "$index:${track.ratingKey}".let { FocusRow("track:$it", listOf(it)) }
 
-/** A song on an album, or an entry in a playlist. Pressing it plays from there on. */
+/** How tall the row of a film or an episode is, in rows of a song. */
+private const val FILM_ROWS = 1.75f
+
+/** A song on an album, or an entry in a playlist. Pressing it plays from there on. The names in a list start on one line, whichever of the [pictures] stands before them. */
 @Composable
-private fun TrackRow(index: Int, track: MediaItem, parent: MediaItem, onPlay: () -> Unit, onOptions: () -> Unit) {
+private fun TrackRow(index: Int, track: MediaItem, parent: MediaItem, server: VerifiedServer, pictures: List<MultiplexAspect?>, onPlay: () -> Unit, onOptions: () -> Unit) {
     val row = trackRow(index, track)
     val album = parent.type == "album"
+    val aspect = rowAspect(track)
+    val height = Tv.menuItem * if (aspect == null) 1f else FILM_ROWS
     TvRowItem(
         FocusSpot(row.key, row.items.single()),
         MediaFacts.title(track),
         onPlay,
-        Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(if (album) Tv.menuItem else Tv.menuItem + Tv.half).onMenuKey(onOptions),
+        Modifier.padding(start = Tv.inset - Tv.gap + Tv.quarter, end = Tv.safeX).fillMaxWidth().height(if (album || aspect != null) height else height + Tv.half).onMenuKey(onOptions),
         detail = if (album) null else MediaFacts.cardLines(track).joinToString(" · ").takeIf(String::isNotBlank),
-        value = lengthOf(track),
-        leading = { Text((if (album) track.index ?: (index + 1) else index + 1).toString(), Modifier.width(Tv.railItem), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1) },
+        value = if (aspect == null) lengthOf(track) else timeLeft(track) ?: lengthOf(track),
+        leading = {
+            Text((if (album) track.index ?: (index + 1) else index + 1).toString(), Modifier.width(Tv.railItem), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1)
+            if (aspect != null) {
+                val tall = height - Tv.half
+                Box(Modifier.width(tall * (pictures.maxOfOrNull { it?.ratio ?: 0f } ?: 0f)), contentAlignment = Alignment.Center) {
+                    val wide = tall * aspect.ratio
+                    Box(Modifier.size(wide, tall).clip(Tv.tileShape)) { RowPicture(track, aspect, serverImage(server, rowPicture(track), wide, tall)) }
+                }
+            }
+        },
+        trailing = if (aspect == null || !track.isWatched || timeLeft(track) != null) null else ({ Icon(Icons.Default.Check, "Watched", Modifier.size(Tv.gap)) }),
         onLongClick = onOptions,
     )
 }

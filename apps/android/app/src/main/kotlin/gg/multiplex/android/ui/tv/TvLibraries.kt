@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -28,16 +27,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
-import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.Home
 import gg.multiplex.android.LibrarySource
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.screens.LocalCopy
+import gg.multiplex.android.ui.screens.applied
 import gg.multiplex.android.ui.screens.downloadedItems
-import gg.multiplex.android.ui.screens.episodeNumber
-import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.android.ui.screens.storedServer
 import gg.multiplex.android.ui.screens.unfinishedDownloads
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -62,8 +62,11 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
     val rows = libraryRows(shelves, homeBlocked)
-    OnStage(null)
-    TvFocusScope(nav.focus(TvPage.AllLibraries), rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+    val focus = nav.focus(TvPage.AllLibraries)
+    val libraries = ServerShelf.libraries(shelves)
+    val library = lastFocused(focus) { spot -> libraries.firstOrNull { it.ref.saved == spot.item } } ?: libraries.firstOrNull()
+    OnStage(library?.let { TvStage(it.server, it.title, art = it.section.picture) })
+    TvFocusScope(focus, rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("All Libraries")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
             if (rows.isEmpty()) return@Box Box(Modifier.padding(start = Tv.inset)) { TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading libraries", Modifier.size(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX), Tv.action * 2)) }
@@ -124,17 +127,18 @@ private fun LibraryTile(spot: FocusSpot, source: LibrarySource.OnServer, pinned:
 }
 
 /** What is on its way, then the finished copies. */
-internal fun downloadCards(unfinished: List<Pair<DownloadTicket, DownloadState>>, copies: List<Pair<VerifiedServer, MediaItem>>, servers: List<VerifiedServer>): List<TvCardModel> =
+internal fun downloadCards(unfinished: List<Pair<DownloadTicket, DownloadState>>, copies: List<LocalCopy>, servers: List<VerifiedServer>): List<TvCardModel> =
     unfinished.map { (ticket, state) -> TvCardModel.Unfinished(servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }, ticket, state) } +
-        copies.map { (server, item) -> TvCardModel.Title(server, item, key = "${server.machineIdentifier}/${item.ratingKey}") }
+        copies.map { TvCardModel.Title(it.server, it.item, captions = it.lines, key = "${it.server.machineIdentifier}/${it.item.ratingKey}") }
 
 @Composable
 internal fun TvDownloadsPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val copies = downloadedItems(home, viewModel)
     val unfinished = unfinishedDownloads(home, viewModel)
     val grid = remember(copies, unfinished, home.servers) { TvGridModel.of(downloadCards(unfinished, copies, home.servers)) }
-    OnStage(null)
-    TvFocusScope(nav.focus(TvPage.Downloads), grid.rows.ifEmpty { MessageRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+    val focus = nav.focus(TvPage.Downloads)
+    OnStage(grid, focus)
+    TvFocusScope(focus, grid.rows.ifEmpty { MessageRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("Downloads", "On this device")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
             if (grid.lines.isEmpty()) return@Box TvMessage("Nothing downloaded yet. Choose Download in a movie or episode's options to keep it on this device.", { nav.select(TvPage.Home) }, action = "Go to Home")
@@ -145,33 +149,20 @@ internal fun TvDownloadsPage(home: Home, viewModel: AppViewModel, nav: TvNavigat
     }
 }
 
-/** This profile's copies when no server can be reached: a list, since there is no artwork to draw. */
+/** This profile's copies when no server can be reached. */
 @Composable
 internal fun TvOfflineLibrary(copies: List<DownloadState.Done>, viewModel: AppViewModel, active: Boolean, onPlay: (DownloadState.Done) -> Unit, onBack: () -> Unit) {
     val progress by viewModel.offlineProgress.collectAsStateWithLifecycle()
     val focus = remember { TvFocus() }
     BackHandler(enabled = active, onBack = onBack)
-    val rows = copies.map { it.file.absolutePath }.map { FocusRow(it, listOf(it)) }
-    TvFocusScope(focus, rows, active, Modifier.fillMaxSize()) {
+    val grid = remember(copies, progress) { TvGridModel.of(downloadCards(emptyList(), copies.map { LocalCopy(storedServer(it.record), progress.applied(it), it.file.length()) }, emptyList())) }
+    fun play(card: TvCardModel) {
+        copies.firstOrNull { it.item.ratingKey == (card as? TvCardModel.Title)?.item?.ratingKey && it.record.key.serverMachineId == card.server?.machineIdentifier }?.let(onPlay)
+    }
+    TvFocusScope(focus, grid.rows, active, Modifier.fillMaxSize()) {
         PageTitle("Offline Downloads")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
-            TvList(rows.map { it.key }, gap = Tv.quarter) {
-                copies.forEach { copy ->
-                    val key = copy.file.absolutePath
-                    item(key = key) {
-                        val item = copy.record.item
-                        val position = progress.resume(copy.record.key)?.startMs ?: item.viewOffset
-                        TvRowItem(
-                            FocusSpot(key, key),
-                            listOfNotNull(item.grandparentTitle, item.title).joinToString(" · "),
-                            { onPlay(copy) },
-                            Modifier.padding(start = Tv.inset, end = Tv.safeX).fillMaxWidth().height(Tv.menuItem + Tv.half),
-                            detail = listOfNotNull(copy.record.serverName, episodeNumber(item), position?.let { timeLeft(item.copy(viewOffset = it)) }).joinToString(" · "),
-                            leading = { Icon(Icons.Default.PlayArrow, null, Modifier.size(Tv.gap)) },
-                        )
-                    }
-                }
-            }
+            TvGridColumn(grid.lines.map { it.key }) { gridLines(grid, { Tv.safeX }, onOpen = ::play, onOptions = ::play) }
         }
     }
 }

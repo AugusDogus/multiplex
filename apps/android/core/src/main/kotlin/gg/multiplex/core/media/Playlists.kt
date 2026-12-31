@@ -47,7 +47,7 @@ data class Playlist(
 ) {
     /** The playlist as a browsable container, so the details sheet can list and play its items. */
     fun asItem(): MediaItem =
-        MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = composite ?: thumb, leafCount = leafCount, duration = durationMs)
+        MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = composite ?: thumb, leafCount = leafCount, duration = durationMs, smart = smart)
 
     companion object {
         const val TYPE = "playlist"

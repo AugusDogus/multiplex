@@ -106,7 +106,7 @@ internal fun TvSearchPage(home: Home, viewModel: AppViewModel, nav: TvNavigator,
         shelves.map { it.row.copy(start = false, column = RESULTS) }
     val entryWidth = Tv.menuWidth
     val resultsInset: Dp = Tv.inset + entryWidth + Tv.gap * 2
-    OnStage(null)
+    OnStage(lastFocused(focus) { spot -> shelves.firstOrNull { it.key == spot.row }?.cards?.firstOrNull { it.key == spot.item } }?.stage)
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         TvColumn(shelves.map { it.key }, Modifier.padding(top = Tv.safeY * 2)) {
             shelves.forEach { shelf ->

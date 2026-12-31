@@ -44,6 +44,8 @@ internal data class TvGridModel(val lines: List<TvLine>, val columns: Int) {
         return line * columns + lines[line].cards.indexOfFirst { it.key == spot?.item }.coerceAtLeast(0)
     }
 
+    fun at(spot: FocusSpot): TvCardModel? = lines.firstOrNull { it.key == spot.row }?.cards?.firstOrNull { it.key == spot.item }
+
     companion object {
         fun of(cards: List<TvCardModel>, prefix: String = "line"): TvGridModel {
             val columns = columnsFor(cards.firstOrNull()?.shape ?: CardShape.Poster)
@@ -57,6 +59,10 @@ internal data class TvGridModel(val lines: List<TvLine>, val columns: Int) {
         }
     }
 }
+
+/** Puts the picture of the focused card behind the page, and that of the first one before focus has been in [grid]. */
+@Composable
+internal fun OnStage(grid: TvGridModel, focus: TvFocus) = OnStage((lastFocused(focus, grid::at) ?: grid.lines.firstOrNull()?.cards?.first())?.stage)
 
 /** The width of one card when [columns] of them fill the page beside [reserved] on the right. */
 @Composable
@@ -122,7 +128,7 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
         state.loading || waits -> SkeletonRows
         else -> MessageRows
     }
-    OnStage(null)
+    OnStage(grid, focus)
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle(page.title, state.total?.takeIf { it > 0 }?.let(MediaFormat::itemCount))
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {

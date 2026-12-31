@@ -155,7 +155,7 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
     val rows = listOf(tabsRow(tabs.tabs), FocusRow(CHIPS, chips)) + content + strip.map { FocusRow("letter:${it.letter}", listOf(it.letter), column = LETTERS) }
     val at = grid.position(focus.current)?.let { letters.at(state.placeOf(it)) }?.letter
     LaunchedEffect(at) { at?.let { focus.lead("letter:$it", LETTERS) } }
-    OnStage(null)
+    OnStage(grid, focus)
     TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Row(Modifier.padding(start = Tv.inset, top = underTabs).height(Tv.tab), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
@@ -258,7 +258,7 @@ private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNaviga
         failed != null -> MessageRows
         else -> SkeletonRows
     }
-    OnStage(null)
+    OnStage(grid, focus)
     TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + content, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
@@ -281,7 +281,8 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
     val categories = (remote as? Remote.Loaded)?.value.orEmpty().distinctBy { it.key }.chunked(columns)
     val failed = (remote as? Remote.Failed)?.error?.takeUnless { isSaid(it) }
     val rows = categories.mapIndexed { index, line -> FocusRow("category:$index", line.map { it.key }, start = index == 0, line = true) }
-    OnStage(null)
+    val category = lastFocused(focus) { spot -> categories.flatten().firstOrNull { it.key == spot.item } } ?: categories.firstOrNull()?.first()
+    OnStage(category?.let { TvStage(server, it.title, art = it.thumb) })
     TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (failed != null) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {

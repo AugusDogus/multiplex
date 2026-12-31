@@ -177,27 +177,33 @@ private const val SAMPLE_HEIGHT = 18
  * flicker through every title on the way.
  */
 @Composable
-internal fun TvBackdrop(stage: TvStage?, modifier: Modifier = Modifier) {
+internal fun TvBackdrop(stage: TvStage?) {
+    val server = stage?.server?.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
+    TvBackdrop { width, height -> stage?.art?.let { path -> server?.let { LibraryClient.imageUrl(it, path, width, height) } } }
+}
+
+/** [picture] gives the address of the artwork for a size in pixels. A page with text over the artwork has it [dimmed]. */
+@Composable
+internal fun TvBackdrop(dimmed: Boolean = false, picture: (Float, Float) -> String?) {
     val palette = Multiplex.palette
     val still = Multiplex.env.reducedMotion
     val height = Multiplex.viewport.vh(MultiplexTokens.Primitive.HeroHeightVh)
     val width = height * MultiplexTokens.Primitive.HeroBackdrop.ratio
-    val wanted = serverImage(stage?.server, stage?.art, width, height)
+    val wanted = with(LocalDensity.current) { picture(width.toPx(), height.toPx()) }
     var shown by remember { mutableStateOf(wanted) }
     var tint by remember { mutableStateOf(palette.canvas) }
     val context = LocalContext.current
-    val known = LocalKnownServers.current
     LaunchedEffect(wanted) {
         delay(MultiplexTokens.Motion.SheetMs.toLong())
         shown = wanted
-        val sample = stage?.server?.let { known[it.machineIdentifier] ?: it }?.let { server -> stage.art?.let { LibraryClient.imageUrl(server, it, SAMPLE_WIDTH.toFloat(), SAMPLE_HEIGHT.toFloat()) } }
+        val sample = picture(SAMPLE_WIDTH.toFloat(), SAMPLE_HEIGHT.toFloat())
         val result = sample?.let { SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(it).allowHardware(false).build()) }
         tint = (result as? SuccessResult)?.let { withContext(Dispatchers.Default) { average(it.image.toBitmap()) } } ?: palette.canvas
     }
     val color by animateColorAsState(tint, if (still) snap() else tween(MultiplexTokens.Motion.SheetMs * 2), label = "ambient")
     val far = lerp(palette.canvas, color, MultiplexTokens.Primitive.FrameAmbientTint)
     val near = lerp(palette.canvas, color, MultiplexTokens.Primitive.FrameAmbientTint / 3)
-    Box(modifier.fillMaxSize().background(Brush.linearGradient(listOf(near, far)))) {
+    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(near, far)))) {
         Crossfade(shown, Modifier.align(Alignment.TopEnd).size(width, height), Multiplex.fadeSpec(), label = "backdrop") { url ->
             if (url != null) {
                 ServerPicture(
@@ -209,6 +215,7 @@ internal fun TvBackdrop(stage: TvStage?, modifier: Modifier = Modifier) {
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
+                            if (dimmed) drawRect(palette.canvas.copy(alpha = MultiplexTokens.Primitive.HeroScrimOpacity))
                             drawRect(Brush.horizontalGradient(0f to Color.Transparent, FADE_ACROSS to Color.Black), blendMode = BlendMode.DstIn)
                             drawRect(Brush.verticalGradient(FADE_DOWN to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
                         },
