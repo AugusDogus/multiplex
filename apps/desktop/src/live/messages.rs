@@ -31,6 +31,19 @@ pub(crate) enum SectionContent {
     Categories(Result<Vec<Category>>),
 }
 
+impl SectionContent {
+    /// Whether nobody answered.
+    pub(super) fn is_lost(&self) -> bool {
+        match self {
+            Self::Hubs(Err(error))
+            | Self::Collections(Err(error))
+            | Self::Playlists(Err(error))
+            | Self::Categories(Err(error)) => error.is_lost(),
+            _ => false,
+        }
+    }
+}
+
 /// Where a full-page grid's titles come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ListSource {

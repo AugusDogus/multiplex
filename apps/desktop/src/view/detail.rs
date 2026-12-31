@@ -3,7 +3,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, PILL, a, backdrop,
+    ART, PILL, a, awaited, backdrop,
     browse::{
         Context, INSET, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, rail,
         scroller, tile, title_tile,
@@ -15,7 +15,7 @@ use super::{
     },
     failure, font, heading,
     icons::*,
-    item_count, note, skeleton, tight,
+    item_count, note, server_skeleton, tight,
 };
 use crate::{
     artwork::ArtSlot,
@@ -63,9 +63,10 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let column = width - INSET * 2.0;
     let inset = |section: El| el().w_full().px(INSET).child(section);
     let mut sections = vec![inset(hero(s, view, column))];
-    if let Load::Failed(error) = &view.load {
+    if let Load::Failed(error) = &view.load
+        && s.awaited_server().is_none()
+    {
         sections.push(inset(failure(
-            s,
             error,
             "retry-item",
             DesktopState::retry_item,
@@ -514,8 +515,9 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
     let kind = item.kind();
     let children = &view.page.children;
     if children.is_empty() {
-        return (kind.has_children() && view.load == Load::Loading)
-            .then(|| placeholder(kind, width));
+        let is_waiting = s.awaited_server().is_some() && view.load != Load::Ready;
+        return (kind.has_children() && (is_waiting || view.load == Load::Loading))
+            .then(|| placeholder(s, kind, width));
     }
     let tiles = |context| -> Vec<El> {
         children
@@ -564,7 +566,7 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
     })
 }
 
-fn placeholder(kind: Kind, width: f32) -> El {
+fn placeholder(s: &DesktopState, kind: Kind, width: f32) -> El {
     let (w, h) = if kind == Kind::Season {
         let w = episode_width(width).1;
         (w, w * 9.0 / 16.0)
@@ -573,9 +575,9 @@ fn placeholder(kind: Kind, width: f32) -> El {
     };
     row()
         .role("status")
-        .label("Loading what is inside")
+        .label(awaited(s, "what is inside"))
         .gap(EPISODE_GAP)
-        .children((0..3).map(|_| skeleton(el().size(w, h).radius(tokens::tile_radius()))))
+        .children((0..3).map(|_| server_skeleton(s, el().size(w, h).radius(tokens::tile_radius()))))
 }
 
 fn episode_width(width: f32) -> (usize, f32) {

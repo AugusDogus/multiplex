@@ -6,11 +6,11 @@ use mpx_tokens::{Rgba8, TypeRole};
 use rune::{El, col, el, icon, row, text};
 
 use super::{
-    ART, a, browse, c,
+    ART, a, awaited, browse, c,
     controls::{Art, Tone, art_box, button, card_shadow},
     font,
     icons::*,
-    note, spinner,
+    note, server_skeleton, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
@@ -333,6 +333,22 @@ fn programs<'a>(
 }
 
 fn unavailable(s: &DesktopState) -> El {
+    if s.awaited_server().is_some() {
+        return col()
+            .key("guide-waiting")
+            .role("status")
+            .label(awaited(s, "the guide"))
+            .w_full()
+            .gap(space::SM)
+            .children((0..3).map(|_| {
+                server_skeleton(
+                    s,
+                    el().w_full()
+                        .h(space::XL * 2.0)
+                        .radius(tokens::tile_radius()),
+                )
+            }));
+    }
     let reading = s.is_reading_guide();
     let refresh = button(
         "guide-refresh",

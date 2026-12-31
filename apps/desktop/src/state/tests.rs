@@ -198,6 +198,76 @@ fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() ->
 }
 
 #[test]
+fn a_page_with_nothing_on_it_keeps_its_placeholder_until_the_server_is_back() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    let lost = || crate::net::Error::Transport("/library".into());
+    let shows = |rt: &rune::Runtime<DesktopState>, words: &str| {
+        rt.accessibility_json().to_string().contains(words)
+    };
+    rt.state.open_library(Some(0));
+    let request = Arc::downgrade(&rt.state.library.request);
+    let grid = Arc::downgrade(&rt.state.library.grid.request);
+    for content in [
+        SectionContent::Hubs(Err(lost())),
+        SectionContent::Collections(Err(lost())),
+        SectionContent::Playlists(Err(lost())),
+        SectionContent::Categories(Err(lost())),
+    ] {
+        deliver(&mut rt, &updates, Update::Section(request.clone(), content))?;
+    }
+    deliver(&mut rt, &updates, Update::Grid(grid, Err(lost())))?;
+    // It is only looked for yet, as when the app starts.
+    let looked_for = crate::reach::Reaching::first(Some("Haus".into()), None);
+    let looked_for = Update::Gone(Some(Box::new(looked_for)));
+    deliver(&mut rt, &updates, looked_for)?;
+    assert!(shows(&rt, "Loading recommendations"));
+    assert!(rt.find("retry-library").is_none());
+    deliver(&mut rt, &updates, Update::Gone(Some(gone())))?;
+    for pivot in LibraryPivot::ALL {
+        rt.state.library_pivot = pivot;
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert!(shows(&rt, "Waiting for Haus to show"), "{pivot:?} is blank");
+        assert!(rt.find("retry-library").is_none());
+    }
+    let season = Metadata::named(crate::metadata::Kind::Season, "7", "Season 1");
+    rt.state.open_metadata(&season);
+    let request = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Item(request, ..) => Some(request),
+        _ => None,
+    });
+    let request = request.ok_or("the season was not read")?;
+    let update = Update::Item(request, "7".into(), Err(lost()));
+    deliver(&mut rt, &updates, update)?;
+    assert!(shows(&rt, "Waiting for Haus to show what is inside"));
+    rt.state.search_for("heat");
+    let request = commands.try_iter().find_map(|cmd| match cmd {
+        Command::Search(request, _) => Some(request),
+        _ => None,
+    });
+    let request = request.ok_or("nothing was searched")?;
+    deliver(&mut rt, &updates, Update::SearchDone(request))?;
+    assert!(shows(&rt, "The search goes on once Haus is back."));
+    assert!(!shows(&rt, "Check your connection"));
+
+    // Back, all of it is on its way. Nothing says that it failed.
+    rt.state.panel = Panel::Closed;
+    deliver(&mut rt, &updates, Update::Gone(None))?;
+    assert!(shows(&rt, "Loading what is inside"));
+    assert!(!shows(&rt, "Plex did not answer"));
+    rt.state.close_page();
+    for pivot in LibraryPivot::ALL {
+        rt.state.library_pivot = pivot;
+        rt.update(|_, _| {});
+        rt.frame(0.);
+        assert!(!shows(&rt, "Plex did not answer"), "{pivot:?}");
+        assert!(shows(&rt, "Loading"), "{pivot:?} is blank");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_library_read_again_keeps_the_viewer_where_they_are() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     deliver(&mut rt, &updates, installed(0, 1, None))?;

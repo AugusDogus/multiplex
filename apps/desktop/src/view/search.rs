@@ -7,7 +7,7 @@ use super::{
     controls::{Art, art_box, floating},
     font,
     icons::*,
-    kind_icon, spinner,
+    kind_icon, server_skeleton, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
@@ -118,7 +118,7 @@ pub(super) fn palette(s: &DesktopState, palette: &Palette) -> El {
             .child(input),
     )
     .child(list)
-    .children(status(palette, rows.is_empty()))
+    .children(status(s, palette, rows.is_empty()))
     .child(footer());
     row()
         .pin(Some(0.0), Some(TOP), Some(0.0), None)
@@ -244,7 +244,27 @@ fn small(line: String) -> El {
         .truncate()
 }
 
-fn status(palette: &Palette, nothing: bool) -> Option<El> {
+/// Where results will be once the server that is away is back.
+fn waiting(s: &DesktopState) -> El {
+    let goes_on = s.awaited_server().map_or_else(String::new, |gone| {
+        format!("The search goes on once {} is back.", gone.server_name())
+    });
+    col()
+        .key("search-waiting")
+        .role("status")
+        .label(goes_on.clone())
+        .w_full()
+        .gap(space::SM)
+        .px(space::LG)
+        .pb(space::LG)
+        .child(small(goes_on))
+        .children(
+            (0..3)
+                .map(|_| server_skeleton(s, el().w_full().h(HIT_H).radius(tokens::tile_radius()))),
+        )
+}
+
+fn status(s: &DesktopState, palette: &Palette, nothing: bool) -> Option<El> {
     if palette.searching {
         return Some(
             el().w_full()
@@ -257,6 +277,9 @@ fn status(palette: &Palette, nothing: bool) -> Option<El> {
     }
     if palette.query().is_empty() {
         return None;
+    }
+    if palette.failed && s.awaited_server().is_some() {
+        return Some(waiting(s));
     }
     let line = if palette.failed {
         "Your servers did not answer, so nothing was searched. Check your connection, then try again."

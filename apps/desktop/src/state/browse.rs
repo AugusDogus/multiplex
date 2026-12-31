@@ -51,6 +51,11 @@ impl LibraryView {
         }
     }
 
+    /// Whether any view of the library could not be read.
+    pub(super) fn has_failures(&self) -> bool {
+        !self.failures.is_empty() || matches!(self.grid.load, Load::Failed(_))
+    }
+
     /// A library the server keeps no extras for, such as Live TV from a tuner.
     pub(super) fn empty() -> Self {
         Self {
@@ -253,6 +258,10 @@ impl DesktopState {
 
     /// Reads the open library again. What is listed stays until that is here.
     pub(super) fn reload_library(&mut self) {
+        self.library.failures.clear();
+        if self.library.grid.items.is_empty() {
+            self.library.grid.load = Load::Loading;
+        }
         self.reload_section();
         self.request_grid();
     }
