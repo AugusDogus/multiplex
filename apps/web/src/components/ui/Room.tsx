@@ -246,11 +246,11 @@ export type RoomPanelProps = {
   readonly invite?: (done: () => void) => ReactNode;
 };
 
-/** A panel over the video, opened from the button at the start of the bar. Always dark, as the video is. */
+/** A panel over the video, opened from the button beside the settings, and in their place. Always dark, as the video is. */
 function OverVideo(props: { readonly label: string; readonly children: ReactNode }) {
   return (
     <div
-      className="dark text-foreground animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%-0.5rem)] left-4 z-20 max-h-[min(26rem,65vh)] w-80 max-w-[calc(100%-2rem)] origin-bottom-left overflow-y-auto rounded-xl border border-white/15 bg-black/85 shadow-2xl backdrop-blur-xl duration-150 md:left-6"
+      className="dark text-foreground animate-in fade-in-0 zoom-in-95 absolute right-4 bottom-[calc(100%-0.5rem)] z-20 max-h-[min(26rem,65cqh)] w-80 max-w-[calc(100%-2rem)] origin-[calc(100%-6rem)_100%] overflow-y-auto rounded-xl border border-white/15 bg-black/85 shadow-2xl backdrop-blur-xl duration-150 md:right-6"
       data-player-panel=""
       role="dialog"
       aria-label={props.label}

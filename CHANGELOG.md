@@ -28,6 +28,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Better
 
 - **When your server is off**, the Android phone and TV apps open at once on what was here last time, with its pictures, and one notice says that the server cannot be reached and when it is tried again. Pages, search and posters that are missing fill in by themselves once it is back, and your downloads are one press away. Signing out removes all of it from the device.
+- Web: in the player, the button for the people in the room is at the right, beside the settings, and its panel opens above it. It never covers Up Next or Skip Credits.
 - Web: a playlist of films or episodes is a list with small pictures, how long each title is and how far you are. Drag a title to another place, or remove it, right there.
 - Web: the TV guide is grey, with what is on now lighter, and channel logos are large enough to recognize, on a phone too.
 - Web: on a tablet, pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.

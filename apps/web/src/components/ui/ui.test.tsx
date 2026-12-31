@@ -495,6 +495,11 @@ describe("Room during playback", () => {
     );
     expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-label="Room"/);
     expect(html.match(/mpx-seat-dots/g)).toHaveLength(1);
+    // Among the buttons at the right, while how well the room is in step stays at the left.
+    const [, start = "", end = ""] = html.split(/data-side="(?:start|end)"/);
+    expect(start).toContain("In sync");
+    expect(start).not.toContain('aria-label="Room"');
+    expect(end).toMatch(/aria-label="Mute".*aria-label="Room".*aria-label="Fullscreen"/);
     expect(html).not.toContain("Leave Room");
     expect(renderToStaticMarkup(<Transport {...transport} />)).not.toContain('aria-label="Room"');
   });

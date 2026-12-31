@@ -122,7 +122,10 @@ export function RoomNewsLine(props: { readonly news: RoomNews | undefined }) {
       role="status"
       className={cn(
         "pointer-events-none absolute right-[max(1.5rem,var(--edge-x))] z-30 flex justify-end transition-[top] duration-200 motion-reduce:transition-none group-data-[chrome=hidden]/transport:top-6",
-        phone ? "top-17 max-w-64" : "top-36 max-w-80 xl:top-20",
+        phone
+          ? // An open menu is nearly as tall as the picture there, so it goes beside that.
+            "top-17 max-w-64 group-data-[menu=open]/transport:top-32 group-data-[menu=open]/transport:right-[23rem]"
+          : "top-36 max-w-80 xl:top-20",
       )}
     >
       {news === undefined ? null : (

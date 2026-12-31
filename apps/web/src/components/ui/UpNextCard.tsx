@@ -87,7 +87,7 @@ export function UpNextCard(props: {
   const { autoplaySeconds } = prompt;
   return (
     <section
-      className="pointer-events-auto flex w-72 flex-col gap-2.5 rounded-2xl border border-white/15 bg-black/85 p-4 text-white shadow-2xl backdrop-blur-xl sm:w-80"
+      className="pointer-events-auto flex w-72 max-w-full flex-col gap-2.5 rounded-2xl border border-white/15 bg-black/85 p-4 text-white shadow-2xl backdrop-blur-xl sm:w-80"
       aria-label="Up next"
     >
       <p className="text-[11px] font-semibold tracking-wider text-white/60 uppercase">Up Next</p>
