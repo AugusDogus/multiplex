@@ -1,5 +1,6 @@
 package gg.multiplex.core.media
 
+import kotlin.math.roundToInt
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -20,6 +21,10 @@ class PictureAddress private constructor(val machineIdentifier: String, private 
 
     /** The same picture in any size. */
     val picture: String get() = "$machineIdentifier ${sized(null, null)}"
+
+    /** Where the same picture is in another size. */
+    fun resized(width: Float, height: Float): String =
+        url.newBuilder().setQueryParameter(WIDTH, width.roundToInt().toString()).setQueryParameter(HEIGHT, height.roundToInt().toString()).build().toString()
 
     fun keyAt(width: Int, height: Int): String = "$machineIdentifier ${sized(width, height)}"
 

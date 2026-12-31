@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
+import coil3.compose.preferEndFirstIntrinsicSize
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
@@ -49,7 +50,8 @@ fun ServerPicture(
     }
     val context = LocalPlatformContext.current
     val request = remember(url, attempt, context) {
-        ImageRequest.Builder(context).data(url).placeholderMemoryCacheKey(Pictures.meanwhile(url)).allowHardware(true).crossfade(MultiplexTokens.Motion.LiftMs).build()
+        // What stands in meanwhile can have another shape, which must not decide how the picture is cropped.
+        ImageRequest.Builder(context).data(url).placeholderMemoryCacheKey(Pictures.meanwhile(url)).allowHardware(true).crossfade(MultiplexTokens.Motion.LiftMs).preferEndFirstIntrinsicSize(true).build()
     }
     key(wanted, attempt) {
         AsyncImage(

@@ -27,8 +27,16 @@ enum class MediaKind(val label: String) {
     }
 }
 
+/** [art] is the library's picture, and [composite] Plex's mosaic of what is in it. */
 @Serializable
-data class Section(val key: String, val type: String, val title: String)
+data class Section(val key: String, val type: String, val title: String, val art: String? = null, val composite: String? = null) {
+    /** What stands for this library alone: Plex gives those without art of their own a stock picture of their type. */
+    val picture: String? get() = art?.takeUnless { it.startsWith(STOCK) } ?: composite ?: art
+
+    private companion object {
+        const val STOCK = "/:/resources/"
+    }
+}
 
 /** Plex `Stream.streamType`: 1 video, 2 audio, 3 subtitle. Other stream types are ignored. */
 enum class StreamKind(val wire: Int) {
@@ -218,6 +226,10 @@ data class MediaItem(
     val parentThumb: String? = null,
     /** Seasons of a show, albums of an artist, items of a collection. */
     @Serializable(with = LenientInt::class) val childCount: Int? = null,
+    /** A playlist that fills itself, whose order and titles nobody can change; null when the server does not say. */
+    @Serializable(with = LenientBoolean::class) val smart: Boolean? = null,
+    /** The place in the playlist this was listed for, which tells a title that is in there twice apart. */
+    val playlistItemID: Long? = null,
     /** The library the item is in; list rows on some servers leave it out. */
     @Serializable(with = LenientInt::class) val librarySectionID: Int? = null,
     val librarySectionTitle: String? = null,
@@ -312,11 +324,12 @@ data class MediaCollection(
     val key: String,
     val title: String,
     val thumb: String? = null,
+    val art: String? = null,
     val summary: String? = null,
     @Serializable(with = LenientInt::class) val childCount: Int? = null,
 ) {
     /** The collection as a browsable container, so the details sheet can drill into it. */
-    fun asItem(): MediaItem = MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = thumb, summary = summary, leafCount = childCount)
+    fun asItem(): MediaItem = MediaItem(ratingKey = ratingKey, key = key, type = TYPE, title = title, thumb = thumb, art = art, summary = summary, leafCount = childCount)
 
     companion object {
         const val TYPE = "collection"

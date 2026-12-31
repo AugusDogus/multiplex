@@ -57,8 +57,10 @@ import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryCategory
+import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.tokens.MultiplexTokens
@@ -254,13 +256,19 @@ private fun CategoryTile(category: LibraryCategory, onClick: () -> Unit) {
     }
 }
 
-/** This profile's finished downloads from every connected server, with the server each came from. */
+/** A finished download: the server it came from, and what its file takes on this device. */
+internal data class LocalCopy(val server: VerifiedServer, val item: MediaItem, val bytes: Long) {
+    /** What stands under its title: the year, or the episode, and the size. */
+    val lines: List<String> get() = MediaFacts.cardLines(item).let { it.dropLast(1) + (it.takeLast(1) + MediaReport.fileSize(bytes)).joinToString(" · ") }
+}
+
+/** This profile's finished downloads from every connected server. */
 @Composable
-internal fun downloadedItems(home: Home, viewModel: AppViewModel): List<Pair<VerifiedServer, MediaItem>> {
+internal fun downloadedItems(home: Home, viewModel: AppViewModel): List<LocalCopy> {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     return remember(states, home.servers) {
         DownloadManager.completed(states, home.session.user.uuid).mapNotNull { copy ->
-            home.servers.firstOrNull { it.machineIdentifier == copy.record.key.serverMachineId }?.let { it to copy.item }
+            home.servers.firstOrNull { it.machineIdentifier == copy.record.key.serverMachineId }?.let { LocalCopy(it, copy.item, copy.file.length()) }
         }
     }
 }
@@ -274,11 +282,13 @@ private fun DownloadsGrid(home: Home, viewModel: AppViewModel) {
     val unfinished = unfinishedDownloads(home, viewModel)
     if (copies.isEmpty() && unfinished.isEmpty()) return Message("Nothing downloaded yet. Choose Download in a movie or episode's menu to keep it on this device.")
     PosterGrid {
-        items(unfinished, key = { (ticket, _) -> "unfinished/${ticket.key}" }, span = { GridItemSpan(maxLineSpan) }) { (ticket, state) ->
-            UnfinishedDownload(ticket, state, onResume = { viewModel.retryDownload(ticket) }, onCancel = { viewModel.cancelDownload(ticket.key) })
+        items(unfinished, key = { (ticket, _) -> "unfinished/${ticket.key}" }) { (ticket, state) ->
+            ServerScope(viewModel, home.servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId } ?: storedServer(ticket.record)) {
+                UnfinishedDownload(ticket, state, width, onResume = { viewModel.retryDownload(ticket) }, onCancel = { viewModel.cancelDownload(ticket.key) })
+            }
         }
-        items(copies, key = { (server, item) -> "${server.machineIdentifier}/${item.ratingKey}" }) { (server, item) ->
-            ServerScope(viewModel, server) { ItemTile(item, viewModel, width = width, onClick = { nav.play(server, item) }) }
+        items(copies, key = { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) { copy ->
+            ServerScope(viewModel, copy.server) { ItemTile(copy.item, viewModel, width = width, lines = copy.lines, onClick = { nav.play(copy.server, copy.item) }) }
         }
     }
 }

@@ -52,6 +52,7 @@ import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.formatClock
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.PictureAddress
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
@@ -87,7 +88,7 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
         focus,
         listOfNotNull(FocusRow(SCRUBBER, listOf(SCRUBBER)).takeIf { song?.durationMs != null }, FocusRow(TRANSPORT, items, start = true)),
         active,
-        Modifier.fillMaxSize().background(palette.canvas),
+        Modifier.fillMaxSize(),
         onKey = { event ->
             val duration = song?.durationMs
             val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
@@ -96,6 +97,8 @@ internal fun TvMusicPlayer(viewModel: AppViewModel, nav: TvNavigator, active: Bo
             true
         },
     ) {
+        val cover = song?.nowPlaying?.artworkUrl?.let(PictureAddress::parse)
+        TvBackdrop(dimmed = true) { width, height -> cover?.resized(width, height) }
         val art = Multiplex.viewport.height * ART_FRACTION
         Row(Modifier.fillMaxSize().padding(horizontal = Tv.inset), Arrangement.spacedBy(Tv.gap * 3), Alignment.CenterVertically) {
             Box(Modifier.size(art).clip(Tv.panelShape).background(palette.surface2)) { MultiplexArtwork(song?.nowPlaying?.artworkUrl, MultiplexTokens.Primitive.TileAlbum, contentDescription = null, modifier = Modifier.fillMaxSize()) }
