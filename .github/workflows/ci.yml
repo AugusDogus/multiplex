@@ -96,9 +96,13 @@ jobs:
           test -x target/debug/multiplex
 
   consoles_c11:
-    name: C11 Core, Consoles & Host-Sim
+    name: C11 (${{ matrix.suite }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, host-sim]
     steps:
       - uses: actions/checkout@v4
 
@@ -142,15 +146,19 @@ jobs:
         run: |
           echo "PKG_CONFIG_PATH=$HOME/.local/mbedtls-3.6.3/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
 
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
       - name: Run C11 core, zero-malloc, ASan/UBSan, TLS, and 11 HAL contracts
+        if: matrix.suite == 'core'
         run: bun run test:c
 
       - name: Run C11 Tear host suite
-        run: |
-          bun install --frozen-lockfile
-          bunx --bun tear test --host packages/mpx-core/build/mpx_tear_host --fixed --runs 200
+        if: matrix.suite == 'core'
+        run: bunx --bun tear test --host packages/mpx-core/build/mpx_tear_host --fixed --runs 200
 
       - name: Run host-sim 480i/1080p visual oracle and 2-client HTTPS/WSS sync tests
+        if: matrix.suite == 'host-sim'
         run: make -C apps/consoles/host-sim run test
 
   consoles_sdk:
