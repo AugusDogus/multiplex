@@ -55,7 +55,7 @@ struct PlaylistRow: View {
                 .accessibilityHidden(true)
             PlaylistPicture(item: shown, poster: theme.gap * 2.6, still: theme.gap * 5, hasStills: hasStills)
             VStack(alignment: .leading, spacing: theme.gap / 6) {
-                Text(shown.detailTitle)
+                Text(shown.title)
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textPrimary.color)
                     .lineLimit(2)
