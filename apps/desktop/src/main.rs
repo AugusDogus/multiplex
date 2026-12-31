@@ -25,6 +25,8 @@ fn option(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> 
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    mpx_desktop::memory::share_heaps();
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let emulator = option(&mut args, "--emulator")?;
     let room = option(&mut args, "--room-url")?;

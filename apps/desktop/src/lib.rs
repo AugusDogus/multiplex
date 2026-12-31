@@ -17,6 +17,8 @@ mod http_source;
 pub mod in_window;
 mod live;
 mod mcp;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub mod memory;
 pub mod metadata;
 pub mod net;
 mod network;
