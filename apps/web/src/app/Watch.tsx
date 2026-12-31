@@ -508,6 +508,9 @@ export type TrackSettings = {
 type Recovering = {
   readonly onStreamLost: (loss: StreamLoss) => boolean;
   readonly onStreamFlows: () => void;
+  readonly onStreamRuns: () => void;
+  /** Whether the picture is still on its way back after an outage. */
+  readonly isStill: () => boolean;
   readonly onStands: (stands: boolean) => void;
   readonly interruption: Interruption | undefined;
 };
@@ -580,7 +583,7 @@ export function useTrackSettings(args: {
   readonly reach: Reachability;
   /** Where a stream started again goes on, when that is where a room is. */
   readonly retryAt?: () => number;
-  /** The picture is about to be there again, after the server was away. */
+  /** The picture runs again after the server was away. */
   readonly onReturn?: () => void;
 }): TrackSettings {
   const { client, server, planned, handle } = args;
@@ -603,6 +606,8 @@ export function useTrackSettings(args: {
   const recovering: Recovering = {
     onStreamLost: recovery.lost,
     onStreamFlows: recovery.flows,
+    onStreamRuns: recovery.runs,
+    isStill: recovery.isStill,
     onStands: recovery.stands,
     interruption,
   };
@@ -1038,6 +1043,7 @@ export function SoloPlayer(props: {
       onSample={live?.onSample ?? progress.onSample}
       onStreamLost={live?.onStreamLost ?? settings.recovery.onStreamLost}
       onStreamFlows={settings.recovery.onStreamFlows}
+      onStreamRuns={settings.recovery.onStreamRuns}
       {...(settings.recovery.interruption ? { interruption: settings.recovery.interruption } : {})}
       {...(stream.kind === "Opening" ? {} : { onRetry: retry })}
       onFlow={(now) => {
@@ -1162,12 +1168,14 @@ export function TogetherSession(props: {
     onRestore: settings.restore,
   });
 
+  const { isStill } = settings.recovery;
   useEffect(() => {
-    probe.current = () => handle.current?.measuredPositionMs();
+    // Until the picture runs again after an outage, the room has nothing to correct here.
+    probe.current = () => (isStill() ? undefined : handle.current?.measuredPositionMs());
     return () => {
       probe.current = () => undefined;
     };
-  }, [probe]);
+  }, [probe, isStill]);
 
   // Plan right away: the player buffers behind the lobby, and its buffer is what `Set.ready` says.
   useEffect(() => {
@@ -1424,6 +1432,7 @@ export function TogetherSession(props: {
         onSample={progress.onSample}
         onStreamLost={settings.recovery.onStreamLost}
         onStreamFlows={settings.recovery.onStreamFlows}
+        onStreamRuns={settings.recovery.onStreamRuns}
         {...(settings.recovery.interruption
           ? { interruption: settings.recovery.interruption }
           : {})}

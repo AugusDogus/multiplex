@@ -97,6 +97,45 @@ async function reopen(url: string, signal: AbortSignal): Promise<string> {
   return (await fetch(new URL(playlist.trim(), url), request)).text();
 }
 
+/** Has the server decide anew how it makes the stream at `url`, without which it sends nothing. */
+const decide = (url: string, signal: AbortSignal) => {
+  const decision = new URL(url);
+  decision.pathname = decision.pathname.replace(/[^/]*$/, "decision");
+  return fetch(decision, { signal, credentials: "omit" });
+};
+
+/** A server that takes longer to say whether it is there is not. */
+const hiddenMs = 3_000;
+
+/**
+ * Plex answers 404 for a piece of a stream that it no longer has, without the header that lets a
+ * page read it. The browser reports that like a network that is gone.
+ */
+export const HiddenAnswer = {
+  /** What a piece's failure says when the server did answer. */
+  text: "The server's answer is hidden",
+
+  /** Whether the server answers at `url`, but not so that a page may read it. */
+  is: async (url: string, signal: AbortSignal): Promise<boolean> => {
+    const asking = new AbortController();
+    const stop = () => asking.abort();
+    const timer = setTimeout(stop, hiddenMs);
+    signal.addEventListener("abort", stop);
+    const answers = (mode: RequestMode) =>
+      fetch(url, { mode, signal: asking.signal, credentials: "omit", cache: "no-store" }).then(
+        () => true,
+        () => false,
+      );
+    // What can be read now was only lost on its way.
+    const isHidden = !(await answers("cors")) && (await answers("no-cors"));
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+    // The answer is enough. A piece is not to be loaded for it.
+    stop();
+    return isHidden;
+  },
+} as const;
+
 /**
  * hls.js's own `Base` loader for pieces, which first has the server go to where they are, and then
  * says where each one really starts. hls.js takes the playlist's word for it, which is wrong for
@@ -110,6 +149,8 @@ export function jumpingLoader(
     readonly startSeconds: number;
     /** The moment in the film that the player is at, or wants to be. */
     readonly wantedSeconds: () => number;
+    /** Whether the server has forgotten the stream, and has to make it anew under the same name. */
+    readonly renewal: { isDue: boolean };
   },
 ): FragmentLoaderConstructor {
   const jump = StreamJump.make(stream.startSeconds);
@@ -147,10 +188,19 @@ export function jumpingLoader(
         if (this.#opening.signal.aborted) return;
         this.#base.load({ ...context, url }, config, {
           onSuccess: (response, stats, _, details) => {
+            stream.renewal.isDue = false;
             place(context, response.data);
             callbacks.onSuccess(response, stats, context, details);
           },
-          onError: (error, _, details, stats) => callbacks.onError(error, context, details, stats),
+          onError: (error, _, details, stats) => {
+            if (error.code !== 0) return callbacks.onError(error, context, details, stats);
+            const { signal } = this.#opening;
+            void HiddenAnswer.is(url, signal).then((isHidden) => {
+              if (signal.aborted) return;
+              const text = isHidden ? HiddenAnswer.text : error.text;
+              callbacks.onError({ ...error, text }, context, details, stats);
+            });
+          },
           onTimeout: (stats, _, details) => callbacks.onTimeout(stats, context, details),
           onAbort: (stats, _, details) => callbacks.onAbort?.(stats, context, details),
         });
@@ -158,13 +208,19 @@ export function jumpingLoader(
       const { sn, start, duration } = context.frag;
       if (sn === "initSegment") return load(context.url);
       const piece = { sn, start, duration };
-      const follows = jump.numberOf(piece);
+      const isAnew = stream.renewal.isDue;
+      const follows = isAnew ? undefined : jump.numberOf(piece);
       if (follows !== undefined)
         return load(StreamJump.addressOf(context.url, sn, follows) ?? context.url);
       const moment = StreamJump.moment(piece, stream.wantedSeconds());
-      reopen(StreamJump.url(stream.url, moment), this.#opening.signal).then(
+      const { signal } = this.#opening;
+      const there = StreamJump.url(stream.url, moment);
+      const opened = isAnew
+        ? decide(there, signal).then(() => reopen(there, signal))
+        : reopen(there, signal);
+      opened.then(
         (playlist) => {
-          if (this.#opening.signal.aborted) return;
+          if (signal.aborted) return;
           const serverSn = StreamJump.numberAt(playlist, moment) ?? sn;
           const url = StreamJump.addressOf(context.url, sn, serverSn);
           jump.opened(sn, url === undefined ? sn : serverSn);

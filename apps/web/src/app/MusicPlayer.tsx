@@ -157,6 +157,7 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
     lengthSeconds: planned.item.duration === undefined ? undefined : planned.item.duration / 1000,
     onStreamLost: (loss) => reports.current?.recovery.onStreamLost(loss) ?? false,
     onStreamFlows: () => reports.current?.recovery.onStreamFlows(),
+    onStreamRuns: () => reports.current?.recovery.onStreamRuns(),
     onReadiness: undefined,
   });
   const { time, ended } = playback;

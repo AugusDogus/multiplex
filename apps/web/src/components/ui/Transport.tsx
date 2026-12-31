@@ -143,6 +143,8 @@ export type TransportProps = {
   readonly onStreamLost?: (loss: StreamLoss) => boolean;
   /** The server has sent something of the stream that plays. */
   readonly onStreamFlows?: () => void;
+  /** What it sent can be played now. */
+  readonly onStreamRuns?: () => void;
   /** What is done about a stream that broke off. It shows once nothing is left to play. */
   readonly interruption?: Interruption;
   /** Starts the stream again where it stopped. Resolves to why it did not, if it did not. */
@@ -248,6 +250,7 @@ export function Transport(props: TransportProps) {
     lengthSeconds: props.lengthSeconds,
     onStreamLost: props.onStreamLost,
     onStreamFlows: props.onStreamFlows,
+    onStreamRuns: props.onStreamRuns,
     onReadiness: props.onReadiness,
   });
   const { time, skips, scrub, volume, blocked, togglePlay, seekTo, skip } = playback;

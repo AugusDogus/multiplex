@@ -10,8 +10,12 @@ import type { Reachability } from "./serverWatch";
 const intervalMs = 30_000;
 /** A server that was away needs a few openings until it can make a stream again. */
 const openingsAfterOutage = 4;
+/** The same for one made anew behind what is loaded. After that it only plays to its end. */
+const renewalsAtMost = 4;
 /** Each of them waits this much longer than the one before. */
 const pauseMs = 3_000;
+/** One made anew behind what is loaded has this long to send something. */
+const renewalMs = 10_000;
 /** What is loaded is played until this little is left, and only then given up for a new stream. */
 const nearlyDrySeconds = 1;
 const lookMs = 500;
@@ -29,13 +33,18 @@ type StreamState =
   | { readonly kind: "Opening"; readonly afterOutage: boolean }
   | { readonly kind: "GaveUp"; readonly problem: Problem };
 
+/** What was under way when something did not come. */
+type Before = "Flowing" | "Renewing" | "Attached";
+
 type Phase =
   | { readonly kind: "Flowing" }
   /** The server is asked whether it is there. Until then nothing has changed for the viewer. */
-  | { readonly kind: "Asking"; readonly before: "Flowing" | "Attached" }
+  | { readonly kind: "Asking"; readonly before: Before }
   | { readonly kind: "Away" }
   /** An opening waits for its turn. */
   | { readonly kind: "Due" }
+  /** The stream is made anew behind what is loaded, which plays on meanwhile. */
+  | { readonly kind: "Renewing" }
   | { readonly kind: "Planning" }
   /** The new stream is in the player, and has not sent anything yet. */
   | { readonly kind: "Attached" }
@@ -47,8 +56,9 @@ const flowing = { kind: "Flowing" } as const;
 const shown = (phase: Phase, afterOutage: boolean): StreamState => {
   switch (phase.kind) {
     case "Asking":
-      return phase.before === "Attached" ? { kind: "Opening", afterOutage } : flowing;
+      return phase.before === "Flowing" ? flowing : { kind: "Opening", afterOutage };
     case "Due":
+    case "Renewing":
     case "Planning":
     case "Attached":
       return { kind: "Opening", afterOutage };
@@ -79,9 +89,10 @@ export type StreamRecovery = ReturnType<typeof StreamRecovery.make>;
 export const StreamRecovery = {
   /**
    * Decides what becomes of a stream that broke off. PMS ends a transcode that sat paused for a few
-   * minutes, and one that restarted has forgotten them all: both answer its pieces with 404. The
-   * first is opened again once. After an outage the new stream answers 404 as well for some seconds,
-   * so it gets several openings.
+   * minutes, and one that restarted has forgotten them all: both answer its pieces with 404. While
+   * enough is loaded, the stream is made anew behind that, and nobody notices. Otherwise another is
+   * opened in its place, once. After an outage the new one answers 404 as well for some seconds, so
+   * it gets several openings.
    */
   make: (options: {
     readonly server: Pick<Reachability, "standing" | "subscribe" | "settled" | "wait" | "hurry">;
@@ -89,7 +100,7 @@ export const StreamRecovery = {
     readonly reopen: () => Promise<Problem | undefined>;
     /** How much is loaded after the place that plays. */
     readonly leftSeconds: () => number;
-    /** The first of the stream is there after an outage, and about to play. */
+    /** The picture runs again after an outage. */
     readonly onReturn?: (() => void) | undefined;
     readonly clock?: Clock;
   }) => {
@@ -101,10 +112,14 @@ export const StreamRecovery = {
     let wasAway = false;
     /** How often the stream was opened since. */
     let openings = 0;
+    /** How often it was made anew behind what is loaded. */
+    let renewals = 0;
     const ordinary = Reopening.make(clock.now);
     let hasCarriedOn = false;
     /** Whether nothing has come since the server was away. */
     let isReturning = false;
+    /** Whether the server is back and the picture, which had stopped, does not run yet. */
+    let isStill = false;
     /** Whether the stream in the player is known to be no more. */
     let isForgotten = false;
     let stoodAt: number | undefined;
@@ -116,6 +131,10 @@ export const StreamRecovery = {
     let cancelPatience: () => void = nothing;
     let cancelSettled: () => void = nothing;
     const listeners = new Set<() => void>();
+    const isPlaying = () => options.leftSeconds() > nearlyDrySeconds;
+    /** Whether what comes now is of the stream that is to go on. */
+    const isSending = () =>
+      phase.kind === "Flowing" || phase.kind === "Renewing" || phase.kind === "Attached";
 
     function set(to: Phase) {
       phase = to;
@@ -145,12 +164,14 @@ export const StreamRecovery = {
       cancelSettled = clock.after(intervalMs, () => {
         wasAway = false;
         openings = 0;
+        renewals = 0;
         hasCarriedOn = false;
       });
     }
 
     async function ask(about: StreamLoss) {
-      const before = phase.kind === "Attached" ? "Attached" : "Flowing";
+      const before =
+        phase.kind === "Attached" || phase.kind === "Renewing" ? phase.kind : "Flowing";
       const mine = begin();
       loss = about;
       set({ kind: "Asking", before });
@@ -165,6 +186,7 @@ export const StreamRecovery = {
     function away() {
       wasAway = true;
       openings = 0;
+      renewals = 0;
       loss?.rest?.();
       set({ kind: "Away" });
       stopHearing = server.subscribe(() => {
@@ -184,6 +206,7 @@ export const StreamRecovery = {
     function isBack() {
       begin();
       isReturning = true;
+      isStill = !isPlaying();
       cancelPatience();
       if (loss?.carryOn === undefined || isForgotten) return next();
       carryOn(loss.carryOn);
@@ -198,9 +221,14 @@ export const StreamRecovery = {
     }
 
     /** The server answers, so it is this stream that something is wrong with. */
-    function isThere(before: "Flowing" | "Attached") {
+    function isThere(before: Before) {
       begin();
-      if (loss === undefined || !loss.isFatal) {
+      if (loss === undefined) return set({ kind: before });
+      // Asked for the first time since an outage, a stream that is still there would have come.
+      const isLostSince = isReturning && before === "Flowing" && loss.kind !== "Stuck";
+      const isRefused = loss.kind === "Refused" && (wasAway || ordinary.isAllowed());
+      if (isLostSince || isRefused || before === "Renewing") isForgotten = true;
+      else if (!loss.isFatal) {
         if (before === "Flowing") settleSoon();
         return set({ kind: before });
       }
@@ -209,27 +237,48 @@ export const StreamRecovery = {
       next();
     }
 
-    /** Opens the stream when it is its turn, or gives up. */
+    /** Has the stream made anew or opens another when it is the turn of that, or gives up. */
     function next() {
       if (loss === undefined) return;
-      if (wasAway ? openings >= openingsAfterOutage : !ordinary.take()) return giveUp(loss.problem);
+      const { renew } = loss;
+      const isAllowed = wasAway ? openings < openingsAfterOutage : renewals > 0 || ordinary.take();
+      if (!isAllowed) return giveUp(loss.problem);
       begin();
       set({ kind: "Due" });
-      if (!wasAway) return void open();
-      const isFirst = openings === 0;
+      if (!isPlaying() || (renew === undefined && openings > 0)) {
+        if (openings === 0 || !wasAway) return void open();
+        cancelNext = clock.after(pauseMs * openings, () => void open());
+        return;
+      }
+      if (renew === undefined && !wasAway) return void open();
+      const dueAt = clock.now() + pauseMs * renewals;
       const look = () => {
-        if (isFirst && options.leftSeconds() > nearlyDrySeconds)
-          cancelNext = clock.after(lookMs, look);
-        else void open();
+        if (!isPlaying()) void open();
+        else if (renew !== undefined && renewals < renewalsAtMost && clock.now() >= dueAt)
+          makeAnew(renew);
+        else cancelNext = clock.after(lookMs, look);
       };
-      if (isFirst) look();
-      else cancelNext = clock.after(pauseMs * openings, look);
+      look();
+    }
+
+    function makeAnew(renew: () => void) {
+      begin();
+      renewals += 1;
+      isForgotten = true;
+      set({ kind: "Renewing" });
+      cancelNext = clock.after(renewalMs, () => {
+        loss?.rest?.();
+        next();
+      });
+      renew();
     }
 
     async function open() {
       const mine = begin();
       openings += 1;
+      renewals = 0;
       isForgotten = true;
+      isStill = wasAway;
       set({ kind: "Planning" });
       const problem = await options.reopen();
       if (mine !== turn) return;
@@ -254,7 +303,7 @@ export const StreamRecovery = {
           case "Asking":
           case "Away":
             // The same news, but it can be worse by now.
-            if (now.isFatal || loss === undefined) loss = now;
+            if (now.isFatal || loss === undefined || loss.kind === "Stuck") loss = now;
             if (now.kind === "Dropped") isForgotten = true;
             return true;
           case "Due":
@@ -263,7 +312,9 @@ export const StreamRecovery = {
             return true;
           default:
         }
-        const isOrdinary = !wasAway;
+        // Whatever is loaded still plays, and once that is over another stream is opened.
+        if (phase.kind === "Renewing" && now.kind === "Stuck") return true;
+        const isOrdinary = !wasAway && phase.kind !== "Renewing";
         const isOver = now.kind === "Dropped" || now.kind === "CutShort";
         if (isOver && isOrdinary && !ordinary.isAllowed()) {
           set(flowing);
@@ -283,15 +334,23 @@ export const StreamRecovery = {
 
       /** The server has sent something that plays. */
       flows: () => {
-        if (isReturning && (phase.kind === "Flowing" || phase.kind === "Attached")) {
-          isReturning = false;
-          options.onReturn?.();
-        }
-        if (phase.kind === "Flowing" && !wasAway) hasCarriedOn = false;
-        if (phase.kind !== "Attached") return;
+        const { kind } = phase;
+        if (isSending()) isReturning = false;
+        if (kind === "Flowing" && !wasAway) hasCarriedOn = false;
+        if (kind !== "Attached" && kind !== "Renewing") return;
+        begin();
+        isForgotten = false;
         set(flowing);
         settleSoon();
       },
+
+      /** What was sent can be played now. */
+      runs: () => {
+        if (!isStill || !isSending()) return;
+        isStill = false;
+        options.onReturn?.();
+      },
+      isStill: () => isStill,
 
       /** Whether the picture stands still. */
       stands: (stands: boolean) => {

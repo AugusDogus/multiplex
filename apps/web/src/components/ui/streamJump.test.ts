@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { FragmentLoaderContext, Loader, LoaderCallbacks, LoaderContext } from "hls.js";
-import { jumpingLoader, StreamJump } from "./streamJump";
+import { HiddenAnswer, jumpingLoader, StreamJump } from "./streamJump";
 
 const piece = (sn: number) => ({ sn, start: sn * 10, duration: 10 });
 
@@ -48,14 +48,16 @@ test("it is the same stream, from another place", () => {
 });
 
 /** A loader of pieces that writes down what it and the server were asked for, in order. */
-function traced(answer: () => Promise<Response>) {
+function traced(answer: () => Promise<Response>, renewal = { isDue: false }) {
   const log: string[] = [];
   const server = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       (url: string | URL | Request) => {
         const { pathname, searchParams } = new URL(String(url));
-        const isMaster = pathname === "/start.m3u8";
-        log.push(isMaster ? `open at ${searchParams.get("offset")}` : `read ${pathname}`);
+        const step = { "/start.m3u8": "open", "/decision": "decide" }[pathname];
+        log.push(
+          step === undefined ? `read ${pathname}` : `${step} at ${searchParams.get("offset")}`,
+        );
         return answer();
       },
       { preconnect: () => {} },
@@ -75,6 +77,7 @@ function traced(answer: () => Promise<Response>) {
     url: "https://pms.test/start.m3u8?offset=0",
     startSeconds: 0,
     wantedSeconds: () => 306.8,
+    renewal,
   });
   const load = (sn: number) => {
     const loader = new Pieces(fromPartial({}));
@@ -119,4 +122,36 @@ test("a piece given up while the stream opens is never asked for", async () => {
   await Bun.sleep(5);
   restore();
   expect(log).toEqual(["open at 306.8", "abort"]);
+});
+
+test("a stream that the server has forgotten is decided on anew before its next piece", async () => {
+  const renewal = { isDue: false };
+  const { log, load, restore } = traced(refused, renewal);
+  load(0);
+  renewal.isDue = true;
+  load(1);
+  await Bun.sleep(5);
+  restore();
+  expect(log).toEqual(["piece 0", "decide at 10.5", "piece 1"]);
+});
+
+test("an answer that the browser hides is told from a network that is gone", async () => {
+  const signal = new AbortController().signal;
+  /** How the browser settles a request that may read the answer, and one that may not. */
+  const ask = async (cors: boolean, noCors: boolean) => {
+    const server = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        (_: unknown, init?: RequestInit) =>
+          (init?.mode === "no-cors" ? noCors : cors) ? Promise.resolve(new Response()) : refused(),
+        { preconnect: () => {} },
+      ),
+    );
+    const isHidden = await HiddenAnswer.is("https://pms.test/00094.ts", signal);
+    server.mockRestore();
+    return isHidden;
+  };
+  expect(await ask(false, true)).toBe(true);
+  expect(await ask(false, false)).toBe(false);
+  // It was lost on its way, and is there now.
+  expect(await ask(true, true)).toBe(false);
 });

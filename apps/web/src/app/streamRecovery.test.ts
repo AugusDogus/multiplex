@@ -11,7 +11,7 @@ function setup() {
   const { clock, pass } = testClock();
   const did: string[] = [];
   const server = { answers: true, opens: true };
-  const player = { leftSeconds: 0 };
+  const player = { leftSeconds: 0, renews: false };
   const listeners = new Set<() => void>();
   let waiting = 0;
   const returns = { times: 0 };
@@ -48,6 +48,7 @@ function setup() {
       problem: why,
       rest: () => did.push("rests"),
       ...(kind === "Stuck" ? {} : { carryOn: () => did.push("carries on") }),
+      ...(player.renews ? { renew: () => did.push(`made anew at ${clock.now() / 1000}`) } : {}),
     });
   const turn = async (answers: boolean) => {
     server.answers = answers;
@@ -167,6 +168,107 @@ test("what is loaded is played before a stream is opened in its place", async ()
   expect(did.at(-1)).toBe("opened at 30.5");
 });
 
+test("after an outage the first piece that does not come means that the stream is forgotten", async () => {
+  for (const kind of ["Unanswered", "Refused", "Dropped"] as const) {
+    const { server, lost, turn, did } = setup();
+    server.answers = false;
+    lost("Unanswered", false);
+    // oxlint-disable-next-line no-await-in-loop
+    await pause();
+    // oxlint-disable-next-line no-await-in-loop
+    await turn(true);
+    lost(kind, false);
+    // oxlint-disable-next-line no-await-in-loop
+    await pause();
+    expect(did).toEqual(["rests", "carries on", "rests", "opened at 0"]);
+  }
+});
+
+test("a stream that goes on after an outage is left alone, also when a later piece is lost", async () => {
+  const { recovery, server, lost, turn, did } = setup();
+  server.answers = false;
+  lost("Unanswered", false);
+  await pause();
+  await turn(true);
+  // Slow is not lost.
+  lost("Stuck", false);
+  await pause();
+  recovery.flows();
+  lost("Unanswered", false);
+  await pause();
+  expect(did).toEqual(["rests", "carries on"]);
+  expect(recovery.state()).toEqual({ kind: "Flowing" });
+});
+
+test("while enough is loaded the stream is made anew behind it, and no other is opened", async () => {
+  const { recovery, server, player, lost, turn, pass, did } = setup();
+  Object.assign(player, { leftSeconds: 60, renews: true });
+  server.answers = false;
+  lost("Unanswered", false);
+  await pause();
+  await turn(true);
+  // The first pieces of the new one are not there for some seconds either.
+  for (const wait of [0, 3_000, 6_000]) {
+    lost("Refused", false);
+    // oxlint-disable-next-line no-await-in-loop
+    await pass(wait);
+  }
+  expect(did.filter((what) => what !== "rests")).toEqual([
+    "carries on",
+    "made anew at 0",
+    "made anew at 3",
+    "made anew at 9",
+  ]);
+  recovery.flows();
+  expect(recovery.state()).toEqual({ kind: "Flowing" });
+  await pass(60_000);
+  expect(did.filter((what) => what.startsWith("opened"))).toEqual([]);
+});
+
+test("one that cannot be made anew before the picture stops is opened in its place", async () => {
+  const { server, player, lost, turn, pass, did } = setup();
+  Object.assign(player, { leftSeconds: 60, renews: true });
+  server.answers = false;
+  lost("Unanswered", false);
+  await pause();
+  await turn(true);
+  for (let times = 0; times < 6; times += 1) {
+    lost("Refused", false);
+    // oxlint-disable-next-line no-await-in-loop
+    await pass(9_000);
+  }
+  expect(did.filter((what) => what.startsWith("made"))).toHaveLength(4);
+  expect(did.some((what) => what.startsWith("opened"))).toBe(false);
+  player.leftSeconds = 0;
+  await pass(500);
+  expect(did.at(-1)).toStartWith("opened");
+});
+
+test("a stream made anew that sends nothing for ten seconds is made anew again", async () => {
+  const { player, lost, pass, did } = setup();
+  Object.assign(player, { leftSeconds: 60, renews: true });
+  lost("Dropped", false);
+  await pass(13_000);
+  expect(did).toEqual(["rests", "made anew at 0", "rests", "made anew at 13"]);
+});
+
+test("the server's hidden answer after a long pause ends the stream, once in 30 seconds", async () => {
+  const { recovery, player, lost, pass, did } = setup();
+  Object.assign(player, { leftSeconds: 60, renews: true });
+  lost("Refused", false);
+  await pause();
+  expect(did).toEqual(["rests", "made anew at 0"]);
+  recovery.flows();
+  lost("Refused", false);
+  await pause();
+  expect(did).toHaveLength(2);
+  expect(recovery.state()).toEqual({ kind: "Flowing" });
+  await pass(31_000);
+  lost("Refused", false);
+  await pause();
+  expect(did.at(-1)).toBe("made anew at 31");
+});
+
 test("a stream that plays again for a while starts the count anew", async () => {
   const { recovery, server, lost, turn, pass, did } = setup();
   server.answers = false;
@@ -259,19 +361,35 @@ test("the server goes away again while the stream is opened", async () => {
   expect(did.filter((what) => what.startsWith("opened"))).toHaveLength(2);
 });
 
-test("the player hears once that the first of the stream is there after an outage", async () => {
+test("the player hears once that the picture runs again after an outage", async () => {
   const { recovery, server, lost, turn, returns } = setup();
-  recovery.flows();
+  recovery.runs();
   server.answers = false;
   lost("Unanswered");
   await pause();
   // The old stream has nothing more to say.
-  recovery.flows();
+  recovery.runs();
+  expect(recovery.isStill()).toBe(false);
   await turn(true);
+  // What has come still has to be decoded.
+  recovery.flows();
+  expect([returns.times, recovery.isStill()]).toEqual([0, true]);
+  recovery.runs();
+  recovery.runs();
+  expect([returns.times, recovery.isStill()]).toEqual([1, false]);
+});
+
+test("a picture that never stopped has nothing to return to", async () => {
+  const { recovery, server, player, lost, turn, returns } = setup();
+  player.leftSeconds = 60;
+  server.answers = false;
+  lost("Unanswered", false);
+  await pause();
+  await turn(true);
+  expect(recovery.isStill()).toBe(false);
+  recovery.flows();
+  recovery.runs();
   expect(returns.times).toBe(0);
-  recovery.flows();
-  recovery.flows();
-  expect(returns.times).toBe(1);
 });
 
 test("a closed player asks nothing more", async () => {
