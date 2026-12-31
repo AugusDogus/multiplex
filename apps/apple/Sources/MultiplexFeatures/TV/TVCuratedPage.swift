@@ -14,7 +14,7 @@ struct TVCuratedPage: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        TVTitledPage(spotlight: spotlight) {
+        TVTitledPage(spotlight: spotlight, isList: true) {
             TVListActions(list: PlayList(items.value ?? []), isLoading: items.isLoading) {
                 if case .playlist = list {
                     Button("Delete Playlist", systemImage: "trash") { confirmingDelete = true }

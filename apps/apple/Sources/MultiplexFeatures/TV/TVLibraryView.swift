@@ -131,6 +131,8 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     var notice: TVGridNotice?
     /// Whose picture stands behind the grid until something in it had focus.
     var resting: TVSpotlight?
+    /// Whether names stand under the tiles, and so on the picture.
+    var hasCaptions = true
     @ViewBuilder let controls: () -> Controls
     @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let content: () -> Content
@@ -144,7 +146,7 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
     private var gridTop: CGFloat { controlsTop + TVFrame.action + TVFrame.gap / 2 }
 
     var body: some View {
-        TVPage(resting: resting) { _ in
+        TVPage(resting: resting, dimming: hasCaptions ? .page : .none) { _ in
             ScrollView {
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: TVFrame.gap, alignment: .top), count: columns),
@@ -200,9 +202,9 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
 extension TVGridPage where Controls == EmptyView, Trailing == EmptyView {
     init(
         columns: Int = TVFrame.gridColumns, isLoading: Bool = false, notice: TVGridNotice? = nil, resting: TVSpotlight? = nil,
-        @ViewBuilder content: @escaping () -> Content
+        hasCaptions: Bool = true, @ViewBuilder content: @escaping () -> Content
     ) {
-        self.init(columns: columns, isLoading: isLoading, notice: notice, resting: resting, controls: { EmptyView() }, trailing: { EmptyView() }, content: content)
+        self.init(columns: columns, isLoading: isLoading, notice: notice, resting: resting, hasCaptions: hasCaptions, controls: { EmptyView() }, trailing: { EmptyView() }, content: content)
     }
 }
 
@@ -536,7 +538,7 @@ struct TVLibrariesView: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        TVGridPage(columns: 4, resting: resting) {
+        TVGridPage(columns: 4, resting: resting, hasCaptions: false) {
             ForEach(app.serverLibraries) { libraries in
                 Section {
                     switch libraries.load {
