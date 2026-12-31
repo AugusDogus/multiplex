@@ -8,7 +8,7 @@ import type { MediaItem } from "../client/library";
 import { Problem } from "../client/problem";
 import type { DiskShelf } from "./pageDisk";
 import { runResult } from "./run";
-import { isUnanswered, type Reachability } from "./serverWatch";
+import { isUnanswered, type Lack, type Reachability } from "./serverWatch";
 
 type Failure = { readonly message: string };
 type Load<A> = () => Effect.Effect<A, Failure>;
@@ -268,11 +268,11 @@ export const Failed = {
   }),
 } as const;
 
-/** How the server stands, for a page that `lacks` something of it. */
-export function useReach(reach: Reachability, lacks: boolean) {
+/** How the server stands, for a page that `lacks` something of it, if it does. */
+export function useReach(reach: Reachability, lacks: Lack | undefined) {
   const standing = useSyncExternalStore(reach.subscribe, reach.standing, reach.standing);
-  const isLacking = lacks && standing === "Gone";
-  useEffect(() => (isLacking ? reach.lack() : undefined), [reach, isLacking]);
+  const lacking = standing === "Gone" ? lacks : undefined;
+  useEffect(() => (lacking === undefined ? undefined : reach.lack(lacking)), [reach, lacking]);
   return {
     standing,
     /** What there is to say of a read that failed. */
@@ -325,12 +325,13 @@ export function useStoredAll<A>(
 /**
  * What belongs under `key`: what is kept at once, and what the server says now as soon as it
  * does. It is read again whenever something has changed. What is on screen stays if that fails.
- * Without a `key` nothing is read.
+ * Without a `key` nothing is read. `lacks` is what the page misses until it is there.
  */
 export function useKept<A>(
   store: Store<A>,
   key: string | undefined,
   load: Load<A>,
+  lacks: Lack = "Part",
 ): {
   readonly state: Loaded<A>;
   readonly retry: () => void;
@@ -361,7 +362,7 @@ export function useKept<A>(
     };
   }, [store, key, attempt, version]);
 
-  const { missed } = useReach(reach, key !== undefined && value === undefined);
+  const { missed } = useReach(reach, key !== undefined && value === undefined ? lacks : undefined);
   // Since something has changed it is being read again.
   const now = failed?.key === key && failed?.version === version ? failed : undefined;
   const said = now === undefined ? undefined : missed(now);

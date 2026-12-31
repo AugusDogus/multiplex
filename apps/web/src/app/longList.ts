@@ -83,7 +83,7 @@ export function useLongList(options: {
     const page = held[at];
     if (page !== undefined) pages.set(index, page);
   });
-  const { standing, missed } = useReach(reach, about === undefined);
+  const { standing, missed } = useReach(reach, about === undefined ? "All" : undefined);
   const said = keys.flatMap((key, index) => {
     const failed = failures.get(key);
     // Since something has changed it is being read again.

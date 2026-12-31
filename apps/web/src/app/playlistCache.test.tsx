@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import type { Root } from "react-dom/client";
 import type { VerifiedServer } from "../client/discovery";
+import { NetworkError } from "../client/errors";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import type { Playlist, PlaylistStep } from "../client/playlists";
@@ -40,8 +41,31 @@ const friday: Playlist = {
 /** A server with one playlist. Once `isSilent`, it answers no question, so what shows was kept. */
 function haus() {
   const now = { playlists: [friday], items: [film("1", 11), film("2", 12)], isSilent: false };
-  /** Each move is saved when the test says so. */
-  const moves: (() => void)[] = [];
+  /** Each edit is saved, or refused, when the test says so. */
+  const edits: { readonly save: () => void; readonly refuse: () => void }[] = [];
+  const edit = (items: () => MediaItem[]) =>
+    Effect.promise(
+      () =>
+        new Promise<Result.Result<void, NetworkError>>((done) => {
+          edits.push({
+            save: () => {
+              now.items = items();
+              done(Result.succeed(undefined));
+            },
+            refuse: () =>
+              done(
+                Result.fail(
+                  new NetworkError({
+                    operation: "Edit the playlist",
+                    url: server.uri,
+                    message: "Haus did not answer.",
+                    detail: "",
+                  }),
+                ),
+              ),
+          });
+        }),
+    ).pipe(Effect.flatMap(Effect.fromResult));
   const say = <A,>(answer: () => A): Effect.Effect<A> =>
     Effect.suspend(() => (now.isSilent ? Effect.never : Effect.succeed(answer())));
   const client = fromPartial<WebClient>({
@@ -57,18 +81,15 @@ function haus() {
         now.playlists = [];
       }),
     movePlaylistItem: (_: unknown, _playlist: Playlist, step: PlaylistStep) =>
-      Effect.promise(
-        () =>
-          new Promise<void>((done) => {
-            moves.push(() => {
-              now.items = [...step.items];
-              done();
-            });
-          }),
-      ),
+      edit(() => [...step.items]),
   });
-  return { now, moves, client };
+  return { now, edits, client };
 }
+
+// Nothing is laid out here, so every row counts as in view.
+const observer = globalThis.IntersectionObserver;
+beforeAll(() => Object.assign(globalThis, { IntersectionObserver: undefined }));
+afterAll(() => Object.assign(globalThis, { IntersectionObserver: observer }));
 
 let root: Root | undefined;
 afterEach(async () => {
@@ -79,7 +100,9 @@ afterEach(async () => {
 
 const text = () => document.body.textContent ?? "";
 
-const films = () => [...text().matchAll(/Film \d/g)].map(([title]) => title);
+/** In their order on the page, each by the link to it. */
+const films = () =>
+  [...document.querySelectorAll("ol a")].map(({ textContent }) => textContent ?? "");
 
 /** The Playlists tab of a library and the page of its one playlist, over one cache. */
 async function open() {
@@ -87,7 +110,9 @@ async function open() {
   const { createRoot } = await import("react-dom/client");
   const drawn = createRoot(document.body.appendChild(document.createElement("div")));
   root = drawn;
-  const { now, moves, client } = haus();
+  const { now, edits, client } = haus();
+  /** What the page says of the edits, the latest last. */
+  const said: (string | undefined)[] = [];
   const cache = makePageCache();
   const actions = { client, onSelect: () => {}, onOpenPlaylist: () => {} };
   const show = (page: "Tab" | "Playlist" | "Other") =>
@@ -126,6 +151,7 @@ async function open() {
               onBack={() => {}}
               onDeleted={() => {}}
               onRenamed={() => {}}
+              onEdited={(problem) => said.push(problem?.text)}
               onLoaded={() => {}}
             />
           ) : null}
@@ -142,12 +168,19 @@ async function open() {
     });
   await show("Tab");
   await show("Playlist");
-  return { act, cache, now, moves, show, press };
+  const moveByKey = (title: string, key: string) =>
+    act(async () => {
+      const handle = document.querySelector(`[aria-label="Move ${title}"]`);
+      if (!(handle instanceof HTMLElement)) throw new Error(`${title} has no handle.`);
+      handle.focus();
+      handle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+  return { act, cache, now, edits, said, show, press, moveByKey };
 }
 
 test("a renamed playlist has its new name in the list on the way back", async () => {
   const { act, now, show, press } = await open();
-  await press("Edit");
+  await press("Rename");
   await act(async () => {
     const field = document.querySelector("input");
     if (field === null) throw new Error("There is no field for the name.");
@@ -186,17 +219,56 @@ test("a deleted playlist is not in the list on the way back", async () => {
 });
 
 test("a playlist in a new order keeps it for whoever comes back before it is saved", async () => {
-  const { act, cache, moves, show, press } = await open();
+  const { act, cache, edits, show, moveByKey } = await open();
   expect(films()).toEqual(["Film 1", "Film 2"]);
-  await press("Edit");
-  await press("Move Film 1 down");
+  await moveByKey("Film 1", "ArrowDown");
+  // The keyboard stays on the one that it moves.
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Move Film 1");
+  expect(document.querySelector("[role=status]")?.textContent).toBe("Film 1 is now 2 of 2.");
   await show("Tab");
   // Everything is read again meanwhile, from a server that still has the old order.
   await act(async () => cache.expire());
   await show("Playlist");
   expect(films()).toEqual(["Film 2", "Film 1"]);
-  await act(async () => moves[0]?.());
+  await act(async () => edits[0]?.save());
   expect(films()).toEqual(["Film 2", "Film 1"]);
+});
+
+test("a refused move goes back to the last order that was saved, although nothing can be read", async () => {
+  const { act, now, edits, said, moveByKey } = await open();
+  await moveByKey("Film 2", "ArrowUp");
+  await moveByKey("Film 2", "ArrowDown");
+  await moveByKey("Film 1", "End");
+  expect(films()).toEqual(["Film 2", "Film 1"]);
+  // One is sent after the other, and the last not at all.
+  expect(edits).toHaveLength(1);
+  await act(async () => edits[0]?.save());
+  expect(edits).toHaveLength(2);
+  now.isSilent = true;
+  await act(async () => edits[1]?.refuse());
+  expect(edits).toHaveLength(2);
+  expect(films()).toEqual(["Film 2", "Film 1"]);
+  expect(said.at(-1)).toBe("Film 2 was not moved, and is back in its place. Haus did not answer.");
+});
+
+test("a title is taken out at once, and is back in its place when the server refuses", async () => {
+  const { act, cache, now, show } = await open();
+  const others = [film("2", 12)];
+  const takeOut = async (answer: Result.Result<void, string>) => {
+    const { promise: sent, resolve } = Promise.withResolvers<Result.Result<void, string>>();
+    await act(async () => void cache.editPlaylist("801", others, () => sent));
+    expect(films()).toEqual(["Film 2"]);
+    now.isSilent = true;
+    await act(async () => resolve(answer));
+    now.isSilent = false;
+  };
+  await takeOut(Result.fail("Haus did not answer."));
+  expect(films()).toEqual(["Film 1", "Film 2"]);
+  await takeOut(Result.succeed(undefined));
+  expect(films()).toEqual(["Film 2"]);
+  now.isSilent = true;
+  await show("Tab");
+  expect(text()).toContain("1 item");
 });
 
 test("a playlist that something was added to is not shown without it", async () => {

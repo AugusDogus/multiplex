@@ -49,8 +49,11 @@ export function PersonPage(props: PersonPageProps) {
   const { client, catalog, person } = props;
   const { server, libraries } = catalog;
   const { id, picture } = person;
-  const { state, retry } = useKept(usePageCache().people, id, () =>
-    client.appearances(server, id, libraries),
+  const { state, retry } = useKept(
+    usePageCache().people,
+    id,
+    () => client.appearances(server, id, libraries),
+    "All",
   );
   const { faces } = usePageCache();
   // For their address, which has no picture. Without one, their initials stand there.

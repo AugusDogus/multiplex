@@ -117,6 +117,8 @@ export function createWebClient(ctx: PlexContext) {
       Playlists.rename(ctx, server, playlist, title),
     movePlaylistItem: (server: VerifiedServer, playlist: Playlist, step: PlaylistStep) =>
       Playlists.move(ctx, server, playlist, step),
+    removePlaylistItem: (server: VerifiedServer, playlist: Playlist, id: number) =>
+      Playlists.removeItem(ctx, server, playlist, id),
     deletePlaylist: (server: VerifiedServer, playlist: Playlist) =>
       Playlists.remove(ctx, server, playlist),
     /** The account's Plex Discover watchlist; keys are Discover rating keys. */

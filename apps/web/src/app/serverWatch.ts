@@ -25,6 +25,9 @@ type Standing =
   | { readonly kind: "Doubted" }
   | { readonly kind: "Gone"; readonly reaching: Reaching<Unreached> };
 
+/** What a page misses while its server is gone: nothing that it has to show, or some part of it. */
+export type Lack = "All" | "Part";
+
 type Read = Promise<Result.Result<unknown, { readonly message: string }>>;
 
 /** What the pages of one server need to know of that, and what they say of it. */
@@ -36,7 +39,7 @@ export type Reachability = {
   /** Whether it is there, as soon as that is known. */
   readonly settled: () => Promise<"Answers" | "Gone">;
   /** Something on screen is missing until the server is back. The answer takes that back. */
-  readonly lack: () => () => void;
+  readonly lack: (what: Lack) => () => void;
   /**
    * Something cannot go on without the server, such as a film: it is looked for now, and every few
    * seconds while it is gone. The answer ends that.
@@ -107,7 +110,7 @@ export function makeServerWatch<Back>(ask: {
   const backListeners = new Set<(machineIdentifier: string) => void>();
   const readAgainAt = new Map<string, number>();
   /** How many things on screen are missing, by server. */
-  const lacking = new Map<string, number>();
+  const lacking = new Map<string, Readonly<Record<Lack, number>>>();
   /** How many players wait for a server, by the server. */
   const waiting = new Map<string, number>();
   const isWatched = (id: string) => waiting.has(id) || ask.isWatched(id);
@@ -204,9 +207,10 @@ export function makeServerWatch<Back>(ask: {
       });
     });
 
-  function lack(id: string) {
+  function lack(id: string, what: Lack) {
     const count = (by: number) => {
-      lacking.set(id, (lacking.get(id) ?? 0) + by);
+      const counts = lacking.get(id) ?? { All: 0, Part: 0 };
+      lacking.set(id, { ...counts, [what]: counts[what] + by });
       changed();
     };
     count(1);
@@ -248,7 +252,7 @@ export function makeServerWatch<Back>(ask: {
         subscribe,
         follow: (answer) => follow(id, answer),
         settled: () => settled(id),
-        lack: () => lack(id),
+        lack: (what) => lack(id, what),
         wait: () => wait(id),
         hurry: () => entries.get(id)?.tries()?.again(),
         reaching: () => {
@@ -270,7 +274,11 @@ export function makeServerWatch<Back>(ask: {
     },
     doubt: (id: string) => void doubt(id, true),
 
-    isLacking: (id: string) => (lacking.get(id) ?? 0) > 0,
+    lacks: (id: string): Lack | undefined => {
+      const counts = lacking.get(id);
+      if (counts === undefined) return undefined;
+      return counts.All > 0 ? "All" : counts.Part > 0 ? "Part" : undefined;
+    },
 
     /** The app opens on what was here last time, and tries to reach the server by itself. */
     starting: (id: string, tries: Tries) => {

@@ -10,7 +10,7 @@ import {
 import { Lenient } from "./lenient";
 import {
   Listing,
-  listingItems,
+  listedRows,
   type MediaItem,
   type MediaKind,
   PlexCount,
@@ -130,6 +130,7 @@ export const Playlists = {
     );
   },
 
+  /** Everything in it that can be shown, in order. It can hold a title twice. */
   items: (ctx: PlexContext, server: VerifiedServer, ratingKey: string) =>
     pms(
       ctx,
@@ -137,7 +138,11 @@ export const Playlists = {
       `List items in playlist ${ratingKey}`,
       `/playlists/${encodeURIComponent(ratingKey)}/items`,
       Listing,
-    ).pipe(Effect.map(listingItems)),
+    ).pipe(
+      Effect.map((listing): readonly MediaItem[] =>
+        listedRows(listing).flatMap((row) => (row.kind === "Title" ? [row.item] : [])),
+      ),
+    ),
 
   /** A new (not smart) playlist holding `item`, named `title`. */
   create: (
@@ -186,15 +191,11 @@ export const Playlists = {
       "PUT",
     ),
 
-  /** The step that takes the item at `index` a place up or down; none at the ends. */
-  step: (
-    items: readonly MediaItem[],
-    index: number,
-    direction: "Up" | "Down",
-  ): PlaylistStep | undefined => {
+  /** The step that takes the item at `index` to the place `to`, if there is such a place. */
+  step: (items: readonly MediaItem[], index: number, to: number): PlaylistStep | undefined => {
     const item = items[index];
-    const to = direction === "Up" ? index - 1 : index + 1;
-    if (item?.playlistItemID === undefined || to < 0 || to >= items.length) return undefined;
+    if (item?.playlistItemID === undefined || to === index || to < 0 || to >= items.length)
+      return undefined;
     const moved = items.toSpliced(index, 1).toSpliced(to, 0, item);
     const before = moved[to - 1];
     if (before !== undefined && before.playlistItemID === undefined) return undefined;
@@ -210,6 +211,16 @@ export const Playlists = {
         step.after === undefined ? "" : `?${query({ after: step.after })}`
       }`,
       "PUT",
+    ),
+
+  /** Takes one entry out. `id` is its number in this playlist, which can hold a title twice. */
+  removeItem: (ctx: PlexContext, server: VerifiedServer, playlist: Playlist, id: number) =>
+    pmsVoid(
+      ctx,
+      server,
+      `Remove an item from playlist "${playlist.title}"`,
+      `/playlists/${encodeURIComponent(playlist.ratingKey)}/items/${id}`,
+      "DELETE",
     ),
 
   remove: (ctx: PlexContext, server: VerifiedServer, playlist: Playlist) =>

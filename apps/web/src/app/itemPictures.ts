@@ -19,6 +19,19 @@ export function itemPosterThumb(item: MediaItem): string | undefined {
   return item.thumb ?? item.art;
 }
 
+/** In a row of a list: a still for what was filmed that way, else the poster or the cover. */
+export const rowPicture = (
+  item: MediaItem,
+): { readonly path: string | undefined; readonly shape: "still" | "poster" | "square" } => {
+  if (item.type === "episode" || item.type === "clip")
+    return { path: item.thumb ?? itemPosterThumb(item), shape: "still" };
+  if (isMusic(item)) return { path: songThumb(item), shape: "square" };
+  return {
+    path: itemPosterThumb(item),
+    shape: item.type === "photo" || item.type === "photoalbum" ? "square" : "poster",
+  };
+};
+
 /** At the top of its own page. */
 export const heroPictures = (
   item: MediaItem,

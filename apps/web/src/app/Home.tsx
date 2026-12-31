@@ -10,6 +10,7 @@ import { Begun } from "./begun";
 import { ContinueWatchingDrawer } from "../components/v1/ContinueWatchingDrawer";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
+import type { TitleActions } from "../components/v1/TitleMenu";
 import { InAppLink } from "./inAppLink";
 import { itemPosterThumb } from "./itemPictures";
 import { itemSubtitle } from "./itemWords";
@@ -84,6 +85,47 @@ export const canWatchTogether = (item: MediaItem) =>
   hasEpisodes(item) ||
   (Library.isPlayable(item) && ["movie", "episode", "clip"].includes(item.type));
 
+/** What can be done with `item` from its card or its row, given what its page can do. */
+export function useTitleActions(
+  item: MediaItem,
+  page: {
+    readonly onPlay?: ((item: MediaItem) => void) | undefined;
+    readonly onWatchTogether?: ((item: MediaItem) => void) | undefined;
+    readonly onRemoveFromContinueWatching?: ((item: MediaItem) => void) | undefined;
+  },
+): TitleActions {
+  const actions = usePosterActions();
+  const { onPlay, onWatchTogether, onRemoveFromContinueWatching } = page;
+  const watchlisted = actions?.isOnWatchlist(item);
+  return {
+    onRemoveFromContinueWatching:
+      onRemoveFromContinueWatching && (() => onRemoveFromContinueWatching(item)),
+    onPlay:
+      onPlay && (Library.isPlayable(item) || hasEpisodes(item)) ? () => onPlay(item) : undefined,
+    onWatchTogether:
+      onWatchTogether && canWatchTogether(item) ? () => onWatchTogether(item) : undefined,
+    onMarkWatched:
+      actions && Library.markOffered(item) === "Watched"
+        ? () => actions.onSetWatched(item, true)
+        : undefined,
+    onMarkUnwatched:
+      actions && Library.markOffered(item) === "Unwatched"
+        ? () => actions.onSetWatched(item, false)
+        : undefined,
+    onToggleWatchlist:
+      actions && watchlisted !== undefined
+        ? () => actions.onToggleWatchlist(item, !watchlisted)
+        : undefined,
+    onWatchlist: watchlisted,
+    onAddToPlaylist: actions ? () => actions.onAddToPlaylist(item) : undefined,
+    onGetInfo:
+      actions && (Library.isPlayable(item) || item.type === "photo")
+        ? () => actions.onGetInfo(item)
+        : undefined,
+    onQueue: actions?.canQueue(item) ? (end) => actions.onQueue(item, end) : undefined,
+  };
+}
+
 /** Memoized, so a grid that grows by a page only draws the new page. */
 export const ItemTile = memo(function ItemTile(props: {
   readonly item: MediaItem;
@@ -98,12 +140,12 @@ export const ItemTile = memo(function ItemTile(props: {
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
 }) {
   const { item } = props;
-  const actions = usePosterActions();
+  const actions = useTitleActions(item, props);
   const hrefOf = useServerHref();
   const warm = useWarm();
-  const watchlisted = actions?.isOnWatchlist(item);
   return (
     <MediaPosterCard
+      {...actions}
       title={itemDisplayTitle(item)}
       subtitle={itemSubtitle(item)}
       thumb={itemPosterThumb(item)}
@@ -116,44 +158,6 @@ export const ItemTile = memo(function ItemTile(props: {
       onOpen={() => props.onSelect(item)}
       onRest={warm === undefined ? undefined : () => warm.item(item)}
       onNavigateClick={props.onNavigateClick}
-      onRemoveFromContinueWatching={
-        props.onRemoveFromContinueWatching
-          ? () => props.onRemoveFromContinueWatching?.(item)
-          : undefined
-      }
-      onPlay={
-        props.onPlay && (Library.isPlayable(item) || hasEpisodes(item))
-          ? () => props.onPlay?.(item)
-          : undefined
-      }
-      onWatchTogether={
-        props.onWatchTogether && canWatchTogether(item)
-          ? () => props.onWatchTogether?.(item)
-          : undefined
-      }
-      onMarkWatched={
-        actions && Library.markOffered(item) === "Watched"
-          ? () => actions.onSetWatched(item, true)
-          : undefined
-      }
-      onMarkUnwatched={
-        actions && Library.markOffered(item) === "Unwatched"
-          ? () => actions.onSetWatched(item, false)
-          : undefined
-      }
-      onToggleWatchlist={
-        actions && watchlisted !== undefined
-          ? () => actions.onToggleWatchlist(item, !watchlisted)
-          : undefined
-      }
-      onWatchlist={watchlisted}
-      onAddToPlaylist={actions ? () => actions.onAddToPlaylist(item) : undefined}
-      onGetInfo={
-        actions && (Library.isPlayable(item) || item.type === "photo")
-          ? () => actions.onGetInfo(item)
-          : undefined
-      }
-      onQueue={actions?.canQueue(item) ? (end) => actions.onQueue(item, end) : undefined}
     />
   );
 });
@@ -202,7 +206,8 @@ export const homeRows = (catalog: Catalog): readonly HomeHub[] =>
           : [{ id: `section-${key}`, title: `Recently Added in ${title}`, items }];
       });
 
-const onPhone = () => window.matchMedia("(max-width: 767px)").matches;
+/** A touch screen has no pointer that could choose between a card and the Play button on it. */
+const asksFirst = () => window.matchMedia("(max-width: 767px), (pointer: coarse)").matches;
 
 /** Continue Watching. Each card acts on the server it is from. */
 export function BegunRow(props: {
@@ -248,9 +253,11 @@ export function BegunRow(props: {
                       onWatchTogether={actions.onWatchTogether}
                       onRemoveFromContinueWatching={actions.onRemoveFromContinueWatching}
                       onNavigateClick={(event) => {
-                        if (!onPhone()) return;
+                        if (!asksFirst()) return;
                         event.preventDefault();
-                        setChosen(begun);
+                        // A song has nothing to ask.
+                        if (begun.item.type === "track") actions.onPlay(begun.item);
+                        else setChosen(begun);
                       }}
                     />
                   );
