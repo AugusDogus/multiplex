@@ -4,6 +4,7 @@ import type { Problem } from "../../client/problem";
 import { cn } from "~/lib/utils";
 import { Button } from "./button";
 import { ProblemText } from "./problem";
+import type { Interruption } from "./streamLoss";
 
 /** `Waiting`: the picture stands still for data. `Stopped`: nothing more comes by itself. */
 export type Flow = "Playing" | "Waiting" | "Stopped";
@@ -32,13 +33,14 @@ export function unplayable(
   error: { readonly code: number; readonly message: string } | undefined,
   hasOpened: boolean,
   media: keyof typeof cannotPlay,
-): Problem {
+): { readonly problem: Problem; readonly isGone: boolean } {
   // A file asked for again fails as "not supported" when nobody answers.
   const isGone = error?.code === networkError || (hasOpened && error?.code === notSupported);
-  return {
+  const problem = {
     text: isGone ? "Playback stopped because the server no longer answers." : cannotPlay[media],
     ...(error === undefined ? {} : { details: `Media error ${error.code}: ${error.message}` }),
   };
+  return { problem, isGone };
 }
 
 /** Follows how playback flows, and answers with what there is to say about it. */
@@ -47,10 +49,15 @@ export function useTrouble(
     readonly isStuck: boolean;
     readonly ended: boolean;
     readonly failure: Problem | null;
+    /** What is done about a stream that broke off. Until the picture stands nobody needs to know. */
+    readonly interruption: Interruption | undefined;
   },
   onFlow: ((flow: Flow) => void) | undefined,
-): Problem | null {
-  const { isStuck, ended, failure } = playback;
+): {
+  readonly flow: Flow;
+  readonly trouble: { readonly problem: Problem; readonly hasStopped: boolean } | null;
+} {
+  const { isStuck, ended, failure, interruption } = playback;
   const [stuck, setStuck] = useState<"No" | "Waits" | "Long">("No");
   useEffect(() => {
     setStuck("No");
@@ -63,12 +70,15 @@ export function useTrouble(
     };
   }, [isStuck]);
 
-  const hasStopped = ended || failure !== null;
+  const standing = stuck === "No" ? undefined : interruption;
+  const hasFailed = failure !== null || standing?.kind === "GaveUp";
+  const hasStopped = ended || hasFailed;
   const flow: Flow = hasStopped ? "Stopped" : stuck === "No" ? "Playing" : "Waiting";
   const tell = useRef(onFlow);
   tell.current = onFlow;
   useEffect(() => tell.current?.(flow), [flow]);
-  return failure ?? (stuck === "Long" ? slow : null);
+  const problem = failure ?? standing?.problem ?? (stuck === "Long" ? slow : null);
+  return { flow, trouble: problem === null ? null : { problem, hasStopped: hasFailed } };
 }
 
 /** What there is to say, and what is left to do about it. */

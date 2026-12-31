@@ -11,6 +11,7 @@ import { type Here, roomHere } from "./roomHere";
 import { testPage } from "./testPage";
 import { type Planned, type Resume, useProgress } from "./Watch";
 import type { Notices } from "./useNotice";
+import { alwaysThere } from "./serverWatch";
 
 testPage();
 
@@ -189,6 +190,7 @@ test("the room hears where it is once the player can go on, and no lobby shows",
     await act(() =>
       root.render(
         <TogetherSession
+          reach={alwaysThere}
           client={fromPartial({
             timeline: () => Effect.void,
             friends: () => Effect.succeed([]),

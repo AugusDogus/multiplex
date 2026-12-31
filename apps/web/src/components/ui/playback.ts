@@ -8,6 +8,7 @@ import { useStream } from "./playerStream";
 import { type SyncCommand, useFollower } from "./playerSync";
 import { unplayable } from "./playerTrouble";
 import { SeekRange } from "./seekRange";
+import { StreamCut, type StreamLoss } from "./streamLoss";
 import { Volume } from "./volume";
 
 /** How long the "+ 10" of a skip stays, and how soon another one adds to it. */
@@ -16,6 +17,9 @@ const skipAddsMs = 1_400;
 
 /** Near the end a drag stops short of it, since the end starts what comes next. */
 const beforeEndSeconds = 0.5;
+
+/** A picture that stands still this long has the server looked at, and then again and again. */
+const stuckMs = 2_500;
 
 /** A skip just made. `turn` is another number for every one. */
 export type Skipped = { readonly seconds: number; readonly atMs: number; readonly turn: number };
@@ -99,7 +103,12 @@ export function usePlayback(
     readonly onSeek: (positionMs: number) => void;
     readonly onPlayPause: (paused: boolean, positionMs: number) => void;
     readonly onSample: ((sample: PlaybackSample) => void) | undefined;
-    readonly onStreamLost: (() => boolean) | undefined;
+    /** How long the title is, as the server lists it: a stream can end before that. */
+    readonly lengthSeconds: number | undefined;
+    /** The stream broke off. Returns whether something is done about it. */
+    readonly onStreamLost: ((loss: StreamLoss) => boolean) | undefined;
+    /** The server has sent something that plays. */
+    readonly onStreamFlows: (() => void) | undefined;
     readonly onReadiness: ((ready: boolean) => void) | undefined;
   },
 ) {
@@ -119,6 +128,20 @@ export function usePlayback(
   const opened = useRef<string>(undefined);
   const hasOpened = () => opened.current === options.title;
   const [ended, setEnded] = useState(false);
+  /**
+   * Whether the viewer wants it to play, while the element does not say so: it counts what broke off
+   * or ended as paused.
+   */
+  const held = useRef<"Plays" | "Paused">(undefined);
+  const wasPlaying = useRef(false);
+  /** The stream broke off for good, so that nothing of it is left. */
+  function hold(wanted: "Plays" | "Paused") {
+    held.current ??= wanted;
+    const isPaused = held.current === "Paused";
+    setTime((shown) => ({ ...shown, paused: isPaused }));
+    setWaiting(true);
+    options.onReadiness?.(false);
+  }
   const [rate, setRate] = useState(options.startRate ?? 1);
   /** The skip just made, shown over the picture for a moment. */
   const [skipped, setSkipped] = useState<Skipped | null>(null);
@@ -137,7 +160,12 @@ export function usePlayback(
   const stream = useStream(
     media,
     { intent, startAtSeconds, autoplay },
-    { isLed: () => command !== undefined, onLost: options.onStreamLost },
+    {
+      isLed: () => command !== undefined,
+      isHeld: () => held.current === "Paused",
+      onLost: options.onStreamLost,
+      onFlows: options.onStreamFlows,
+    },
   );
   const follower = useFollower(media, command, stream.setBlocked);
   useEffect(() => {
@@ -217,6 +245,13 @@ export function usePlayback(
   function togglePlay() {
     const el = media.current;
     if (!el || intent === undefined) return;
+    if (held.current !== undefined) {
+      // Nothing is there to play, and playing what has ended would start it over.
+      const isPaused = held.current === "Plays";
+      held.current = isPaused ? "Paused" : "Plays";
+      setTime((shown) => ({ ...shown, paused: isPaused }));
+      return options.onPlayPause(isPaused, el.currentTime * 1000);
+    }
     const paused = !el.paused;
     if (paused) el.pause();
     else
@@ -297,6 +332,7 @@ export function usePlayback(
   /** For the media element. */
   const events = {
     onLoadedMetadata: (event: SyntheticEvent<HTMLMediaElement>) => {
+      held.current = undefined;
       opened.current = options.title;
       if (speedAllowed) event.currentTarget.playbackRate = rate;
       follower.apply(command);
@@ -315,10 +351,14 @@ export function usePlayback(
       readiness({ stalled: false });
     },
     onPlay: () => {
+      wasPlaying.current = true;
       sync();
       sample("Tick");
     },
     onPause: () => {
+      const el = media.current;
+      // Also when it ends or breaks off, which the viewer has no part in.
+      if (el && el.error === null && !el.ended) wasPlaying.current = false;
       sync();
       sample("Tick");
     },
@@ -366,31 +406,63 @@ export function usePlayback(
       readiness({ waiting: false, stalled: false });
     },
     onEnded: () => {
+      const end = media.current?.currentTime ?? 0;
+      if (
+        !live &&
+        StreamCut.is(end, options.lengthSeconds) &&
+        options.onStreamLost?.({
+          kind: "CutShort",
+          isFatal: true,
+          problem: { text: "Playback stopped because the server sent only a part of this." },
+        })
+      ) {
+        return hold("Plays");
+      }
       sync();
       sample("Tick");
       setEnded(true);
     },
     onError: () => {
+      if (intent === undefined) return;
+      const error = media.current?.error ?? undefined;
+      const { problem, isGone } = unplayable(error, hasOpened(), intent.media);
       // A browser that plays HLS itself names no status, so its first failure may be a dropped
       // session. A file can break off before it has begun, when something else of the viewer's
       // stops. `onStreamLost` refuses when the reopened stream fails too.
-      if (intent === undefined) return;
-      const mayBeDropped =
-        intent.kind === "Hls"
-          ? intent.engine === "native" && !intent.live
-          : intent.kind === "Direct" && !hasOpened();
-      if (mayBeDropped && options.onStreamLost?.()) {
-        setWaiting(true);
-        options.onReadiness?.(false);
-        return;
-      }
+      const kind =
+        intent.kind === "Direct"
+          ? hasOpened()
+            ? isGone
+              ? "Unanswered"
+              : undefined
+            : "Dropped"
+          : intent.engine === "native" && !intent.live
+            ? "Unanswered"
+            : undefined;
+      if (kind !== undefined && options.onStreamLost?.({ kind, isFatal: true, problem }))
+        return hold(hasOpened() && !wasPlaying.current ? "Paused" : "Plays");
       setWaiting(false);
-      const error = media.current?.error ?? undefined;
-      stream.setFailure(unplayable(error, hasOpened(), intent.media));
+      stream.setFailure(problem);
       // The element has nothing playable left until a new stream loads.
       options.onReadiness?.(false);
     },
   };
+
+  const isStuck = (waiting || seeking) && stream.failure === null && !stream.blocked;
+  const lookAtServer = useRef(() => {});
+  lookAtServer.current = () =>
+    void options.onStreamLost?.({
+      kind: "Stuck",
+      isFatal: false,
+      problem: { text: "Playback stopped because the server no longer answers." },
+      ...stream.loading.current,
+    });
+  const isWaitingForServer = isStuck && intent !== undefined && !live;
+  useEffect(() => {
+    if (!isWaitingForServer) return;
+    const timer = setInterval(() => lookAtServer.current(), stuckMs);
+    return () => clearInterval(timer);
+  }, [isWaitingForServer]);
 
   return {
     live,
@@ -406,9 +478,9 @@ export function usePlayback(
     rate,
     setRate,
     /** Plays at another speed for as long as the picture is held down; `null` ends it. */
-    holdRate: (held: number | null) => {
+    holdRate: (pace: number | null) => {
       const el = media.current;
-      if (el) el.playbackRate = held ?? rate;
+      if (el) el.playbackRate = pace ?? rate;
     },
     /** Where a stream opened now would have to go on. */
     positionMs: () => {
@@ -418,8 +490,30 @@ export function usePlayback(
       const isOnItsWay = el.readyState < HTMLMediaElement.HAVE_METADATA && el.currentTime === 0;
       return (isOnItsWay ? startAtSeconds : el.currentTime) * 1000;
     },
+    /** Where the picture really is, for a room. One that broke off is nowhere, and has no say in it. */
+    measuredPositionMs: () => {
+      const el = media.current;
+      return el && held.current === undefined && el.error === null
+        ? BufferReadiness.measuredPositionMs(el)
+        : undefined;
+    },
+    /** Whether it plays, or would if the server sent the rest. */
+    playing: () => {
+      const el = media.current;
+      if (!el) return undefined;
+      if (held.current !== undefined) return held.current === "Plays";
+      // One that has not opened yet does what it was opened for.
+      return el.readyState < HTMLMediaElement.HAVE_METADATA ? autoplay : !el.paused;
+    },
+    /** How much is loaded after this moment; without end when that is all there is. */
+    leftSeconds: () => {
+      const el = media.current;
+      if (!el || el.error !== null || held.current !== undefined) return 0;
+      const end = bufferedEnd(el);
+      return end > 0 && el.duration - end < 1 ? Infinity : Math.max(0, end - el.currentTime);
+    },
     /** Whether there is no picture for this moment: it loads, or the server does not send it. */
-    isStuck: (waiting || seeking) && stream.failure === null && !stream.blocked,
+    isStuck,
     failure: stream.failure,
     fail: stream.setFailure,
     blocked: stream.blocked,

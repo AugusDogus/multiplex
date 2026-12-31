@@ -5,7 +5,6 @@ import { cn } from "~/lib/utils";
 import type { PlaybackIntent } from "../../client/playback";
 import type { Problem } from "../../client/problem";
 import type { ArbiterAction } from "../../client/syncplay/arbiter";
-import { BufferReadiness } from "../../client/syncplay/readiness";
 import { CaptionLines, CaptionTracks, type TextTrackSource, useCaptions } from "./captions";
 import { CaptionSize } from "./captionSize";
 import { useFullscreen } from "./fullscreen";
@@ -21,6 +20,7 @@ import { PlayerSettings, type SettingsGroup, type SettingsToggle } from "./Playe
 import { usePhoneLayout, usePlayerSurface } from "./playerSurface";
 import { SeatDots, type SeatView } from "./Room";
 import { SeekBar, VolumeSlider } from "./Scrubber";
+import type { Interruption, StreamLoss } from "./streamLoss";
 
 export type DriftStatus =
   | { readonly kind: "Solo" }
@@ -79,8 +79,10 @@ export type TransportHandle = {
   readonly positionMs: () => number | undefined;
   /** Where the player is, for a room's drift correction; unset while it loads. */
   readonly measuredPositionMs: () => number | undefined;
-  /** Whether media is playing now (not paused or ended); unset before the element mounts. */
+  /** Whether media is playing now, or would if the server sent it; unset before the element mounts. */
   readonly playing: () => boolean | undefined;
+  /** How much is loaded after the place it is at. */
+  readonly leftSeconds: () => number;
 };
 
 export type TransportProps = {
@@ -135,10 +137,14 @@ export type TransportProps = {
   readonly textTrack?: TextTrackSource;
   readonly onSample?: (sample: PlaybackSample) => void;
   /**
-   * The server no longer has the open stream. Returns whether another is on its way, which arrives
-   * as a new `intent`; otherwise the player says that playback stopped.
+   * The open stream broke off. Returns whether something is done about it, which can arrive as a new
+   * `intent`; otherwise the player says that playback stopped.
    */
-  readonly onStreamLost?: () => boolean;
+  readonly onStreamLost?: (loss: StreamLoss) => boolean;
+  /** The server has sent something of the stream that plays. */
+  readonly onStreamFlows?: () => void;
+  /** What is done about a stream that broke off. It shows once nothing is left to play. */
+  readonly interruption?: Interruption;
   /** Starts the stream again where it stopped. Resolves to why it did not, if it did not. */
   readonly onRetry?: () => Promise<Problem | undefined>;
   /** Whether the picture moves, stands still for data, or has stopped. */
@@ -239,13 +245,19 @@ export function Transport(props: TransportProps) {
     onSeek: props.onSeek,
     onPlayPause: props.onPlayPause,
     onSample: props.onSample,
+    lengthSeconds: props.lengthSeconds,
     onStreamLost: props.onStreamLost,
+    onStreamFlows: props.onStreamFlows,
     onReadiness: props.onReadiness,
   });
   const { time, skips, scrub, volume, blocked, togglePlay, seekTo, skip } = playback;
   const failure = props.problem ?? playback.failure;
   const isStuck = playback.isStuck && failure === null;
-  const trouble = useTrouble({ isStuck, ended: playback.ended, failure }, props.onFlow);
+  const { interruption } = props;
+  const { trouble, flow } = useTrouble(
+    { isStuck, ended: playback.ended, failure, interruption },
+    props.onFlow,
+  );
   const chrome = usePlayerChrome();
   // Waiting for the server does not use up the time that the controls show.
   const hasStream = intent !== undefined;
@@ -265,9 +277,9 @@ export function Transport(props: TransportProps) {
 
   useImperativeHandle(props.handle, () => ({
     positionMs: playback.positionMs,
-    measuredPositionMs: () =>
-      media.current ? BufferReadiness.measuredPositionMs(media.current) : undefined,
-    playing: () => (media.current ? !media.current.paused : undefined),
+    measuredPositionMs: playback.measuredPositionMs,
+    playing: playback.playing,
+    leftSeconds: playback.leftSeconds,
   }));
 
   // The player is full-bleed: the page behind it must not show (or scroll) its own scrollbar.
@@ -322,7 +334,8 @@ export function Transport(props: TransportProps) {
   const isOpening =
     failure === null && !blocked && (intent === undefined || (!live && !(time.duration > 0)));
   /** It starts by itself as soon as it can, which is no pause. */
-  const isPaused = time.paused && !(isOpening && props.autoplay && props.command === undefined);
+  const willPlay = props.command === undefined ? props.autoplay : !props.command.paused;
+  const isPaused = time.paused && !(isOpening && willPlay);
   const positionMs = time.current * 1000;
   // The card that leads to what comes next takes the place of the button that leads past the credits.
   const skipPrompt =
@@ -421,7 +434,10 @@ export function Transport(props: TransportProps) {
   ) : null;
   // The room's clock runs on past the end, where there is nothing to be in sync with.
   const driftPill =
-    props.drift.kind !== "Solo" && !playback.ended ? (
+    // A picture that stands still is not in sync with anybody, whatever the room last said.
+    props.drift.kind !== "Solo" &&
+    !playback.ended &&
+    (flow === "Playing" || props.drift.kind !== "InSync") ? (
       <span
         className={cn(
           "rounded-full px-2.5 whitespace-nowrap py-0.5 text-[11px] font-semibold tabular-nums",
@@ -505,7 +521,7 @@ export function Transport(props: TransportProps) {
       />
       <span
         className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full border-2 border-white/25 border-t-white data-[visible=false]:hidden"
-        data-visible={playback.waiting && failure === null && !blocked}
+        data-visible={playback.waiting && trouble?.hasStopped !== true && !blocked}
         aria-hidden="true"
       />
       {/* The browser waits for a press before it plays. Phones have a button here already. */}
@@ -655,8 +671,8 @@ export function Transport(props: TransportProps) {
         {popover === "Room" ? roomPanel : null}
         {trouble === null ? null : (
           <Trouble
-            problem={trouble}
-            hasStopped={failure !== null}
+            problem={trouble.problem}
+            hasStopped={trouble.hasStopped}
             onRetry={props.onRetry}
             onFailed={playback.fail}
           />

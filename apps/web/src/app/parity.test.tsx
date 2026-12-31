@@ -31,6 +31,7 @@ import { runResult } from "./run";
 import { PhotoViewer } from "./PhotoViewer";
 import { type Planned, SoloPlayer, TogetherSession } from "./Watch";
 import { begunOf } from "./testHome";
+import { alwaysThere } from "./serverWatch";
 
 /** `spec/conformance/parity.contract.json`, decoded at the boundary: only what this suite reads. */
 const Contract = S.Struct({
@@ -639,6 +640,7 @@ const screens: readonly Screen[] = [
     name: "watch-solo",
     element: (
       <SoloPlayer
+        reach={alwaysThere}
         client={client}
         server={server}
         playing={{
@@ -674,6 +676,7 @@ const screens: readonly Screen[] = [
     name: "watch-room",
     element: (
       <TogetherSession
+        reach={alwaysThere}
         client={client}
         server={server}
         session={session}

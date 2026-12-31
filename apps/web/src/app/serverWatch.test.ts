@@ -192,3 +192,25 @@ test("a page can wait to hear whether the server is there", async () => {
   expect(await watch.settled("haus")).toBe("Gone");
   expect(await watch.settled("cabin")).toBe("Answers");
 });
+
+test("a film that waits has its server looked for every three seconds, whichever server it is", async () => {
+  const { watch, server, heard, pass } = setup();
+  server.answers = false;
+  // No page is on this one.
+  const ended = watch.of("attic").wait();
+  await pause();
+  await pause();
+  expect(watch.standing("attic").kind).toBe("Gone");
+  const { looks } = server;
+  await pass(60_000);
+  // The tries themselves stay as far apart as ever.
+  expect(server.looks - looks).toBeGreaterThanOrEqual(19);
+  expect(server.tries).toBeLessThanOrEqual(6);
+  server.answers = true;
+  await pass(3_000);
+  expect(heard).toEqual(["opened attic catalog", "back attic"]);
+  ended();
+  const after = server.looks;
+  await pass(60_000);
+  expect(server.looks).toBe(after);
+});

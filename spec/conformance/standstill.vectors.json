@@ -1,0 +1,507 @@
+{
+  "version": "1.0.0",
+  "times": {
+    "standsMs": 5000,
+    "movedMs": 2000
+  },
+  "standstillVectors": [
+    {
+      "id": "standstill-01-one-server-for-everybody",
+      "rule": "standstill",
+      "description": "Two seats lose their picture 2 s apart while the room runs on. It goes back to where the later one stood",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": true,
+            "bob": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 5000,
+          "ready": {
+            "alice": false,
+            "bob": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 7000,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 60000,
+          "paused": false,
+          "positionMs": 1960000
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": false,
+          "positionMs": 2100000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": 1907000
+        }
+      ]
+    },
+    {
+      "id": "standstill-02-somebody-watched-on",
+      "rule": "standstill",
+      "description": "Bob's server is another one. Whoever comes back joins him where the room is",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": true,
+            "bob": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 5000,
+          "ready": {
+            "alice": false,
+            "bob": true
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": false,
+          "positionMs": 2100000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": null
+        }
+      ]
+    },
+    {
+      "id": "standstill-03-a-plex-app-in-the-room",
+      "rule": "standstill",
+      "description": "Plex's own apps say that they are ready once and never take it back, so one of them may be watching",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": true,
+            "plex": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 5000,
+          "ready": {
+            "alice": false,
+            "plex": true
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": false,
+          "positionMs": 2100000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": null
+        }
+      ]
+    },
+    {
+      "id": "standstill-04-a-seat-that-never-said",
+      "rule": "standstill",
+      "description": "What a seat has not said is not known",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "guest": null
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": false,
+          "positionMs": 2100000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": null
+        }
+      ]
+    },
+    {
+      "id": "standstill-05-only-loading",
+      "rule": "standstill",
+      "description": "After a jump everybody loads for a moment",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 4900,
+          "paused": false,
+          "positionMs": 1904900
+        },
+        {
+          "kind": "back",
+          "nowMs": 4900,
+          "goesBackToMs": null
+        },
+        {
+          "kind": "back",
+          "nowMs": 5000,
+          "goesBackToMs": 1900000
+        }
+      ]
+    },
+    {
+      "id": "standstill-06-the-first-back-moves-the-room",
+      "rule": "standstill",
+      "description": "Alice is back first and takes the room back. Bob is 4 s later, and joins her",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": false,
+          "positionMs": 2100000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": 1900000
+        },
+        {
+          "kind": "room",
+          "nowMs": 200100,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 200200,
+          "ready": {
+            "alice": true,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 204000,
+          "paused": false,
+          "positionMs": 1903900
+        },
+        {
+          "kind": "back",
+          "nowMs": 204000,
+          "goesBackToMs": null
+        }
+      ]
+    },
+    {
+      "id": "standstill-07-somebody-moved-it-meanwhile",
+      "rule": "standstill",
+      "description": "A viewer without a picture can still jump. That is where the room goes back to",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 60000,
+          "paused": false,
+          "positionMs": 1960000
+        },
+        {
+          "kind": "room",
+          "nowMs": 61000,
+          "paused": false,
+          "positionMs": 300000
+        },
+        {
+          "kind": "room",
+          "nowMs": 100000,
+          "paused": false,
+          "positionMs": 339000
+        },
+        {
+          "kind": "back",
+          "nowMs": 100000,
+          "goesBackToMs": 300000
+        }
+      ]
+    },
+    {
+      "id": "standstill-08-paused",
+      "rule": "standstill",
+      "description": "A paused room waits by itself",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": true,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 200000,
+          "paused": true,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "back",
+          "nowMs": 200000,
+          "goesBackToMs": null
+        }
+      ]
+    },
+    {
+      "id": "standstill-09-paused-and-played-again",
+      "rule": "standstill",
+      "description": "It counts from when it plays again",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": true,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 50000,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "room",
+          "nowMs": 90000,
+          "paused": false,
+          "positionMs": 1940000
+        },
+        {
+          "kind": "back",
+          "nowMs": 90000,
+          "goesBackToMs": 1900000
+        }
+      ]
+    },
+    {
+      "id": "standstill-10-alone",
+      "rule": "standstill",
+      "description": "A viewer who is alone in the room misses nothing either",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 3000,
+          "ready": {
+            "alice": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 90000,
+          "paused": false,
+          "positionMs": 1990000
+        },
+        {
+          "kind": "back",
+          "nowMs": 90000,
+          "goesBackToMs": 1903000
+        }
+      ]
+    },
+    {
+      "id": "standstill-11-the-others-left",
+      "rule": "standstill",
+      "description": "Those who left do not count",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 10000,
+          "ready": {
+            "alice": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 90000,
+          "paused": false,
+          "positionMs": 1990000
+        },
+        {
+          "kind": "back",
+          "nowMs": 90000,
+          "goesBackToMs": 1910000
+        }
+      ]
+    },
+    {
+      "id": "standstill-12-a-moment-of-picture",
+      "rule": "standstill",
+      "description": "Bob had a picture again for a while, so the room goes back to where he lost it",
+      "steps": [
+        {
+          "kind": "room",
+          "nowMs": 0,
+          "paused": false,
+          "positionMs": 1900000
+        },
+        {
+          "kind": "seats",
+          "nowMs": 0,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 50000,
+          "ready": {
+            "alice": false,
+            "bob": true
+          }
+        },
+        {
+          "kind": "seats",
+          "nowMs": 80000,
+          "ready": {
+            "alice": false,
+            "bob": false
+          }
+        },
+        {
+          "kind": "room",
+          "nowMs": 120000,
+          "paused": false,
+          "positionMs": 2020000
+        },
+        {
+          "kind": "back",
+          "nowMs": 120000,
+          "goesBackToMs": 1980000
+        }
+      ]
+    }
+  ]
+}

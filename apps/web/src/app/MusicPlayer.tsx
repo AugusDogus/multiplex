@@ -32,14 +32,17 @@ import { Trouble, type TroubleProps, TryAgain, useTrouble } from "../components/
 import { ProblemText } from "../components/ui/problem";
 import { clock, SeekBar, VolumeSlider } from "../components/ui/Scrubber";
 import { Spinner } from "../components/ui/spinner";
+import type { Interruption } from "../components/ui/streamLoss";
 import { cn } from "../lib/utils";
 import { songThumb, songLine } from "./songs";
 import type { Music, Playing } from "./music";
 import { ServerImages, useServerImage } from "./serverImages";
+import type { Reachability } from "./serverWatch";
 import { useNotice } from "./useNotice";
 import {
   type Planned,
   type Resume,
+  type TrackSettings,
   useProgress,
   useTrackSettings,
   useTranscodeSession,
@@ -51,6 +54,8 @@ type PlayerProps = {
   readonly isOpen: boolean;
   readonly onOpen: () => void;
   readonly onMinimize: () => void;
+  /** Whether a server is there. */
+  readonly reachOf: (machineIdentifier: string) => Reachability;
   /** After a song's final report lands, so what was begun can be shown as such. */
   readonly onProgressSaved: () => void;
 };
@@ -86,22 +91,23 @@ function useMusicTrouble(
   playback: Playback | undefined,
   /** Opens the stream again where it stood. */
   reopen: TroubleProps["onRetry"],
+  interruption?: Interruption,
 ): TroubleProps | undefined {
   const isOpen = stream.kind === "Open";
   const failure =
     stream.kind === "Failed" ? stream.problem : isOpen ? playback?.failure : undefined;
-  const problem = useTrouble(
+  const { trouble } = useTrouble(
     {
       isStuck: stream.kind === "Opening" || (isOpen && (playback?.isStuck ?? false)),
       ended: false,
       failure: failure ?? null,
+      interruption: isOpen ? interruption : undefined,
     },
     undefined,
   );
-  if (problem === null) return undefined;
+  if (trouble === null) return undefined;
   return {
-    problem,
-    hasStopped: failure !== undefined && failure !== null,
+    ...trouble,
     onRetry: isOpen ? reopen : music.retry,
     onFailed: (why) => playback?.fail(why),
   };
@@ -126,7 +132,8 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
   useImperativeHandle(handle, () => ({
     positionMs: () => playback.positionMs(),
     measuredPositionMs: () => undefined,
-    playing: () => (media.current ? !media.current.paused : undefined),
+    playing: () => playback.playing(),
+    leftSeconds: () => playback.leftSeconds(),
   }));
   /** The stream of this song opened again, after the server dropped the first. */
   const [reopened, setReopened] = useState<{
@@ -147,7 +154,9 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
     onSeek: () => {},
     onPlayPause: () => {},
     onSample: (sample) => reports.current?.onSample(sample),
-    onStreamLost: () => reports.current?.reopen() ?? false,
+    lengthSeconds: planned.item.duration === undefined ? undefined : planned.item.duration / 1000,
+    onStreamLost: (loss) => reports.current?.recovery.onStreamLost(loss) ?? false,
+    onStreamFlows: () => reports.current?.recovery.onStreamFlows(),
     onReadiness: undefined,
   });
   const { time, ended } = playback;
@@ -182,7 +191,16 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
     },
   };
   useMediaSession(playing.song, controls, music);
-  const trouble = useMusicTrouble(props, playback, async () => reports.current?.retry());
+  /** What is done about the stream of this song, if it broke off. */
+  const [interruption, setInterruption] = useState<Interruption>();
+  const trouble = useMusicTrouble(
+    props,
+    playback,
+    async () => reports.current?.retry(),
+    interruption,
+  );
+  const stands = trouble !== undefined;
+  useEffect(() => reports.current?.recovery.onStands(stands), [stands]);
 
   return (
     <>
@@ -195,6 +213,8 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
           planned={planned}
           player={handle}
           onReplanned={(next, resume) => setReopened({ turn, planned: next, resume })}
+          reach={props.reachOf(playing.server.machineIdentifier)}
+          onInterruption={setInterruption}
           onSaved={props.onProgressSaved}
         />
       )}
@@ -205,7 +225,7 @@ function Player(props: PlayerProps & { readonly playing: Playing; readonly plann
 
 type Reports = {
   readonly onSample: (sample: PlaybackSample) => void;
-  readonly reopen: () => boolean;
+  readonly recovery: TrackSettings["recovery"];
   readonly retry: () => Promise<Problem | undefined>;
 };
 
@@ -216,22 +236,32 @@ function Reporting(props: {
   readonly planned: Planned;
   readonly player: RefObject<TransportHandle | null>;
   readonly onReplanned: (planned: Planned, resume: Resume) => void;
+  readonly reach: Reachability;
+  readonly onInterruption: (interruption: Interruption | undefined) => void;
   readonly onSaved: () => void;
 }) {
   const { client, server } = props.playing;
   const { planned } = props;
   const notices = useNotice();
   const { onSample, stop } = useProgress(client, server, planned.item, notices);
-  const { restore, reopen, retry } = useTrackSettings({
+  const { restore, recovery, retry } = useTrackSettings({
     client,
     server,
     planned,
     handle: props.player,
     onReplanned: props.onReplanned,
     notices,
+    reach: props.reach,
   });
+  const { interruption } = recovery;
+  const said = interruption?.problem.text;
+  const tell = useRef(props.onInterruption);
+  tell.current = props.onInterruption;
+  // It is made anew each time this is drawn; its words say whether it is the same.
+  useEffect(() => tell.current(interruption), [interruption?.kind, said]);
+  useEffect(() => () => tell.current(undefined), []);
   useTranscodeSession({ client, server, planned, onRestore: restore });
-  useImperativeHandle(props.handle, () => ({ onSample, reopen, retry }));
+  useImperativeHandle(props.handle, () => ({ onSample, recovery, retry }));
   const saved = useRef(props.onSaved);
   saved.current = props.onSaved;
   useEffect(() => () => void stop().then(() => saved.current()), [stop]);
