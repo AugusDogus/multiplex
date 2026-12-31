@@ -12,8 +12,9 @@ extension AppModel {
     }
 }
 
-/// Tells the notice about the server that something of the page is not here, for as long as it shows.
-private struct Gap: ViewModifier {
+/// Tells the notice about the server what the page says of it, for as long as that shows.
+private struct Marked: ViewModifier {
+    let mark: AppModel.Mark
     let isThere: Bool
     @State private var id = UUID()
     @State private var isShown = false
@@ -24,15 +25,15 @@ private struct Gap: ViewModifier {
             .onAppear { isShown = true }
             .onDisappear {
                 isShown = false
-                app.setGap(id, false)
+                app.set(nil, of: id)
             }
-            .onChange(of: isThere && isShown, initial: true) { _, now in app.setGap(id, now) }
+            .onChange(of: isThere && isShown, initial: true) { _, now in app.set(now ? mark : nil, of: id) }
     }
 }
 
 extension View {
     /// Whether this stands where something of the page is not here yet.
-    func gap(_ isThere: Bool = true) -> some View { modifier(Gap(isThere: isThere)) }
+    func gap(_ isThere: Bool = true) -> some View { modifier(Marked(mark: .gap, isThere: isThere)) }
 }
 
 /// What VoiceOver says of a skeleton.
@@ -67,13 +68,12 @@ struct SkeletonBlock: View {
     }
 }
 
-/// A page section that could not load, with a way to try again. While the server is away the page's own
+/// A part of a page that could not load, with a way to try again. While the server is away the page's own
 /// shapes stand there instead: the notice says why, and what is missing comes by itself.
 struct LoadFailure<Shapes: View>: View {
     let problem: Problem
     let retry: () -> Void
     @ViewBuilder let shapes: () -> Shapes
-    @State private var showsDetails = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -81,26 +81,121 @@ struct LoadFailure<Shapes: View>: View {
         if app.isExplained(problem) {
             shapes().gap()
         } else {
-            VStack(alignment: .leading, spacing: theme.gap / 2) {
-                Text(problem.message)
-                    .font(theme.font(.overline))
-                    .foregroundStyle(theme.palette.textSecondary.color)
-                HStack(spacing: theme.gap / 2) {
-                    Button("Try Again", systemImage: "arrow.clockwise", action: retry)
-                    if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
-                }
-                .font(theme.font(.overline))
-                .multiplexButton()
-                if showsDetails, let details = problem.details { DetailsText(details) }
+            FailureWords(problem: problem, retry: retry)
+                .padding(.horizontal, theme.edgeInset)
+                .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// What went wrong, and a way to try again.
+private struct FailureWords: View {
+    let problem: Problem
+    let retry: () -> Void
+    @State private var showsDetails = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: theme.gap) {
+            Text(problem.message.keepingLastWordsTogether)
+                .font(theme.font(.body))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: FailurePlace.spacing(theme)) {
+                Button(ReachCopy.tryAgain, action: retry)
+                    #if os(tvOS)
+                    .modifier(OffersFocus())
+                    #endif
+                if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
             }
-            #if os(iOS)
-            // On Apple TV the page around it sets the margin.
-            .padding(.horizontal, theme.edgeInset)
-            #else
-            .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
-            .padding(.leading, TVFrame.inset)
+            .multiplexButton()
+            if showsDetails, let details = problem.details { DetailsText(details) }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: FailurePlace.width(theme))
+    }
+}
+
+private enum FailurePlace {
+    /// Lines longer than this are hard to read in the middle of a wide page.
+    static func width(_ theme: MultiplexTheme) -> CGFloat {
+        #if os(tvOS)
+        TVFrame.copyWidth
+        #else
+        theme.posterWidth * 2.4
+        #endif
+    }
+
+    /// Between buttons. The lift of a focused one on Apple TV takes some of it.
+    static func spacing(_ theme: MultiplexTheme) -> CGFloat {
+        #if os(tvOS)
+        theme.gap
+        #else
+        theme.gap / 2
+        #endif
+    }
+}
+
+/// A page with nothing to show, which says why in the middle of its space.
+struct PageFailure: View {
+    /// What kept it from loading; `nil` when only the server is away.
+    let problem: Problem?
+    let retry: () -> Void
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Group {
+            if let state = app.watch.away, problem.map(app.isExplained) ?? true {
+                away(state).modifier(Marked(mark: .words, isThere: true))
+            } else if let problem {
+                FailureWords(problem: problem, retry: retry)
+            }
+        }
+        #if os(tvOS)
+        .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight)
+        #else
+        .padding(.horizontal, theme.edgeInset)
+        .frame(maxWidth: .infinity)
+        // The page's header and the bar at the bottom take the rest.
+        .containerRelativeFrame(.vertical) { height, _ in height * 0.8 }
+        #endif
+    }
+
+    private func away(_ state: Reaching) -> some View {
+        VStack(spacing: theme.gap) {
+            VStack(spacing: theme.gap / 2) {
+                Text(state.title)
+                    .font(theme.font(.title))
+                    .accessibilityAddTraits(.isHeader)
+                Text((app.connectivity.isOffline ? ReachCopy.noNetwork : state.why).keepingLastWordsTogether)
+                    .font(theme.font(.body))
+                    .fixedSize(horizontal: false, vertical: true)
+                NextTry(state: state)
+                    .font(theme.font(.caption))
+            }
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .frame(maxWidth: FailurePlace.width(theme))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: FailurePlace.spacing(theme)) { buttons }
+                VStack(spacing: theme.gap / 2) { buttons }
+            }
+        }
+        .multilineTextAlignment(.center)
+        .onAppear { AccessibilityNotification.Announcement(state.title).post() }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button(ReachCopy.tryAgain) { app.viewerAsks() }
+            .multiplexButton(prominent: true)
+            #if os(tvOS)
+            .modifier(OffersFocus())
             #endif
-            .frame(maxWidth: .infinity, alignment: .leading)
+        Button(ReachCopy.chooseServer) { app.router.sheet = .servers }
+            .multiplexButton()
+        if app.hasOfflineDownloads {
+            Button(ReachCopy.offlineDownloads) { app.showDownloads() }
+                .multiplexButton()
         }
     }
 }

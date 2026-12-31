@@ -325,6 +325,79 @@ struct PlaylistTests {
         }
     }
 
+    private static func entries(_ ids: [Int?]) throws -> [MediaItem] {
+        try ids.enumerated().map { place, id in
+            var item: [String: Any] = ["ratingKey": "\(100 + place)", "key": "/library/metadata/\(100 + place)", "type": "movie", "title": "Film \(place)"]
+            item["playlistItemID"] = id
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: item))
+        }
+    }
+
+    @Test func movesAnEntryBehindTheOneAboveItsNewPlace() throws {
+        let items = try Self.entries([1, 2, 3, 4])
+        func move(_ index: Int, _ gap: Int) -> PlaylistMove? { PlaylistMove(items, from: index, toGap: gap) }
+
+        let down = try #require(move(0, 3))
+        #expect(down.id == 1 && down.after == 3)
+        #expect(down.items.map(\.playlistItemID) == [2, 3, 1, 4])
+        let up = try #require(move(3, 1))
+        #expect(up.id == 4 && up.after == 1)
+        #expect(up.items.map(\.playlistItemID) == [1, 4, 2, 3])
+        let first = try #require(move(2, 0))
+        #expect(first.after == nil)
+        #expect(first.items.map(\.playlistItemID) == [3, 1, 2, 4])
+        #expect(move(0, 4)?.after == 4)
+        // Let go of where it was.
+        #expect(move(1, 1) == nil && move(1, 2) == nil)
+        #expect(move(4, 0) == nil && move(0, 5) == nil)
+    }
+
+    @Test func entriesWithoutNumbersStayWhereTheyAre() throws {
+        let items = try Self.entries([1, nil, 3])
+        #expect(PlaylistMove(items, from: 1, toGap: 0) == nil)
+        #expect(PlaylistMove(items, from: 0, toGap: 2) == nil)
+        #expect(PlaylistMove(items, from: 2, toGap: 0)?.id == 3)
+    }
+
+    @Test func movingAndRemovingNameTheEntryAndNotTheTitle() async throws {
+        let ok: FakeHTTP.Route = { _ in HTTPResponse(status: 200, body: Data()) }
+        let http = FakeHTTP([
+            "\(pms)/playlists/801/items/3/move": ok, "\(pms)/playlists/801/items/1/move": ok, "\(pms)/playlists/801/items/2": ok,
+        ])
+        let ctx = liveContext(http)
+        let items = try Self.entries([1, 2, 3])
+        try await PlaylistClient.move(ctx, Fixtures.server, playlist: "801", #require(PlaylistMove(items, from: 2, toGap: 0)))
+        try await PlaylistClient.move(ctx, Fixtures.server, playlist: "801", #require(PlaylistMove(items, from: 0, toGap: 2)))
+        try await PlaylistClient.remove(ctx, Fixtures.server, playlist: "801", item: 2)
+        let sent = await http.requests
+        #expect(sent.map(\.method) == [.put, .put, .delete])
+        #expect(sent.map { query($0.url) } == [[:], ["after": "2"], [:]])
+    }
+
+    @Test func playlistAndDownloadLinesSayWhatThereIs() throws {
+        func item(_ json: String) throws -> MediaItem { try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8)) }
+        let film = try item(#"{"ratingKey":"1","key":"/1","type":"movie","title":"Sintel","year":2010,"duration":888000,"viewOffset":300000}"#)
+        #expect(film.playlistLine(withLength: true) == "2010 · 15m · 10m left")
+        #expect(film.playlistLine(withLength: false) == "2010 · 10m left")
+        #expect(film.downloadLine(byteCount: 147_000_000).hasPrefix("2010 · 147"))
+        let episode = try item(#"{"ratingKey":"2","key":"/2","type":"episode","title":"Pilot","grandparentTitle":"Orbit","parentIndex":1,"index":2,"year":2024,"duration":60000}"#)
+        #expect(episode.playlistLine(withLength: true) == "S1 · E2 · Pilot · 1m")
+        #expect(episode.downloadLine(byteCount: 5_000_000).hasPrefix("S1 · E2 · 5"))
+        let bare = try item(#"{"ratingKey":"3","key":"/3","type":"movie","title":"Bare"}"#)
+        #expect(bare.playlistLine(withLength: true).isEmpty)
+    }
+
+    @Test func aLibraryPrefersItsOwnArtToPlexsStockPicture() {
+        func path(_ art: String?, _ composite: String?) -> String? {
+            LibrarySection(key: "1", type: "movie", title: "Movies", art: art, composite: composite).picturePath
+        }
+        let stock = "/:/resources/movie-fanart.jpg"
+        #expect(path("/library/sections/1/art/1", "/c") == "/library/sections/1/art/1")
+        #expect(path(stock, "/c") == "/c")
+        #expect(path(stock, nil) == stock)
+        #expect(path(nil, nil) == nil)
+    }
+
     @Test func invalidPlaylistWritesSendNothing() async throws {
         let http = FakeHTTP([:])
         let ctx = liveContext(http)

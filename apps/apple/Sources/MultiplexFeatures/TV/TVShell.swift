@@ -35,7 +35,7 @@ public struct TVShell: View {
             settledOn = app.router.destination
         }
         .task(id: app.session?.user.thumb) { photo = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb)) }
-        .environment(\.serverNoticeBottom, app.watch.away == nil || isOnKeyboard ? 0 : noticeBottom)
+        .environment(\.serverNoticeBottom, !app.hasServerNotice || isOnKeyboard ? 0 : noticeBottom)
         // Right of the title block, one press up from the first row. On the search page the keyboard is there.
         .overlay(alignment: isOnKeyboard ? .bottom : .topTrailing) {
             ServerNotice()
@@ -118,7 +118,7 @@ public struct TVShell: View {
                 stack(.allLibraries) { TVLibrariesView() }
             }
             Tab("Downloads", systemImage: "arrow.down.circle.fill", value: TVDestination.downloads) {
-                stack(.downloads) { TVDownloadsView() }
+                stack(.downloads) { TVDownloadsView(entries: app.downloads.entries) { EmptyView() } }
             }
         } header: {
             Text("More")
@@ -221,26 +221,32 @@ private struct TVLibraryRoot: View {
 }
 
 /// What this Apple TV has downloaded, ready to play without the server.
-private struct TVDownloadsView: View {
+struct TVDownloadsView<Controls: View>: View {
+    var title: String?
+    let entries: [DownloadEntry]
+    @ViewBuilder let controls: () -> Controls
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let entries = app.downloads.entries
-        TVGridPage(notice: entries.isEmpty ? .message(Self.empty) : nil) {
+        TVGridPage(title: title, notice: entries.isEmpty ? .message(Self.empty) : nil, resting: entries.first.map(spotlight)) {
+            controls().buttonStyle(TVChipStyle())
+        } trailing: {
+            EmptyView()
+        } content: {
             ForEach(entries) { entry in
                 TVTile(
-                    label: entry.item.detailTitle,
-                    artwork: app.artwork(entry.item.posterPath, width: TVFrame.still, aspect: MultiplexTile.Shape.poster.aspect),
+                    label: [entry.item.detailTitle, entry.item.detailSubtitle].compactMap { $0 }.joined(separator: ", "),
+                    artwork: app.artwork(entry.item.posterPath, width: TVFrame.still, aspect: MultiplexTile.Shape.poster.aspect, from: app.server(of: entry)),
                     shape: .poster,
                     width: TVFrame.columnWidth(),
-                    progress: entry.status.progress,
+                    progress: app.progress(of: entry),
                     caption: TVCaption(title: entry.item.detailTitle, detail: status(entry)),
-                    spotlight: app.spotlight(for: entry.item)
+                    spotlight: spotlight(entry)
                 ) {
-                    if case .completed = entry.status { app.playDownloaded(entry) } else if entry.status.isFailed { app.downloads.retryDownload(key: entry.key) }
+                    if entry.isComplete { app.playDownloaded(entry) } else if entry.status.isFailed { app.downloads.retryDownload(key: entry.key) }
                 }
                 .contextMenu {
-                    if case .completed = entry.status {
+                    if entry.isComplete {
                         Button("Delete Download", systemImage: "trash", role: .destructive) { app.downloads.deleteDownload(key: entry.key) }
                     } else if entry.status.isFailed {
                         Button(entry.status == .removed ? "Download Again" : "Resume Download", systemImage: "arrow.clockwise") { app.downloads.retryDownload(key: entry.key) }
@@ -253,13 +259,18 @@ private struct TVDownloadsView: View {
         }
     }
 
-    private static let empty = "Nothing downloaded. Hold a movie or episode, then choose Download, to watch it here without a connection."
+    private static var empty: String { "Nothing downloaded. Hold a movie or episode, then choose Download, to watch it here without a connection." }
+
+    private func spotlight(_ entry: DownloadEntry) -> TVSpotlight { app.spotlight(for: entry.item, on: app.server(of: entry)) }
 
     private func status(_ entry: DownloadEntry) -> String {
+        switch entry.status {
+        case let .completed(_, byteCount): entry.item.downloadLine(byteCount: byteCount)
         // One line is all there is room for.
-        if entry.status == .removed { return "Removed · Download again" }
-        guard case .completed = entry.status else { return app.standing(of: entry) }
-        return entry.item.episodeCode ?? entry.item.year.map(String.init) ?? "Ready"
+        case .removed: "Removed · Download again"
+        case .failed: "Download failed"
+        case .queued, .preparing, .downloading: app.standing(of: entry)
+        }
     }
 }
 #endif

@@ -102,6 +102,12 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Collections and playlists** in the web app have a page like a film's: the cover, how much is in it and how long that takes, Play, Shuffle for songs, and Share for a collection.
 - **Search in the web app** finds people too, each of them once, with the libraries they are in.
 - **iPhone, iPad and Apple TV**: buttons no longer cut their own word short, posters on iPad start where the page does, and in the TV guide no line runs through the titles and channels go by their name. On Apple TV a list opens on the entry that is chosen.
+- **A playlist of films or episodes on iPhone, iPad and Apple TV** is a list: number, small picture, title, length, and how far you watched. On iPhone and iPad, drag a title by its handle to another place, or take it out from its menu.
+- **The TV guide on iPhone, iPad and Apple TV** is grey, with what is on now lighter. Every channel has a logo you can recognize, with its name and number.
+- **Downloads on iPhone and iPad** are posters, with the size of the file under each. What is still on its way or went wrong has its poster too, with Cancel or Try Again. Apple TV shows the size as well.
+- **Continue Watching on iPad** asks first, as on iPhone: Resume, Start Over or Details. On Apple TV a press opens the title's page with Resume selected, and the remote's Play button plays at once.
+- **Every page on Apple TV** has a picture behind it: that of the selected title, collection, playlist, category or library, or of the album, artist or playlist the page is about.
+- **When your server is off**, a page on iPhone, iPad and Apple TV that has nothing to show says so in its middle, with Try Again.
 - **A film's page in the web app** shows its art as wide as the page, up to the top, instead of in a box.
 - **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at.
 - **Browsing the web app** answers at once: a library, a tab, a film or a show you go back to is there as you left it, with its place and all it had loaded, and is brought up to date behind that. Home notices by itself what you watch on another device. Resting the pointer on a poster or a library in the sidebar gets its page ready.

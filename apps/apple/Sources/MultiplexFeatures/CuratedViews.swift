@@ -4,19 +4,51 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// The page of a collection or a playlist: its cover, Play, and every item in it. Playlists of songs
-/// list as tracks; everything else is a grid. Playlists can be deleted here (their library items stay).
+/// The page of a collection or a playlist: its cover, Play, and every item in it. Playlists list what they
+/// hold, in their order; a collection is a grid. Playlists can be deleted here (their library items stay).
 struct CuratedListView: View {
     let list: CuratedList
     @State private var items = Loadable<[MediaItem]>.loading
     @State private var confirmingDelete = false
     @State private var topInset: CGFloat = 0
+    /// Counts the changes made here, so that nothing read before one is shown after it.
+    @State private var changes = 0
+    /// The last change on its way. They go one after the other, since each names the entry it goes behind.
+    @State private var saving: Task<Bool, Never>?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        Group {
+            if let playlist = list.films { rows(of: playlist) } else { page }
+        }
+        .navigationTitle(list.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if case .playlist = list {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                }
+            }
+        }
+        .task(id: app.readings) { await load() }
+        .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            if case let .playlist(playlist) = list {
+                Button("Delete Playlist", role: .destructive) {
+                    Task {
+                        if await app.delete(playlist) { dismiss() }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The playlist is removed from Plex. The items in it stay in your libraries.")
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: theme.gap * 1.4) {
                 header
@@ -36,27 +68,65 @@ struct CuratedListView: View {
             .background(alignment: .top) { PageBackdrop(path: list.backdropPath, topInset: topInset) }
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
-        .navigationTitle(list.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if case .playlist = list {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                }
-            }
-        }
-        .task(id: app.serverReturns) { await load() }
-        .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            if case let .playlist(playlist) = list {
-                Button("Delete Playlist", role: .destructive) {
-                    Task {
-                        if await app.delete(playlist) { dismiss() }
+    }
+
+    /// A list of the system's, for its way of dragging rows: it scrolls at the edges, and VoiceOver can do it too.
+    private func rows(of playlist: PlexPlaylist) -> some View {
+        let canChange = !playlist.smart && items.value?.contains { $0.playlistItemID != nil } == true
+        return List {
+            Group {
+                header.padding(.bottom, theme.gap)
+                switch items {
+                case .loading:
+                    SkeletonRows(height: theme.gap * 4)
+                case let .failed(problem):
+                    LoadFailure(problem: problem) { Task { await load() } } shapes: { SkeletonRows(height: theme.gap * 4) }
+                case let .loaded(items) where items.isEmpty:
+                    content(items)
+                case let .loaded(items):
+                    let hasStills = items.contains(where: PlaylistPicture.isStill)
+                    ForEach(Array(items.enumerated()), id: \.element.playlistPlace) { offset, item in
+                        PlaylistRow(item: item, number: offset + 1, hasStills: hasStills, remove: canChange ? { remove(at: offset, from: playlist) } : nil)
                     }
+                    .onMove { from, gap in if let index = from.first { move(from: index, toGap: gap, in: playlist) } }
+                    .moveDisabled(!canChange)
+                    // Its menu takes a row out. The system's way would put a red button before every number.
+                    .deleteDisabled(true)
                 }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The playlist is removed from Plex. The items in it stay in your libraries.")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        // Shows the handles.
+        .environment(\.editMode, .constant(canChange ? .active : .inactive))
+    }
+
+    private func move(from index: Int, toGap gap: Int, in playlist: PlexPlaylist) {
+        guard let items = items.value, let move = PlaylistMove(items, from: index, toGap: gap) else { return }
+        show(move.items) { await app.move(move, in: playlist) }
+    }
+
+    private func remove(at index: Int, from playlist: PlexPlaylist) {
+        guard var left = items.value, left.indices.contains(index), let id = left[index].playlistItemID else { return }
+        let item = left.remove(at: index)
+        show(left) { await app.remove(item, id: id, from: playlist) }
+    }
+
+    /// Shows a change at once and sends it. Once one is refused, those behind it are not sent, and the server's
+    /// own order shows again.
+    private func show(_ changed: [MediaItem], save: @escaping () async -> Bool) {
+        withAnimation { items = .loaded(changed) }
+        changes += 1
+        let before = saving
+        saving = Task {
+            if let before, await !before.value { return false }
+            if await save() { return true }
+            await load(afterRefusal: true)
+            saving = nil
+            return false
         }
     }
 
@@ -114,8 +184,8 @@ struct CuratedListView: View {
         }
     }
 
-    private func load() async {
-        let list = list
+    private func load(afterRefusal: Bool = false) async {
+        let list = list, known = changes
         for source in AppModel.Source.order(isEmpty: items.value == nil) {
             let next = Loadable(await app.fetch(from: source) { ctx, server throws(PlexError) in
                 switch list {
@@ -125,6 +195,7 @@ struct CuratedListView: View {
                     try await PlaylistClient.items(ctx, server, playlist: playlist.ratingKey)
                 }
             })
+            guard afterRefusal || known == changes else { return }
             // A failed reload keeps what is already shown.
             if items.value == nil || next.value != nil { items = next }
         }

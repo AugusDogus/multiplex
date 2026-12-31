@@ -5,7 +5,7 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// The page of a collection or a playlist: what it is, Play, and everything in it. The page keeps the
-/// collection's own art, whatever has focus. A playlist of songs lists them, with its cover beside them.
+/// list's own picture, whatever has focus. A playlist lists what it holds, in its order.
 struct TVCuratedPage: View {
     let list: CuratedList
     @State private var items = Loadable<[MediaItem]>.loading
@@ -13,19 +13,14 @@ struct TVCuratedPage: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    private var isMusic: Bool {
-        if case let .playlist(playlist) = list { playlist.kind == .audio } else { false }
-    }
-
     var body: some View {
         TVPage(resting: spotlight, isPinned: true) { _ in
-            if isMusic { TVCover(path: list.coverPath) }
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.gap * 1.5) {
                     VStack(alignment: .leading, spacing: theme.gap) {
                         TVTitleBlock(spotlight: spotlight)
-                            .frame(height: TVFrame.shelfTop + TVFrame.gap - TVFrame.inset / 2, alignment: .bottomLeading)
-                            .padding(.top, TVFrame.inset / 2)
+                            .frame(minHeight: TVFrame.shelfTop + TVFrame.gap - TVFrame.inset, alignment: .topLeading)
+                            .padding(.top, TVFrame.inset)
                         TVListActions(list: PlayList(items.value ?? []), isLoading: items.isLoading) {
                             if case .playlist = list {
                                 Button("Delete Playlist", systemImage: "trash") { confirmingDelete = true }
@@ -39,7 +34,7 @@ struct TVCuratedPage: View {
             }
             .scrollIndicators(.hidden)
         }
-        .task(id: app.serverReturns) { await load() }
+        .task(id: app.readings) { await load() }
         .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if case let .playlist(playlist) = list {
                 Button("Delete Playlist", role: .destructive) {
@@ -60,7 +55,7 @@ struct TVCuratedPage: View {
             title: list.title,
             facts: items.value.map { [PlayList($0).summary] } ?? [],
             summary: summary,
-            backdrop: app.artwork(list.backdropPath, width: TVFrame.screenWidth, aspect: MultiplexTokens.Primitive.tileStill)
+            backdrop: app.backdrop(list.backdropPath ?? list.coverPath)
         )
     }
 
@@ -78,8 +73,8 @@ struct TVCuratedPage: View {
                 .focusable()
                 .focusEffectDisabled()
                 .padding(.leading, TVFrame.inset)
-        case let .loaded(items) where items.contains { $0.type == "track" }:
-            TVTrackList(tracks: items, showsArtist: true)
+        case let .loaded(items) where list.films != nil || items.contains { $0.type == "track" }:
+            TVTrackList(tracks: items, isPlaylist: true)
         case let .loaded(items):
             let shape = items.first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
             let columns = shape.aspect.ratio > 1.2 ? 4 : TVFrame.gridColumns

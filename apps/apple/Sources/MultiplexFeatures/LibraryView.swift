@@ -13,7 +13,7 @@ struct LibraryView: View {
         let ref = app.currentLibrary
         Group {
             if ref == .downloads {
-                DownloadsView(embedded: true)
+                DownloadsView()
                     .safeAreaInset(edge: .top, spacing: 0) { LibraryHeader(title: "Downloads", subtitle: "On this device") }
             } else if let ref, let server = app.servers.first(where: { $0.machineIdentifier == ref.server }) {
                 if server.machineIdentifier != app.server?.machineIdentifier {
@@ -37,7 +37,9 @@ struct LibraryView: View {
 
     @ViewBuilder private var noLibraries: some View {
         // Nobody can say what a server has that is away.
-        if app.watch.away != nil || app.serverLibraries.contains(where: { $0.load == .loading }) {
+        if app.watch.away != nil {
+            PageFailure(problem: nil) { app.viewerAsks() }
+        } else if app.serverLibraries.contains(where: { $0.load == .loading }) {
             SkeletonGrid().padding(.top, theme.gap)
         } else if app.isServerInUse, let server = app.server {
             Text("No libraries could be listed on \(server.name). Stop what is playing, or leave the room, to browse your other servers.")
@@ -220,7 +222,7 @@ private struct SectionView: View {
         case .loading:
             skeleton()
         case let .failed(problem):
-            LoadFailure(problem: problem) { Task { await model?.load(tab) } } shapes: { skeleton() }
+            PageFailure(problem: problem) { Task { await model?.load(tab) } }
         case let .loaded(value) where isEmpty(value):
             Text(tab.emptyMessage)
                 .font(theme.font(.overline))

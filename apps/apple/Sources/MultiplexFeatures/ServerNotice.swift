@@ -11,7 +11,7 @@ struct ServerNotice: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        if let state = app.watch.away {
+        if app.hasServerNotice, let state = app.watch.away {
             VStack(alignment: .leading, spacing: theme.gap / 2) {
                 VStack(alignment: .leading, spacing: theme.gap / 4) {
                     heading(state)

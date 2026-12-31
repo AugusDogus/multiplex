@@ -9,7 +9,7 @@ public struct LiveTVView: View {
     let embedded: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     public init(embedded: Bool = false) {
         self.embedded = embedded
@@ -27,7 +27,9 @@ public struct LiveTVView: View {
 
     private var content: some View {
         Group {
-            if app.channels.isEmpty, !app.isLineupKnown || app.watch.away != nil {
+            if app.channels.isEmpty, app.watch.away != nil {
+                ScrollView { PageFailure(problem: nil) { app.viewerAsks() } }
+            } else if app.channels.isEmpty, !app.isLineupKnown {
                 ScrollView { SkeletonRows(height: theme.gap * 3).padding(.top, theme.gap) }
             } else if app.channels.isEmpty {
                 Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
@@ -62,8 +64,10 @@ public struct LiveTVView: View {
         return GeometryReader { proxy in
             let isNarrow = proxy.size.width < proxy.size.height
             let hours = AppModel.guideSlots * MultiplexTokens.Primitive.epgSlotMinutes / Self.hour
-            // A share of a phone; on wider screens no more than a logo and a name take.
-            let channelWidth = min(proxy.size.width * CGFloat(MultiplexTokens.Primitive.epgChannelColumnPct / 100), theme.gap * Self.widestChannel)
+            // A phone puts the name under the logo; wider screens have room for it beside.
+            let isStacked = isNarrow && sizeClass == .compact
+            let logoWidth = theme.gap * (isStacked ? 5 : 4.5)
+            let channelWidth = logoWidth + theme.gap * (isStacked ? 1 : 7.5)
             let available = proxy.size.width - theme.edgeInset * 2 - channelWidth
             let grid = Grid(
                 start: start,
@@ -71,7 +75,11 @@ public struct LiveTVView: View {
                 // A phone shows an hour and a half at a time; wider screens show the whole window.
                 hourWidth: isNarrow ? available / 1.5 : available / CGFloat(hours),
                 channelWidth: channelWidth,
-                rowHeight: max(theme.vh(MultiplexTokens.Primitive.epgRowHeightVh), theme.gap * 3),
+                logoWidth: logoWidth,
+                isStacked: isStacked,
+                rowHeight: isStacked
+                    ? logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap * 2.75
+                    : max(theme.vh(MultiplexTokens.Primitive.epgRowHeightVh), logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap / 2),
                 headerHeight: theme.gap * 2
             )
             ScrollView {
@@ -92,14 +100,15 @@ public struct LiveTVView: View {
     }
 
     private nonisolated static let hour = 60
-    /// The channel column's widest, in gaps.
-    private static let widestChannel: CGFloat = 10
 
     private struct Grid {
         let start: Date
         let hours: Int
         let hourWidth: CGFloat
         let channelWidth: CGFloat
+        let logoWidth: CGFloat
+        /// Whether a channel's name stands under its logo.
+        let isStacked: Bool
         let rowHeight: CGFloat
         let headerHeight: CGFloat
 
@@ -124,33 +133,28 @@ public struct LiveTVView: View {
                 .accessibilityLabel("Now \(now.formatted(date: .omitted, time: .shortened))")
             ForEach(app.channels) { channel in
                 Button { Task { await app.tune(channel) } } label: {
-                    VStack(alignment: .leading, spacing: theme.gap / 8) {
-                        // The number stands beside the logo, so that the name has two lines.
-                        HStack(spacing: theme.gap / 4) {
-                            if channel.thumb != nil {
-                                Picture(url: app.artwork(channel.thumb, width: grid.rowHeight * displayScale, aspect: MultiplexTokens.Primitive.tileAlbum)) {
-                                    $0.resizable().scaledToFit()
-                                } placeholder: {
-                                    Color.clear
-                                }
-                                .frame(width: theme.gap * 1.2, height: theme.gap * 1.2, alignment: .leading)
-                                .accessibilityHidden(true)
-                            }
-                            if let number = channel.vcn {
+                    let layout = grid.isStacked
+                        ? AnyLayout(VStackLayout(spacing: theme.gap / 4))
+                        : AnyLayout(HStackLayout(spacing: theme.gap / 2))
+                    layout {
+                        ChannelLogo(channel: channel, width: grid.logoWidth)
+                        VStack(alignment: grid.isStacked ? .center : .leading, spacing: 0) {
+                            Text(channel.displayName)
+                                .font(theme.fineFont.weight(.medium))
+                                .foregroundStyle(theme.palette.textPrimary.color)
+                            if let number = channel.vcn, number != channel.displayName {
                                 Text(number)
-                                    .font(theme.fineFont)
+                                    .font(theme.fineFont.monospacedDigit())
                                     .foregroundStyle(theme.palette.textSecondary.color)
-                                    .lineLimit(1)
                             }
                         }
-                        Text(channel.displayName)
-                            .font(theme.fineFont.weight(.medium))
-                            .foregroundStyle(theme.palette.textPrimary.color)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
+                        .lineLimit(1)
+                        // Under a logo there is a little less room than most names take.
+                        .minimumScaleFactor(theme.dynamicTypeSize.isAccessibilitySize ? 0.5 : grid.isStacked ? 0.8 : 1)
+                        .frame(maxWidth: .infinity, alignment: grid.isStacked ? .center : .leading)
                     }
                     .padding(.horizontal, theme.gap / 2)
-                    .frame(width: grid.channelWidth, height: grid.rowHeight, alignment: .leading)
+                    .frame(width: grid.channelWidth, height: grid.rowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -174,15 +178,13 @@ public struct LiveTVView: View {
                         .frame(width: grid.hourWidth, height: grid.headerHeight, alignment: .leading)
                 }
             }
-            ForEach(Array(app.channels.enumerated()), id: \.element.id) { row, channel in
-                programRow(grid, channel: channel, row: row, now: now)
-            }
+            ForEach(app.channels) { programRow(grid, channel: $0, now: now) }
         }
         .frame(width: grid.width, alignment: .leading)
         .padding(.bottom, theme.gap / 4)
     }
 
-    private func programRow(_ grid: Grid, channel: LiveChannel, row: Int, now: Date) -> some View {
+    private func programRow(_ grid: Grid, channel: LiveChannel, now: Date) -> some View {
         let cells = EpgGuide.row(app.guide, channel: channel.id, start: grid.start, slots: grid.hours, slotMinutes: Self.hour)
         return ZStack(alignment: .leading) {
             if cells.isEmpty, app.guide.isEmpty, app.watch.away != nil {
@@ -193,10 +195,10 @@ public struct LiveTVView: View {
                     .foregroundStyle(theme.palette.textSecondary.color)
                     .padding(.leading, theme.gap / 2)
             }
-            ForEach(Array(cells.enumerated()), id: \.element.airing.id) { column, cell in
+            ForEach(cells, id: \.airing.id) { cell in
                 let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
                 let isOn = cell.airing.isOn(at: now)
-                let fill = tint(row + column).opacity(isOn ? 0.5 : 0.25)
+                let fill = theme.palette.textPrimary.color.opacity(isOn ? 0.18 : 0.08)
                 Button { Task { await app.watch(cell.airing) } } label: {
                     let code = cell.airing.item.episodeCode
                     VStack(alignment: .leading, spacing: 0) {
@@ -232,13 +234,6 @@ public struct LiveTVView: View {
             }
         }
         .frame(width: grid.width, height: grid.rowHeight, alignment: .leading)
-    }
-
-    /// Neighbouring programs take different colors, so their edges read at a glance.
-    private func tint(_ index: Int) -> Color {
-        let palette = theme.palette
-        let colors = [palette.host, palette.syncActive, palette.warning, palette.live]
-        return colors[index % colors.count].color
     }
 
     private func nowLine(at offset: CGFloat) -> some View {

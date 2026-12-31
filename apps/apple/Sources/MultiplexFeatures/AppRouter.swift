@@ -46,6 +46,11 @@ enum CuratedList: Hashable, Sendable {
         }
     }
 
+    /// The playlist, when it holds films and episodes. Those list as rows.
+    var films: PlexPlaylist? {
+        if case let .playlist(playlist) = self, playlist.kind == .video { playlist } else { nil }
+    }
+
     /// What its cover shows until there is one.
     var symbol: String {
         switch self {

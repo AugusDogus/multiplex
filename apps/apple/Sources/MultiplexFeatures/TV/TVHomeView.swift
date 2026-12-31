@@ -15,14 +15,20 @@ struct TVHomeView: View {
 
     var body: some View {
         // Only a server that answers can say that it has nothing.
-        let isWaiting = isEmpty && (!app.hasHomeAnswered || app.watch.away != nil)
-        TVShelfPage(resting: isWaiting ? TVSpotlight(title: app.server?.name ?? "Home") : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) }) {
+        let isAway = isEmpty && app.watch.away != nil
+        let isWaiting = isEmpty && !app.hasHomeAnswered && !isAway
+        TVShelfPage(
+            resting: isWaiting ? TVSpotlight(title: app.server?.name ?? "Home") : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) },
+            failure: isAway ? PageFailure(problem: nil) { app.viewerAsks() } : nil
+        ) {
             if !app.room.rooms.isEmpty {
                 TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
             }
             if !app.continueWatching.isEmpty {
                 TVShelf("Continue Watching", items: app.continueWatching) { item in
-                    TVItemTile(item: item, shape: .still, action: { resume(item) })
+                    TVItemTile(item: item, shape: .still)
+                        // Its own page is where a press leads. Music that plays has the button to itself.
+                        .onPlayPauseCommand(perform: app.player.current == nil ? { play(item) } : nil)
                 }
             }
             if !app.watchlist.isEmpty {
@@ -58,8 +64,10 @@ struct TVHomeView: View {
         )
     }
 
-    private func resume(_ item: MediaItem) {
-        if item.playable == nil { app.open(item) } else { app.play(item) }
+    private func play(_ item: MediaItem) {
+        Task {
+            if let target = await app.playTarget(for: item) { app.play(target.episode, episodeQueue: target.season) }
+        }
     }
 
     private func openGuide() {

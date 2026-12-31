@@ -74,6 +74,31 @@ public struct PlexPlaylist: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// An entry of a playlist put in another place.
+public struct PlaylistMove: Sendable, Equatable {
+    public let id: Int
+    /// The entry it goes behind; `nil` puts it first.
+    public let after: Int?
+    /// The playlist once it is there.
+    public let items: [MediaItem]
+
+    /// - Parameter gap: The space it is dropped in, counted while it is still in its old place.
+    /// - Returns: `nil` when it stays where it is, or when the server gave no number to move it by.
+    public init?(_ items: [MediaItem], from index: Int, toGap gap: Int) {
+        guard items.indices.contains(index), (0...items.count).contains(gap), gap != index, gap != index + 1,
+              let id = items[index].playlistItemID
+        else { return nil }
+        var moved = items
+        let item = moved.remove(at: index)
+        let place = gap > index ? gap - 1 : gap
+        if place > 0, moved[place - 1].playlistItemID == nil { return nil }
+        after = place > 0 ? moved[place - 1].playlistItemID : nil
+        moved.insert(item, at: place)
+        self.id = id
+        self.items = moved
+    }
+}
+
 /// Plex Media Server playlists over a verified endpoint (`/playlists`).
 public enum PlaylistClient {
     private struct Playlists: Decodable {
@@ -170,6 +195,39 @@ public enum PlaylistClient {
             operation: op
         )
         _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
+    }
+
+    /// Puts an entry in another place (`PUT /playlists/{ratingKey}/items/{id}/move?after=...`).
+    public static func move(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        playlist ratingKey: String,
+        _ move: PlaylistMove
+    ) async throws(PlexError) {
+        let op = "Move an item in playlist \(ratingKey)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists/\(PlexURL.encodePathSegment(ratingKey))/items/\(move.id)/move",
+            items: move.after.map { [("after", String($0))] } ?? [],
+            operation: op
+        )
+        _ = try await ctx.send(op, .put, url: url, token: server.accessToken)
+    }
+
+    /// Takes an entry out (`DELETE /playlists/{ratingKey}/items/{id}`). The title stays in its library.
+    public static func remove(
+        _ ctx: PlexContext,
+        _ server: VerifiedServer,
+        playlist ratingKey: String,
+        item id: Int
+    ) async throws(PlexError) {
+        let op = "Remove an item from playlist \(ratingKey)"
+        let url = try PlexURL.server(
+            server.uri,
+            key: "/playlists/\(PlexURL.encodePathSegment(ratingKey))/items/\(id)",
+            operation: op
+        )
+        _ = try await ctx.send(op, .delete, url: url, token: server.accessToken)
     }
 
     /// Deletes a playlist (`DELETE /playlists/{ratingKey}`). Library items are untouched.

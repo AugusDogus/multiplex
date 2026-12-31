@@ -41,6 +41,7 @@ public struct MultiplexTile: View {
 
     let title: String
     let subtitle: String?
+    let subtitleLines: Int
     let artwork: URL?
     let shape: Shape
     let progress: Double?
@@ -60,6 +61,7 @@ public struct MultiplexTile: View {
     public init(
         title: String,
         subtitle: String? = nil,
+        subtitleLines: Int = 1,
         artwork: URL?,
         shape: Shape,
         progress: Double? = nil,
@@ -70,6 +72,7 @@ public struct MultiplexTile: View {
     ) {
         self.title = title
         self.subtitle = subtitle
+        self.subtitleLines = subtitleLines
         self.artwork = artwork
         self.shape = shape
         self.progress = progress
@@ -111,7 +114,8 @@ public struct MultiplexTile: View {
                     Text(subtitle)
                         .font(isCompact ? theme.fineFont : theme.font(.overline))
                         .foregroundStyle(theme.palette.textSecondary.color)
-                        .lineLimit(1)
+                        .lineLimit(subtitleLines)
+                        .multilineTextAlignment(.leading)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

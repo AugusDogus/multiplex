@@ -49,7 +49,7 @@ struct SearchView: View {
                         .padding(theme.gap * 2)
                         .accessibilityLabel("Searching media")
                 case let .failed(problem):
-                    LoadFailure(problem: problem.after("The search did not work.")) { Task { await search() } } shapes: { SkeletonRows() }
+                    PageFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sectionsAbovePeople) { section(of: $0) }
