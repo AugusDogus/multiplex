@@ -1,21 +1,12 @@
 import {
-  Bookmark,
-  BookmarkCheck,
   Check,
-  EyeOff,
-  FileText,
   Film,
   ImageIcon,
-  Info,
-  ListEnd,
-  ListPlus,
-  ListStart,
   type LucideIcon,
   MoreHorizontal,
   Music,
   Play,
   Radio,
-  Trash2,
   Users,
 } from "lucide-react";
 import { memo, type MouseEvent, useState } from "react";
@@ -24,15 +15,15 @@ import { posterSize } from "~/app/itemPictures";
 import { useNearViewport } from "~/app/nearViewport";
 import { useServerPicture } from "~/app/serverImages";
 import { useRest } from "~/app/useRest";
-import type { QueueEnd } from "~/client/playQueue";
 import { Button } from "~/components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
+import { Menu, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { cn } from "~/lib/utils";
 import { MediaProgressBar } from "./MediaProgressBar";
+import { type TitleActions, TitleMenuItems } from "./TitleMenu";
 
 export type PosterCardShape = "poster" | "square" | "photo" | "channel";
 
-export interface MediaPosterCardProps {
+export interface MediaPosterCardProps extends TitleActions {
   readonly title: string;
   readonly subtitle?: string | undefined;
   readonly thumb?: string | undefined;
@@ -48,17 +39,6 @@ export interface MediaPosterCardProps {
   /** A mouse rests on it, or the keyboard stays on it: it may be opened next. */
   readonly onRest?: (() => void) | undefined;
   readonly onNavigateClick?: ((event: MouseEvent) => void) | undefined;
-  readonly onPlay?: (() => void) | undefined;
-  readonly onWatchTogether?: (() => void) | undefined;
-  readonly onMarkWatched?: (() => void) | undefined;
-  readonly onMarkUnwatched?: (() => void) | undefined;
-  readonly onToggleWatchlist?: (() => void) | undefined;
-  readonly onWatchlist?: boolean | undefined;
-  readonly onAddToPlaylist?: (() => void) | undefined;
-  readonly onGetInfo?: (() => void) | undefined;
-  /** Adds it to the music that plays. */
-  readonly onQueue?: ((end: QueueEnd) => void) | undefined;
-  readonly onRemoveFromContinueWatching?: (() => void) | undefined;
 }
 
 /** Artwork fills the tile's width, so a grid can size the tile to its column. */
@@ -154,17 +134,9 @@ export function MediaPosterCard({
   onOpen,
   onRest,
   onNavigateClick,
-  onPlay,
-  onWatchTogether,
-  onMarkWatched,
-  onMarkUnwatched,
-  onToggleWatchlist,
-  onWatchlist,
-  onAddToPlaylist,
-  onGetInfo,
-  onQueue,
-  onRemoveFromContinueWatching,
+  ...actions
 }: MediaPosterCardProps) {
+  const { onPlay, onWatchTogether } = actions;
   // Off-screen cards keep their title and link but load no artwork and mount no menu.
   const [tile, near] = useNearViewport<HTMLDivElement>();
   const picture = useServerPicture(thumb, posterSize.width, posterSize.height, near);
@@ -178,19 +150,7 @@ export function MediaPosterCard({
   const progressPercent =
     progress !== undefined && progress > 0 ? Math.min(progress * 100, 100) : 0;
   const showWatched = watched && progressPercent === 0;
-  const hasMenu =
-    near &&
-    Boolean(
-      onWatchTogether ||
-      onRemoveFromContinueWatching ||
-      onPlay ||
-      onMarkWatched ||
-      onMarkUnwatched ||
-      onToggleWatchlist ||
-      onAddToPlaylist ||
-      onGetInfo ||
-      onQueue,
-    );
+  const hasMenu = near && Object.values(actions).some((action) => typeof action === "function");
 
   const openAriaLabel = subtitle ? `${title}, ${subtitle}` : `View details for ${title}`;
 
@@ -359,81 +319,14 @@ export function MediaPosterCard({
                 <MoreHorizontal />
               </MenuTrigger>
               <MenuPopup align="end">
-                {onPlay ? (
-                  <MenuItem onClick={onPlay}>
-                    <Play />
-                    Play
-                  </MenuItem>
-                ) : null}
-                {onWatchTogether ? (
-                  <MenuItem onClick={onWatchTogether}>
-                    <Users />
-                    Watch Together
-                  </MenuItem>
-                ) : null}
-                {onQueue ? (
-                  <>
-                    <MenuItem onClick={() => onQueue("Next")}>
-                      <ListStart />
-                      Play Next
-                    </MenuItem>
-                    <MenuItem onClick={() => onQueue("Last")}>
-                      <ListEnd />
-                      Add to Queue
-                    </MenuItem>
-                  </>
-                ) : null}
-                {onMarkWatched ? (
-                  <MenuItem onClick={onMarkWatched}>
-                    <Check />
-                    Mark Watched
-                  </MenuItem>
-                ) : null}
-                {onMarkUnwatched ? (
-                  <MenuItem onClick={onMarkUnwatched}>
-                    <EyeOff />
-                    Mark Unwatched
-                  </MenuItem>
-                ) : null}
-                {onToggleWatchlist ? (
-                  <MenuItem onClick={onToggleWatchlist}>
-                    {onWatchlist ? <BookmarkCheck /> : <Bookmark />}
-                    {onWatchlist ? "Remove from Watchlist" : "Add to Watchlist"}
-                  </MenuItem>
-                ) : null}
-                {onAddToPlaylist ? (
-                  <MenuItem onClick={onAddToPlaylist}>
-                    <ListPlus />
-                    Add to Playlist
-                  </MenuItem>
-                ) : null}
-                <MenuSeparator />
-                <MenuItem onClick={onOpen}>
-                  <Info />
-                  Details
-                </MenuItem>
-                {onGetInfo ? (
-                  <MenuItem onClick={onGetInfo}>
-                    <FileText />
-                    Get Info
-                  </MenuItem>
-                ) : null}
-                {onRemoveFromContinueWatching ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem variant="destructive" onClick={onRemoveFromContinueWatching}>
-                      <Trash2 />
-                      Remove from Continue Watching
-                    </MenuItem>
-                  </>
-                ) : null}
+                <TitleMenuItems {...actions} onOpen={onOpen} />
               </MenuPopup>
             </Menu>
           </div>
         ) : null}
 
         {near && onPlay ? (
-          <div className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-md bg-black/60 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:flex">
+          <div className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-md bg-black/60 opacity-0 transition-opacity duration-200 group-hover:opacity-100 md:pointer-fine:flex">
             <Button
               type="button"
               variant="secondary"

@@ -129,6 +129,28 @@ export function SongsSkelly(props: {
   );
 }
 
+/** The rows of a playlist of films or episodes. */
+export function PlaylistSkelly(props: {
+  readonly count: number | undefined;
+  readonly label: string;
+}) {
+  return (
+    <Shimmer label={props.label}>
+      {several(within(props.count, 14, 8), (index) => (
+        <div key={index} className="flex items-center gap-3 px-2 py-1.5">
+          <Bone className="size-4" />
+          <Bone className="aspect-2/3 w-10 sm:w-12" />
+          <div className="flex flex-1 flex-col gap-2">
+            <Bone className={cn("h-4", ["w-48", "w-36", "w-56"][index % 3])} />
+            <Bone className="h-3 w-16" />
+          </div>
+          <Bone className="hidden h-4 w-12 sm:block" />
+        </div>
+      ))}
+    </Shimmer>
+  );
+}
+
 /** What a show, a season, an album or an artist holds, in the shape it will have. */
 export function ChildrenSkelly(props: { readonly of: MediaItem; readonly label: string }) {
   const { of: item, label } = props;

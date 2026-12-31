@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Unreached } from "./openAccount";
 import { otherServer, ReachBanner, ReachPage, ReachWords } from "./Reach";
 import type { Reaching } from "./reconnect";
+import type { Lack } from "./serverWatch";
 
 const actions = {
   onTryAgain: () => {},
@@ -86,7 +87,7 @@ describe("the page of a server that does not answer", () => {
   });
 });
 
-const banner = (state: Reaching<Unreached>, lacks = false, kind: "Home" | "Page" = "Home") =>
+const banner = (state: Reaching<Unreached>, lacks?: Lack, kind: "Home" | "Page" = "Home") =>
   renderToStaticMarkup(
     <ReachBanner state={state} waiting={waiting} lacks={lacks} actions={{ kind, ...actions }} />,
   );
@@ -99,11 +100,11 @@ test("over what was here last time a banner says the same, once there is somethi
   expect(shown).toContain("Open Cabin");
   expect(shown).not.toContain("Sign Out");
   // Said once: a page that has nothing does not say it again.
-  expect(banner(failed("Server"), true)).toContain(
+  expect(banner(failed("Server"), "Part")).toContain(
     "What is missing here comes as soon as it is back.",
   );
   // A page of a server that was only visited does not move Home.
-  const visited = banner(failed("ServerError"), false, "Page");
+  const visited = banner(failed("ServerError"), undefined, "Page");
   expect(visited).toContain("It may still be starting.");
   expect(visited).toContain("Try Again");
   expect(visited).not.toMatch(/Choose Server|Open Cabin/);

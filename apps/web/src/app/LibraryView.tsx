@@ -1,5 +1,5 @@
 import { Effect, Result } from "effect";
-import { ArrowLeft, Check, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Pencil, Trash2, X } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { BrowseQuery, type BrowseType, type BrowseValue, LibraryPivot } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
@@ -27,9 +27,9 @@ import { InAppLink } from "./inAppLink";
 import { useKept, useStored } from "./kept";
 import { GridSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
-import { RowsSkelly, SongsSkelly } from "./pageSkeletons";
+import { PlaylistSkelly, RowsSkelly, SongsSkelly } from "./pageSkeletons";
 import { HiddenHeading } from "./PageTitle";
-import { PlaylistEditor } from "./PlaylistEditor";
+import { type PlaylistEdits, PlaylistList, PlaylistName, usePlaylistEdits } from "./PlaylistList";
 import { type ListAbout, ListHeader } from "./ListHeader";
 import { Route } from "./router";
 import { runResult } from "./run";
@@ -300,8 +300,11 @@ const Quiet = ({ children }: { readonly children: string }) => (
 function Recommended(props: SectionProps & { readonly onOpenHub: (hub: HubPage) => void }) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useKept(usePageCache().hubs, library.section.key, () =>
-    client.sectionHubs(server, library.section.key),
+  const { state, retry } = useKept(
+    usePageCache().hubs,
+    library.section.key,
+    () => client.sectionHubs(server, library.section.key),
+    "All",
   );
   if (state.kind === "Loading")
     return (
@@ -406,8 +409,11 @@ function Collections(props: SectionProps & { readonly onOpen: (collection: Colle
   const hrefOf = useServerHref();
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useKept(usePageCache().collections, library.section.key, () =>
-    client.collections(server, library.section.key),
+  const { state, retry } = useKept(
+    usePageCache().collections,
+    library.section.key,
+    () => client.collections(server, library.section.key),
+    "All",
   );
   if (state.kind === "Loading")
     return (
@@ -452,8 +458,11 @@ function LibraryPlaylists(props: SectionProps & { readonly onOpen: (playlist: Pl
   const { client, server, library } = props;
   const title = sectionTitle(library);
   const hrefOf = useServerHref();
-  const { state, retry } = useKept(usePageCache().playlists, everyPlaylist, () =>
-    client.playlists(server),
+  const { state, retry } = useKept(
+    usePageCache().playlists,
+    everyPlaylist,
+    () => client.playlists(server),
+    "All",
   );
   if (state.kind === "Loading")
     return (
@@ -501,8 +510,11 @@ function Categories(
 ) {
   const { client, server, library } = props;
   const title = sectionTitle(library);
-  const { state, retry } = useKept(usePageCache().categories, library.section.key, () =>
-    client.categories(server, library.section.key),
+  const { state, retry } = useKept(
+    usePageCache().categories,
+    library.section.key,
+    () => client.categories(server, library.section.key),
+    "All",
   );
   if (state.kind === "Loading")
     return (
@@ -635,6 +647,9 @@ type Deleting =
   | { readonly kind: "Deleting" }
   | { readonly kind: "Failed"; readonly problem: Problem };
 
+/** Films and episodes are rows that say what each is; songs have a list of their own. */
+const isFilmed = (playlist: Playlist) => playlist.playlistType === "video";
+
 /** Everything in one collection or playlist. */
 export function ListView(
   props: ItemActions & {
@@ -647,6 +662,8 @@ export function ListView(
     readonly onBack: () => void;
     readonly onDeleted?: (playlist: Playlist) => void;
     readonly onRenamed?: (title: string) => void;
+    /** Its titles were moved or removed: with why, when that did not work. */
+    readonly onEdited?: (problem: Problem | undefined) => void;
     /** What is in it, once that is known. */
     readonly onLoaded?: (items: readonly MediaItem[]) => void;
   },
@@ -665,6 +682,7 @@ export function ListView(
       list.kind === "Collection"
         ? client.collectionItems(server, ratingKey)
         : client.playlistItems(server, ratingKey),
+    "All",
   );
 
   const known = useCollectionAbout(
@@ -673,6 +691,19 @@ export function ListView(
     list,
     state.kind === "Loaded" ? state.value : undefined,
   );
+
+  // A smart playlist fills and orders itself.
+  const changeable =
+    list.kind === "Playlist" && list.playlist.smart !== true && state.kind === "Loaded"
+      ? list.playlist
+      : undefined;
+  const edits = usePlaylistEdits({
+    client,
+    server,
+    playlist: changeable,
+    items: state.kind === "Loaded" ? state.value : [],
+    onEdited: props.onEdited,
+  });
 
   const onLoaded = useRef(props.onLoaded);
   onLoaded.current = props.onLoaded;
@@ -697,24 +728,25 @@ export function ListView(
       shape={props.shape}
       items={state.kind === "Loaded" ? { kind: "Loaded", items: state.value } : state}
       deleting={deleting}
+      edits={edits}
       editor={
-        // A smart playlist fills and orders itself.
-        list.kind === "Playlist" && list.playlist.smart !== true && state.kind === "Loaded"
-          ? {
+        changeable === undefined
+          ? undefined
+          : {
               isOpen: isEditing,
               onToggle: () => setEditing(!isEditing),
-              content: (
-                <PlaylistEditor
+              name: (
+                <PlaylistName
                   client={client}
                   server={server}
-                  playlist={list.playlist}
-                  items={state.value}
-                  onMoved={(items, saved) => cache.playlistMoved(ratingKey, items, saved)}
-                  onRenamed={props.onRenamed}
+                  playlist={changeable}
+                  onRenamed={(title) => {
+                    if (isFilmed(changeable)) setEditing(false);
+                    props.onRenamed?.(title);
+                  }}
                 />
               ),
             }
-          : undefined
       }
       {...(props.heading === undefined ? {} : { heading: props.heading })}
       onBack={props.onBack}
@@ -737,9 +769,11 @@ export function ListBody(
     readonly shape: GridShape;
     readonly items: ListItems;
     readonly deleting: Deleting;
-    /** Renaming and reordering, for a list that can be changed. */
+    /** Moving and removing, for a list that can be changed. */
+    readonly edits?: PlaylistEdits | undefined;
+    /** Its name as a field. While it is open, songs and photos can be moved and removed too. */
     readonly editor?:
-      | { readonly isOpen: boolean; readonly onToggle: () => void; readonly content: ReactNode }
+      | { readonly isOpen: boolean; readonly onToggle: () => void; readonly name: ReactNode }
       | undefined;
     readonly heading?: "h1" | "h2";
     readonly onBack: () => void;
@@ -749,6 +783,8 @@ export function ListBody(
   },
 ) {
   const { list, items, deleting, editor, onPlay, heading = "h2" } = props;
+  const listsFilms = list.kind === "Playlist" && isFilmed(list.playlist);
+  const [toOpen, toClose] = listsFilms ? ["Rename", "Cancel"] : ["Edit", "Done"];
   const listsSongs = list.kind === "Playlist" && list.playlist.playlistType === "audio";
   const loaded = items.kind === "Loaded" ? items.items : undefined;
   const about = listAbout(list, props.server, loaded ?? []);
@@ -779,12 +815,12 @@ export function ListBody(
             variant="outline"
             size="lg"
             className={worded}
-            title={editor.isOpen ? "Done" : "Edit"}
+            title={editor.isOpen ? toClose : toOpen}
             aria-expanded={editor.isOpen}
             onClick={editor.onToggle}
           >
-            {editor.isOpen ? <Check /> : <Pencil />}
-            <span className={words}>{editor.isOpen ? "Done" : "Edit"}</span>
+            {!editor.isOpen ? <Pencil /> : listsFilms ? <X /> : <Check />}
+            <span className={words}>{editor.isOpen ? toClose : toOpen}</span>
           </Button>
         )}
         {list.kind === "Playlist" ? (
@@ -817,8 +853,10 @@ export function ListBody(
 
       {deleting.kind === "Failed" ? <ProblemText problem={deleting.problem} /> : null}
 
-      {editor?.isOpen === true ? (
-        editor.content
+      {editor?.isOpen === true ? editor.name : null}
+
+      {items.kind === "Loading" && listsFilms ? (
+        <PlaylistSkelly count={list.playlist.leafCount} label={`Loading ${title}`} />
       ) : items.kind === "Loading" && listsSongs ? (
         <SongsSkelly
           count={list.kind === "Playlist" ? list.playlist.leafCount : undefined}
@@ -830,6 +868,15 @@ export function ListBody(
         <LoadFailed what={title} problem={items.problem} onRetry={props.onRetry} />
       ) : items.items.length === 0 ? (
         <p className="text-muted-foreground text-sm">{title} is empty.</p>
+      ) : listsFilms || editor?.isOpen === true ? (
+        <PlaylistList
+          title={title}
+          items={items.items}
+          edits={props.edits}
+          onSelect={props.onSelect}
+          onPlay={onPlay}
+          onWatchTogether={props.onWatchTogether}
+        />
       ) : listsSongs ? (
         <TrackList
           of="Playlist"

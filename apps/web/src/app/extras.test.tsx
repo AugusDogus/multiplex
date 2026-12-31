@@ -360,15 +360,53 @@ describe("Library tabs", () => {
     expect(failed).toMatch(/<details[^>]*><summary.*Technical details.*HTTP 500/);
   });
 
-  test("a playlist that can be changed has Edit, which puts its content in place of the titles", () => {
-    expect(body(friday)).not.toContain(">Edit<");
-    const editor = { isOpen: false, onToggle: noop, content: <p>Move them here</p> };
-    const closed = body(friday, { editor });
+  test("a playlist of films is a list, which can be changed only when it is the viewer's to change", () => {
+    const films = [
+      movie("101", { playlistItemID: 1, year: 2010, duration: 888_000, viewOffset: 60_000 }),
+      movie("102", {
+        playlistItemID: 2,
+        type: "episode",
+        title: "Pilot",
+        grandparentTitle: "Harbor",
+        parentIndex: 1,
+        index: 2,
+        viewCount: 1,
+      }),
+    ];
+    const items = { kind: "Loaded", items: films } as const;
+    const smart = body(friday, { items });
+    expect(smart).toMatch(/<ol[^>]*aria-label="Friday items"/);
+    expect(smart).toMatch(/>1<.*>Movie 101<.*>2010<.*>15m<.*>14m left<.*>2<.*>Pilot</);
+    expect(smart).toMatch(/>Harbor · S1 · E2<.*Watched/);
+    expect(smart).not.toMatch(/aria-label="Move |>Rename</);
+
+    const editor = { isOpen: false, onToggle: noop, name: <p>The name</p> };
+    const edits = { onMove: () => true, onRemove: noop };
+    const own = body(friday, { items, editor, edits });
+    expect(own).toContain(">Rename<");
+    expect(own).toContain('aria-label="Move Pilot"');
+    expect(body(friday, { items, editor: { ...editor, isOpen: true }, edits })).toMatch(
+      />Cancel<.*The name.*aria-label="Move Pilot"/,
+    );
+  });
+
+  test("a playlist of songs stays a list of songs until Edit is pressed", () => {
+    const late: OpenList = {
+      kind: "Playlist",
+      playlist: playlist("803", { title: "Late", playlistType: "audio" }),
+    };
+    const items = {
+      kind: "Loaded",
+      items: [song("1", { playlistItemID: 1 }), song("2", { playlistItemID: 2 })],
+    } as const;
+    const editor = { isOpen: false, onToggle: noop, name: <p>The name</p> };
+    const edits = { onMove: () => true, onRemove: noop };
+    const closed = body(late, { items, editor, edits });
     expect(closed).toContain(">Edit<");
-    expect(closed).toContain('aria-label="Friday items"');
-    const open = body(friday, { editor: { ...editor, isOpen: true } });
-    expect(open).toMatch(/>Done<.*Move them here/);
-    expect(open).not.toContain('aria-label="Friday items"');
+    expect(closed).toContain('aria-label="Songs in Late"');
+    const open = body(late, { items, editor: { ...editor, isOpen: true }, edits });
+    expect(open).toMatch(/>Done<.*The name.*aria-label="Late items".*aria-label="Move /);
+    expect(open).not.toContain("Songs in Late");
   });
 
   test("loading, failed and empty lists say so", () => {

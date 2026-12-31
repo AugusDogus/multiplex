@@ -308,7 +308,7 @@ describe("over a reload", () => {
     await before.settle();
     const { cache, settle } = await open();
     cache.playlistDeleted("7");
-    cache.playlistMoved("8", films(2).toReversed(), Promise.resolve());
+    void cache.editPlaylist("8", films(2).toReversed(), async () => Result.succeed(undefined));
     await settle();
     const after = await open();
     expect(after.cache.children.peek("7")).toBeUndefined();

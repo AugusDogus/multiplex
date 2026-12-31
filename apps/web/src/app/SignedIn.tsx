@@ -139,7 +139,7 @@ export function SignedIn(props: {
   const homeId = homeServer.machineIdentifier;
   useEffect(() => watch.leaveUnwatched(), [watch, here, homeId]);
   const standing = useSyncExternalStore(watch.subscribe, () => watch.standing(here));
-  const lacks = useSyncExternalStore(watch.subscribe, () => watch.isLacking(here));
+  const missing = useSyncExternalStore(watch.subscribe, () => watch.lacks(here));
   const elsewhere = useServerPages(
     atHome,
     account,
@@ -340,6 +340,7 @@ export function SignedIn(props: {
       ? { kind: "Section", sectionKey, pivot }
       : undefined;
   })();
+  const lacks = stage.kind === "Opening" ? "All" : missing;
   /** The page of an item, which stays as it was behind a photo opened from it. */
   const opened =
     stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
@@ -468,7 +469,7 @@ export function SignedIn(props: {
                         key={here}
                         state={standing.reaching}
                         waiting={{ server: catalog.server.name }}
-                        lacks={lacks || stage.kind === "Opening"}
+                        lacks={lacks}
                         // Another server is chosen for Home, not for a page that is on its own.
                         actions={
                           here === homeId
@@ -483,203 +484,217 @@ export function SignedIn(props: {
 
                     <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
 
-                    {stage.kind === "Together" ? (
-                      <ServerImages client={client} server={stage.joined.server}>
-                        <TogetherSession
-                          key={stage.joined.room.id}
-                          client={client}
-                          server={stage.joined.server}
-                          session={session}
-                          reach={watch.of(stage.joined.server.machineIdentifier)}
-                          room={stage.joined.room}
-                          sync={stage.joined.sync}
-                          item={stage.joined.item}
-                          probe={stage.joined.probe}
-                          {...(stage.joined.follows ? { follows: stage.joined.follows } : {})}
-                          {...(stage.joined.goesOn ? { goesOn: stage.joined.goesOn } : {})}
-                          onOpenNext={rooms.openNext(stage.joined)}
-                          onLeave={() => {
-                            seats.leave(stage.joined.room.id);
-                            nav.back();
-                          }}
-                          onProgressSaved={progressOn(stage.joined.server).refresh}
-                        />
-                      </ServerImages>
-                    ) : stage.kind === "Opening" ? (
-                      <DetailsSkelly />
-                    ) : opened !== undefined ? (
-                      <Details
-                        key={titleOn(here, opened.ratingKey)}
-                        client={client}
-                        catalog={catalog}
-                        item={opened}
-                        watchlist={watchlist.state}
-                        onSelect={items.open}
-                        onOpenKey={(ratingKey) => void items.openByKey(ratingKey)}
-                        onPlay={play}
-                        onWatchTogether={watchTogether}
-                        onOpenPerson={(person) => nav.open(person)}
-                        onMarked={progress.marked}
-                        onLoaded={setDetailed}
-                        onSetWatchlist={watchlist.set}
-                        onRemoveFromContinueWatching={progress.removeFromContinueWatching}
-                      />
-                    ) : view.kind === "Settings" ? (
-                      <SettingsView
-                        page={view.page}
-                        onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
-                        session={session}
-                        server={homeServer}
-                        servers={servers}
-                        homeUsers={homeUsers}
-                        onSwitchServer={(id) => void elsewhere.moveHome(id)}
-                        onSwitchProfile={switchToProfile}
-                      />
-                    ) : view.kind === "Library" || view.kind === "Section" ? (
-                      <ScrollAreaProvider value={scrollArea}>
-                        <LibraryView
+                    {/* It stays, since it is what asks for what is missing and shows it then. */}
+                    <div
+                      className={
+                        standing.kind === "Gone" && lacks === "All" ? "hidden" : "contents"
+                      }
+                    >
+                      {stage.kind === "Together" ? (
+                        <ServerImages client={client} server={stage.joined.server}>
+                          <TogetherSession
+                            key={stage.joined.room.id}
+                            client={client}
+                            server={stage.joined.server}
+                            session={session}
+                            reach={watch.of(stage.joined.server.machineIdentifier)}
+                            room={stage.joined.room}
+                            sync={stage.joined.sync}
+                            item={stage.joined.item}
+                            probe={stage.joined.probe}
+                            {...(stage.joined.follows ? { follows: stage.joined.follows } : {})}
+                            {...(stage.joined.goesOn ? { goesOn: stage.joined.goesOn } : {})}
+                            onOpenNext={rooms.openNext(stage.joined)}
+                            onLeave={() => {
+                              seats.leave(stage.joined.room.id);
+                              nav.back();
+                            }}
+                            onProgressSaved={progressOn(stage.joined.server).refresh}
+                          />
+                        </ServerImages>
+                      ) : stage.kind === "Opening" ? (
+                        <DetailsSkelly />
+                      ) : opened !== undefined ? (
+                        <Details
+                          key={titleOn(here, opened.ratingKey)}
                           client={client}
                           catalog={catalog}
-                          route={view}
-                          onRoute={(route, mode) => nav.go(route, idle, mode)}
+                          item={opened}
+                          watchlist={watchlist.state}
                           onSelect={items.open}
+                          onOpenKey={(ratingKey) => void items.openByKey(ratingKey)}
                           onPlay={play}
                           onWatchTogether={watchTogether}
-                          onOpenHub={pageActions.onOpenHub}
-                          onOpenCollection={(collection, sectionKey) => {
-                            const { ratingKey, title } = collection;
-                            shelve(ratingKey, sectionKey);
-                            nav.open({ kind: "Collection", ratingKey, title, about: collection });
-                          }}
-                          onTune={player.tune}
-                          onOpenPlaylist={(playlist, sectionKey) => {
-                            const { ratingKey, title } = playlist;
-                            shelve(ratingKey, sectionKey);
-                            cache.playlist.offer(ratingKey, playlist);
-                            nav.open({ kind: "Playlist", ratingKey, title });
-                          }}
+                          onOpenPerson={(person) => nav.open(person)}
+                          onMarked={progress.marked}
+                          onLoaded={setDetailed}
+                          onSetWatchlist={watchlist.set}
+                          onRemoveFromContinueWatching={progress.removeFromContinueWatching}
                         />
-                      </ScrollAreaProvider>
-                    ) : view.kind === "Hub" ? (
-                      <GridPage startsWith="Posters">
-                        <HiddenHeading>{viewName}</HiddenHeading>
+                      ) : view.kind === "Settings" ? (
+                        <SettingsView
+                          page={view.page}
+                          onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
+                          session={session}
+                          server={homeServer}
+                          servers={servers}
+                          homeUsers={homeUsers}
+                          onSwitchServer={(id) => void elsewhere.moveHome(id)}
+                          onSwitchProfile={switchToProfile}
+                        />
+                      ) : view.kind === "Library" || view.kind === "Section" ? (
                         <ScrollAreaProvider value={scrollArea}>
-                          <PagedGrid
-                            listKey={`hub:${view.key}`}
-                            load={(options) => client.hubPage(catalog.server, view.key, options)}
-                            label={view.title}
-                            shape={LibraryTabs.rowShape(catalog, view.key)}
-                            emptyMessage={`${view.title} is empty.`}
+                          <LibraryView
+                            client={client}
+                            catalog={catalog}
+                            route={view}
+                            onRoute={(route, mode) => nav.go(route, idle, mode)}
+                            onSelect={items.open}
+                            onPlay={play}
+                            onWatchTogether={watchTogether}
+                            onOpenHub={pageActions.onOpenHub}
+                            onOpenCollection={(collection, sectionKey) => {
+                              const { ratingKey, title } = collection;
+                              shelve(ratingKey, sectionKey);
+                              nav.open({ kind: "Collection", ratingKey, title, about: collection });
+                            }}
+                            onTune={player.tune}
+                            onOpenPlaylist={(playlist, sectionKey) => {
+                              const { ratingKey, title } = playlist;
+                              shelve(ratingKey, sectionKey);
+                              cache.playlist.offer(ratingKey, playlist);
+                              nav.open({ kind: "Playlist", ratingKey, title });
+                            }}
+                          />
+                        </ScrollAreaProvider>
+                      ) : view.kind === "Hub" ? (
+                        <GridPage startsWith="Posters">
+                          <HiddenHeading>{viewName}</HiddenHeading>
+                          <ScrollAreaProvider value={scrollArea}>
+                            <PagedGrid
+                              listKey={`hub:${view.key}`}
+                              load={(options) => client.hubPage(catalog.server, view.key, options)}
+                              label={view.title}
+                              shape={LibraryTabs.rowShape(catalog, view.key)}
+                              emptyMessage={`${view.title} is empty.`}
+                              onSelect={items.open}
+                              onPlay={play}
+                              onWatchTogether={watchTogether}
+                            />
+                          </ScrollAreaProvider>
+                        </GridPage>
+                      ) : view.kind === "Collection" ? (
+                        <GridPage startsWith="Words">
+                          <ListView
+                            key={titleOn(here, view.ratingKey)}
+                            client={client}
+                            server={catalog.server}
+                            list={{ kind: "Collection", collection: { ...view, ...view.about } }}
+                            heading="h1"
+                            shape="poster"
+                            onBack={() => nav.back(home)}
+                            onLoaded={(titles) => {
+                              const section = sectionOf(titles);
+                              if (section !== undefined) shelve(view.ratingKey, String(section));
+                            }}
                             onSelect={items.open}
                             onPlay={play}
                             onWatchTogether={watchTogether}
                           />
-                        </ScrollAreaProvider>
-                      </GridPage>
-                    ) : view.kind === "Collection" ? (
-                      <GridPage startsWith="Words">
-                        <ListView
-                          key={titleOn(here, view.ratingKey)}
+                        </GridPage>
+                      ) : view.kind === "Playlist" ? (
+                        <GridPage startsWith="Words">
+                          <ScrollAreaProvider value={scrollArea}>
+                            <PlaylistPage
+                              key={titleOn(here, view.ratingKey)}
+                              client={client}
+                              server={catalog.server}
+                              ratingKey={view.ratingKey}
+                              title={view.title}
+                              onBack={() => nav.back(libraryRoute ?? home)}
+                              onRenamed={(title) => {
+                                const renamed = { ...view, title };
+                                page.setView(renamed);
+                                nav.restoreAddress(renamed);
+                              }}
+                              onEdited={(problem) =>
+                                problem === undefined
+                                  ? notices.settle("Playlist")
+                                  : notices.say("Playlist", problem)
+                              }
+                              onDeleted={() => nav.back(libraryRoute ?? home)}
+                              onLoaded={(titles) => {
+                                // One can hold titles of several libraries: it stays in the one it was
+                                // opened from.
+                                const section = sectionOf(titles);
+                                if (section !== undefined && shelfOf(view.ratingKey) === undefined)
+                                  shelve(view.ratingKey, String(section));
+                              }}
+                              onSelect={items.open}
+                              onPlay={play}
+                              onWatchTogether={watchTogether}
+                            />
+                          </ScrollAreaProvider>
+                        </GridPage>
+                      ) : view.kind === "Person" ? (
+                        <PersonPage
+                          key={titleOn(here, view.id)}
                           client={client}
-                          server={catalog.server}
-                          list={{ kind: "Collection", collection: { ...view, ...view.about } }}
-                          heading="h1"
-                          shape="poster"
-                          onBack={() => nav.back(home)}
-                          onLoaded={(titles) => {
-                            const section = sectionOf(titles);
-                            if (section !== undefined) shelve(view.ratingKey, String(section));
-                          }}
+                          catalog={catalog}
+                          person={view}
                           onSelect={items.open}
                           onPlay={play}
                           onWatchTogether={watchTogether}
                         />
-                      </GridPage>
-                    ) : view.kind === "Playlist" ? (
-                      <GridPage startsWith="Words">
-                        <PlaylistPage
-                          key={titleOn(here, view.ratingKey)}
-                          client={client}
-                          server={catalog.server}
-                          ratingKey={view.ratingKey}
-                          title={view.title}
-                          onBack={() => nav.back(libraryRoute ?? home)}
-                          onRenamed={(title) => {
-                            const renamed = { ...view, title };
-                            page.setView(renamed);
-                            nav.restoreAddress(renamed);
-                          }}
-                          onDeleted={() => nav.back(libraryRoute ?? home)}
-                          onLoaded={(titles) => {
-                            // One can hold titles of several libraries: it stays in the one it was
-                            // opened from.
-                            const section = sectionOf(titles);
-                            if (section !== undefined && shelfOf(view.ratingKey) === undefined)
-                              shelve(view.ratingKey, String(section));
-                          }}
-                          onSelect={items.open}
-                          onPlay={play}
-                          onWatchTogether={watchTogether}
-                        />
-                      </GridPage>
-                    ) : view.kind === "Person" ? (
-                      <PersonPage
-                        key={titleOn(here, view.id)}
-                        client={client}
-                        catalog={catalog}
-                        person={view}
-                        onSelect={items.open}
-                        onPlay={play}
-                        onWatchTogether={watchTogether}
-                      />
-                    ) : view.kind === "Watchlist" ? (
-                      <GridPage startsWith="Posters">
-                        <HiddenHeading>{viewName}</HiddenHeading>
-                        <WatchlistGrid
-                          watchlist={watchlist.state}
-                          onSelect={(entry) => void items.openWatchlisted(entry)}
-                        />
-                      </GridPage>
-                    ) : view.kind === "Rooms" ? (
-                      <Rooms
-                        client={client}
-                        session={session}
-                        revision={seats.revision}
-                        servers={servers}
-                        onOpen={(id) => void rooms.open(id, "push")}
-                        onRemove={seats.remove}
-                      />
-                    ) : (
-                      // It stays on its own server under a player or photo from another one.
-                      <ServerImages client={client} server={homeServer}>
-                        <Browsing
-                          client={client}
-                          server={homeServer}
-                          cache={caches.of(homeServer.machineIdentifier)}
-                        >
-                          <HomeWithRooms
-                            client={client}
-                            session={session}
-                            revision={seats.revision}
-                            catalog={atHome.catalog}
+                      ) : view.kind === "Watchlist" ? (
+                        <GridPage startsWith="Posters">
+                          <HiddenHeading>{viewName}</HiddenHeading>
+                          <WatchlistGrid
                             watchlist={watchlist.state}
-                            servers={servers}
-                            of={ofServers}
-                            isShown={view.kind === "Home" && stage.kind === "None"}
-                            isLive={props.freshness === "Live"}
-                            onLook={homeLook}
-                            onOpenRoom={pageActions.onOpenRoom}
-                            onRemoveRoom={pageActions.onRemoveRoom}
-                            onSelect={homeCards.onSelect}
-                            onSelectWatchlist={pageActions.onSelectWatchlist}
-                            onPlay={homeCards.onPlay}
-                            onWatchTogether={homeCards.onWatchTogether}
-                            onOpenHub={pageActions.onOpenHub}
-                            onOpenWatchlist={pageActions.onOpenWatchlist}
+                            onSelect={(entry) => void items.openWatchlisted(entry)}
                           />
-                        </Browsing>
-                      </ServerImages>
-                    )}
+                        </GridPage>
+                      ) : view.kind === "Rooms" ? (
+                        <Rooms
+                          client={client}
+                          session={session}
+                          revision={seats.revision}
+                          servers={servers}
+                          onOpen={(id) => void rooms.open(id, "push")}
+                          onRemove={seats.remove}
+                        />
+                      ) : (
+                        // It stays on its own server under a player or photo from another one.
+                        <ServerImages client={client} server={homeServer}>
+                          <Browsing
+                            client={client}
+                            server={homeServer}
+                            cache={caches.of(homeServer.machineIdentifier)}
+                          >
+                            <HomeWithRooms
+                              client={client}
+                              session={session}
+                              revision={seats.revision}
+                              catalog={atHome.catalog}
+                              watchlist={watchlist.state}
+                              servers={servers}
+                              of={ofServers}
+                              isShown={view.kind === "Home" && stage.kind === "None"}
+                              isLive={props.freshness === "Live"}
+                              onLook={homeLook}
+                              onOpenRoom={pageActions.onOpenRoom}
+                              onRemoveRoom={pageActions.onRemoveRoom}
+                              onSelect={homeCards.onSelect}
+                              onSelectWatchlist={pageActions.onSelectWatchlist}
+                              onPlay={homeCards.onPlay}
+                              onWatchTogether={homeCards.onWatchTogether}
+                              onOpenHub={pageActions.onOpenHub}
+                              onOpenWatchlist={pageActions.onOpenWatchlist}
+                            />
+                          </Browsing>
+                        </ServerImages>
+                      )}
+                    </div>
                     <Dock notices={notices}>
                       <MusicPlayer
                         music={music}

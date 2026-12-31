@@ -18,6 +18,7 @@ import { PageTitle } from "./PageTitle";
 import type { Route } from "./router";
 import type { Unreached } from "./openAccount";
 import type { Reaching } from "./reconnect";
+import type { Lack } from "./serverWatch";
 
 /** Whose sign-in is waiting and for which server, as far as this browser remembers. */
 export type Waiting = { readonly user?: string | undefined; readonly server?: string | undefined };
@@ -276,36 +277,46 @@ export function ReachPage(
   );
 }
 
-/** Over whatever page is open. Signing out is in the account menu. */
+/**
+ * Over whatever page is open, or in the middle of it when the page has nothing to show. Signing out
+ * is in the account menu.
+ */
 export function ReachBanner(props: {
   readonly state: Reaching<Unreached>;
   readonly waiting: Waiting;
-  /** Whether something of the page is missing, rather than all of it from last time. */
-  readonly lacks: boolean;
+  /** What of the page is missing; without it, all of it is there from last time. */
+  readonly lacks: Lack | undefined;
   readonly actions: BannerActions;
 }) {
   const { state, waiting, actions } = props;
   if (state.failure === undefined && !state.slow) return null;
+  const isAlone = props.lacks === "All";
   return (
     <div
       data-reach=""
-      className={cn(
-        problemCard,
-        "mx-4 mt-4 flex-col py-3 pr-4 md:mx-8 lg:flex-row lg:items-center",
-      )}
+      className={
+        isAlone
+          ? "flex flex-1 flex-col items-center justify-center gap-6 px-6 pt-10 pb-28 text-center text-sm md:pb-10"
+          : cn(problemCard, "mx-4 mt-4 flex-col py-3 pr-4 md:mx-8 lg:flex-row lg:items-center")
+      }
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span role="alert" className="font-medium">
+      <div
+        className={cn("flex min-w-0 flex-col", isAlone ? "max-w-md items-center gap-2" : "gap-0.5")}
+      >
+        <span
+          role="alert"
+          className={isAlone ? "text-xl font-semibold tracking-tight text-balance" : "font-medium"}
+        >
           {ReachWords.title(state, waiting)}
         </span>
         <span className="text-muted-foreground text-pretty">
-          {ReachWords.reason(state)} {ReachWords.shown(props.lacks)}
+          {ReachWords.reason(state)} {ReachWords.shown(props.lacks !== undefined)}
         </span>
         <span className="text-muted-foreground">
           <NextTry state={state} />
         </span>
       </div>
-      <div className="flex shrink-0 flex-wrap gap-2">
+      <div className={cn("flex shrink-0 flex-wrap gap-2", isAlone && "justify-center")}>
         {actions.kind === "Home" ? (
           <BannerWays state={state} actions={actions} />
         ) : (

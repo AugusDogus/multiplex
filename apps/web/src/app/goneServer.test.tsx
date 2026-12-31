@@ -28,6 +28,12 @@ const isGone = (name: string) => () => banner()?.includes(`Cannot reach ${name}`
 /** The notice of a page itself that something of it did not load. */
 const says = () => [...document.querySelectorAll("[role=alert]")].map((alert) => alert.textContent);
 
+const isHidden = (selector: string) => {
+  const element = document.querySelector(`main ${selector}`);
+  if (element === null) throw new Error(`There is no ${selector}`);
+  return element.closest(".hidden") !== null;
+};
+
 test("a library that cannot be read says once that the server is gone, and fills in when it is back", async () => {
   await openHome();
   servers.haus.mode = 503;
@@ -35,7 +41,8 @@ test("a library that cannot be read says once that the server is gone, and fills
   await until(isGone("Haus"), "nothing says that Haus is gone");
   expect(banner()).toContain("It may still be starting.");
   expect(banner()).toContain("What is missing here comes as soon as it is back.");
-  // The page is a skeleton, and says nothing of its own.
+  // That is all of the page, which has nothing else to show, and says nothing of its own.
+  expect(isHidden("[aria-busy=true]")).toBe(true);
   expect(says()).toEqual(["Cannot reach Haus"]);
   expect(page()).not.toContain("Could not load");
 
@@ -54,6 +61,7 @@ test("what was read before stays under the banner, and is read again by itself",
   await until(isGone("Haus"), "nothing says that Haus is gone");
   expect(banner()).toContain("You are seeing what was here last time.");
   expect(page()).toContain("Afterglow");
+  expect(isHidden(".mpx-tile")).toBe(false);
   // It is Home's server, so Home says it too.
   await go("back");
   expect(banner()).toContain("Cannot reach Haus");

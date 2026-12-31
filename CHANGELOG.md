@@ -28,6 +28,10 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Better
 
 - **When your server is off**, the Android phone and TV apps open at once on what was here last time, with its pictures, and one notice says that the server cannot be reached and when it is tried again. Pages, search and posters that are missing fill in by themselves once it is back, and your downloads are one press away. Signing out removes all of it from the device.
+- Web: a playlist of films or episodes is a list with small pictures, how long each title is and how far you are. Drag a title to another place, or remove it, right there.
+- Web: the TV guide is grey, with what is on now lighter, and channel logos are large enough to recognize, on a phone too.
+- Web: on a tablet, pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.
+- Web: a page that has nothing to show while your server does not answer says so in its middle, with Try Again.
 - Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.
 - Desktop: the player has Watch Together too. The film goes on in the room from where it is.
 - Android phones and TV: the player has Watch Together too. On iPhone, iPad and Apple TV, where it had it, the film now goes on in the room from where it is, instead of starting over in the lobby.

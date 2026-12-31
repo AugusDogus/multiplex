@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
+import type { Problem } from "../client/problem";
 import { Button } from "../components/ui/button";
 import { LoadFailed } from "../components/ui/problem";
 import { type ItemActions, ListView, playlistShape } from "./LibraryView";
@@ -20,14 +21,19 @@ export function PlaylistPage(
     readonly onBack: () => void;
     readonly onDeleted: () => void;
     readonly onRenamed: (title: string) => void;
+    /** Its titles were moved or removed: with why, when that did not work. */
+    readonly onEdited: (problem: Problem | undefined) => void;
     /** What is in it, once that is known. */
     readonly onLoaded: (items: readonly MediaItem[]) => void;
   },
 ) {
   const { client, server, ratingKey } = props;
   const cache = usePageCache();
-  const { state, retry } = useKept(cache.playlist, ratingKey, () =>
-    client.playlist(server, ratingKey),
+  const { state, retry } = useKept(
+    cache.playlist,
+    ratingKey,
+    () => client.playlist(server, ratingKey),
+    "All",
   );
   const playlist = state.kind === "Loaded" ? state.value : undefined;
   const problem = state.kind === "Failed" ? state.problem : undefined;
@@ -49,6 +55,7 @@ export function PlaylistPage(
           cache.playlistRenamed(ratingKey, title);
           props.onRenamed(title);
         }}
+        onEdited={props.onEdited}
         onLoaded={props.onLoaded}
         onSelect={props.onSelect}
         onPlay={props.onPlay}
@@ -69,7 +76,8 @@ export function PlaylistPage(
         Back
       </Button>
       {problem === undefined ? (
-        // Songs are a list and films are posters. Until it is known which, only its head is drawn.
+        // Songs, films and photos are listed each in their own way. Until it is known which they are,
+        // only its head is drawn.
         <ListHeader
           about={{
             kind: "Playlist",

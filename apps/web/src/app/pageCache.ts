@@ -321,6 +321,18 @@ export function makePageCache(
     expire();
   }
 
+  /** The playlists with edits that the server has not answered yet, and what it has of them. */
+  const editing = new Map<string, { saved: readonly MediaItem[]; sent: Promise<boolean> }>();
+
+  function changePlaylist(ratingKey: string, change: (playlist: Playlist) => Playlist) {
+    cache.playlist.change(ratingKey, change);
+    cache.playlists.change(everyPlaylist, (all) =>
+      mapped(all, (playlist) => (playlist.ratingKey === ratingKey ? change(playlist) : playlist)),
+    );
+  }
+  const recount = (ratingKey: string, leafCount: number) =>
+    changePlaylist(ratingKey, (playlist) => ({ ...playlist, leafCount }));
+
   return {
     ...cache,
     reach,
@@ -375,16 +387,46 @@ export function makePageCache(
     },
 
     playlistRenamed: (ratingKey: string, title: string) => {
-      const rename = (playlist: Playlist) =>
-        playlist.ratingKey === ratingKey ? { ...playlist, title } : playlist;
-      cache.playlist.change(ratingKey, rename);
-      cache.playlists.change(everyPlaylist, (all) => mapped(all, rename));
+      changePlaylist(ratingKey, (playlist) => ({ ...playlist, title }));
       expire();
     },
-    /** The new order shows at once, also to whoever leaves and comes back before it is `saved`. */
-    playlistMoved: (ratingKey: string, items: readonly MediaItem[], saved: Promise<void>) => {
-      cache.children.change(ratingKey, () => items, saved);
-      void saved.then(expire);
+    /**
+     * What the viewer made of a playlist shows at once, also to whoever leaves and comes back before
+     * the server has it. Edits are sent one after the other, since a move names the item it goes
+     * behind. After a refused one the rest is not sent, and the playlist is again as the server has
+     * it. Resolves to what the server said, or to nothing for an edit that was not sent.
+     */
+    editPlaylist: <E>(
+      ratingKey: string,
+      items: readonly MediaItem[],
+      send: () => Promise<Result.Result<void, E>>,
+    ): Promise<Result.Result<void, E> | undefined> => {
+      const line = editing.get(ratingKey) ?? {
+        saved: cache.children.peek(ratingKey) ?? items,
+        sent: Promise.resolve(true),
+      };
+      const answer = line.sent.then((goesOn) => (goesOn ? send() : undefined));
+      const sent: Promise<boolean> = answer.then((result) => {
+        const isSaved = result !== undefined && Result.isSuccess(result);
+        const isLast = line.sent === sent;
+        if (editing.get(ratingKey) === line && (isLast || !isSaved)) editing.delete(ratingKey);
+        if (isSaved) {
+          if (items.length !== line.saved.length) recount(ratingKey, items.length);
+          line.saved = items;
+        } else if (result !== undefined) {
+          cache.children.change(ratingKey, (shown) => {
+            // They may have been watched meanwhile.
+            const latest = new Map(shown.map((item) => [item.playlistItemID, item]));
+            return line.saved.map((item) => latest.get(item.playlistItemID) ?? item);
+          });
+        }
+        expire();
+        return isSaved;
+      });
+      line.sent = sent;
+      editing.set(ratingKey, line);
+      cache.children.change(ratingKey, () => items, sent);
+      return answer;
     },
     /**
      * Something was added to a playlist, which may be new. How much that was only the server knows,
