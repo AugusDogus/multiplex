@@ -31,11 +31,20 @@ static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
   }
   MpxStatus st = MPX_OK;
   if (out.action == MPX_SYNC_ACTION_HARD_SEEK) {
+    enum { MOST_MS = 3000 };
+    const uint64_t began_ms = mpx_console_fresh_ms(s);
     s->sync_hard_seeks++;
     mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
     s->app.player_waiting = true;
-    st = media->seek_ms(media->ctx, out.position_ms);
+    /* The room goes on during the jump. Landing behind it would only lead to the
+     * next one. */
+    const uint64_t ahead_ms = out.position_ms + s->jump_ms;
+    const bool lands = !out.paused && (s->app.player_dur_ms == 0u ||
+                                       ahead_ms < s->app.player_dur_ms);
+    st = media->seek_ms(media->ctx, lands ? ahead_ms : out.position_ms);
     mpx_console_end_picture(s);
+    const uint64_t took_ms = mpx_console_fresh_ms(s) - began_ms;
+    s->jump_ms = took_ms < MOST_MS ? (uint32_t)took_ms : (uint32_t)MOST_MS;
     s->stall_end_ms = 0u;
     if (st == MPX_OK) {
       st = mpx_console_decoder_status(s);

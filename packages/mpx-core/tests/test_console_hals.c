@@ -1244,6 +1244,7 @@ static struct {
   bool away;       /* Nothing answers at its address. */
   bool silent;     /* Something does, and then says nothing. */
   uint16_t error;  /* It answers everything with this. */
+  uint32_t takes_ms; /* How long each answer takes, with held_now. */
   bool no_film;    /* It refuses to make any stream. */
   uint32_t date_s; /* The server's clock, if it says. */
   bool knows;      /* It lists the title, left as in view. */
@@ -1578,6 +1579,7 @@ static MpxStatus silent_http(void *ctx, const char *method, const char *url,
                              const char *headers, const uint8_t *body, size_t len,
                              uint8_t *buf, size_t cap, MpxHttpResponse *resp) {
   if (!plays.silent) {
+    held_us += (uint64_t)plays.takes_ms * 1000u;
     return plays_http(ctx, method, url, headers, body, len, buf, cap, resp);
   }
   ++plays.asked;
@@ -2019,6 +2021,19 @@ static void verify_a_room_misses_nothing(void) {
   printf("  [INFO] a console that was held up is off by %u ms at most\n",
          (unsigned)furthest);
   CHECK(looks > 100u && furthest <= 1100u, "a console that was held up knows where the room is");
+  /* A jump takes 600 ms here, and the room goes on meanwhile. */
+  start_in_room(&hal, &player, &kv, "true");
+  plays.takes_ms = 300u;
+  seats_room.at_ms = room_at() + 60000u;
+  seats_room.set_ms = room_now();
+  const uint64_t before = s->sync_hard_seeks;
+  for (uint32_t ms = 0u; ms < 10000u;) {
+    ms += held_frame(&hal) + 50u;
+  }
+  printf("  [INFO] a slow console is in step after %u jumps\n",
+         (unsigned)(s->sync_hard_seeks - before));
+  CHECK(s->sync_hard_seeks - before <= 3u && in_step(&player),
+        "a slow console catches up with the room, and stays there");
   hal.net.http_request = plays_http;
   hal.net.set_timeout = NULL;
 
