@@ -287,8 +287,10 @@ void mpx_app_retry_player(MpxApp *app) {
     return;
   }
   if (app->in_room) {
-    const uint64_t at = mpx_sync_projected_position_ms(&app->sync, app->now_ms);
-    if (room_finished(app, at)) {
+    /* The room went on meanwhile, unless nobody in it had a picture. */
+    uint64_t at = mpx_sync_projected_position_ms(&app->sync, app->now_ms);
+    if (!mpx_standstill_back(&app->standstill, app->now_ms, &at) &&
+        room_finished(app, at)) {
       mpx_app_stop_player(app);
       return;
     }
@@ -408,6 +410,7 @@ void mpx_app_enter_next(MpxApp *app, const MpxPlexRoom *room) {
   app->room_linked = app->room_away = false;
   app->sync_ok = true;
   app->last_drift_ms = 0;
+  app->standstill = (MpxStandstill){0};
   /* The runner takes the clock of the new room once it has joined. */
   app->sync.paused = true;
   app->sync.position_ms = 0u;
@@ -463,6 +466,7 @@ void mpx_app_leave_room(MpxApp *app) {
     return;
   app->in_room = app->player_in_room = app->room_away = false;
   app->next = (MpxGoingOn){0};
+  app->standstill = (MpxStandstill){0};
   app->room_linked = false;
   app->last_drift_ms = 0;
   app->player_paused = true;

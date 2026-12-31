@@ -13,6 +13,7 @@ typedef struct MpxPlexWsLink {
   char name[MPX_PLEX_WS_NAME_MAX];
   uint64_t person; /* Their Plex account, or a hash of a plain name. */
   bool ready;
+  bool waits; /* Said that it is not. Before that it only has said nothing. */
 } MpxPlexWsLink;
 
 typedef struct MpxPlexClient {
@@ -29,6 +30,8 @@ typedef struct MpxPlexClient {
    * and has one seat. */
   MpxPlexWsLink ws_links[MPX_PLEX_MAX_WS_LINKS];
   size_t ws_link_count;
+  bool ws_listed;  /* The room has said who is in it since this connection. */
+  bool ws_crowded; /* Somebody in it is not among ws_links. */
   uint64_t pin_id;
   uint64_t ws_last_command;
   uint64_t ws_last_rx_ms, ws_ping_sent_ms;
@@ -299,6 +302,16 @@ uint64_t mpx_plex_seat_account(const char *name);
 /* Everybody connected to the open room. The names stay the client's. */
 void mpx_plex_ws_seats(const MpxPlexClient *client, const MpxPlexRoom *room,
                        MpxNextSeats *out);
+/* Whether somebody in the open room may be watching. Plex's own apps say that they
+ * are ready once and never take it back, so one of them always may. */
+typedef enum MpxRoomPicture {
+  MPX_ROOM_UNKNOWN = 0, /* It has not said yet who is there. */
+  MPX_ROOM_SOMEBODY,
+  MPX_ROOM_NOBODY /* Every seat has said that it has no picture. */
+} MpxRoomPicture;
+/* has_picture is for this seat. */
+MpxRoomPicture mpx_plex_ws_picture(const MpxPlexClient *client,
+                                   bool has_picture);
 /* A room this account is in. */
 MpxStatus mpx_plex_load_room(MpxPlexClient *client, const char *together_url,
                              const char *room_code, MpxPlexRoom *room);

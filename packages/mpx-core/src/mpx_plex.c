@@ -1440,6 +1440,7 @@ MpxStatus mpx_plex_ws_connect_for_media(MpxPlexClient *c, const char *room,
   c->ws_average_ms = 0.0;
   c->ws_name[0] = '\0';
   c->ws_link_count = 0u;
+  c->ws_listed = c->ws_crowded = false;
   c->ws_round_trip_ms = c->ws_forward_ms = 0;
   mpx_copy_text(c->ws_room, sizeof(c->ws_room), room);
   mpx_copy_text(c->ws_source_uri, sizeof(c->ws_source_uri),
@@ -1608,6 +1609,16 @@ void mpx_plex_ws_seats(const MpxPlexClient *c, const MpxPlexRoom *room,
   }
 }
 
+MpxRoomPicture mpx_plex_ws_picture(const MpxPlexClient *c, bool has_picture) {
+  if (!c->ws_connected || !c->ws_listed)
+    return MPX_ROOM_UNKNOWN;
+  bool somebody = has_picture || c->ws_crowded;
+  for (size_t i = 0; i < c->ws_link_count; ++i)
+    somebody = somebody || (strcmp(c->ws_links[i].name, c->ws_name) != 0 &&
+                            !c->ws_links[i].waits);
+  return somebody ? MPX_ROOM_SOMEBODY : MPX_ROOM_NOBODY;
+}
+
 static size_t bare_length(const char *name) {
   size_t n = strlen(name);
   while (n && name[n - 1] == '_')
@@ -1663,9 +1674,9 @@ static uint64_t name_hash(const char *name) {
 }
 
 /* Someone is here while any of their devices is, and ready once all of those
- * are. ready is NULL when the frame does not say. */
+ * are. says is what the frame says of them, or nothing without "isReady" in it. */
 static void set_link(MpxPlexClient *c, MpxRoomSeat *seat, const char *username,
-                     bool here, const bool *ready) {
+                     bool here, MpxStrSlice says) {
   const uint64_t person = seat->participant.plex_user_id
                               ? seat->participant.plex_user_id
                               : name_hash(seat->participant.device_id);
@@ -1681,8 +1692,15 @@ static void set_link(MpxPlexClient *c, MpxRoomSeat *seat, const char *username,
       *link = (MpxPlexWsLink){.person = person};
       mpx_copy_text(link->name, sizeof(link->name), username);
     }
-    if (at < c->ws_link_count && ready)
-      c->ws_links[at].ready = *ready;
+    MpxStrSlice value;
+    if (at == c->ws_link_count) {
+      c->ws_crowded = true;
+    } else if (says.len && mpx_json_find_value(says, "isReady", &value) == MPX_OK) {
+      bool ready = false; /* null: they have not said. */
+      const bool said = mpx_json_find_bool(says, "isReady", &ready) == MPX_OK;
+      c->ws_links[at].ready = ready;
+      c->ws_links[at].waits = said && !ready;
+    }
   }
   bool any = false, all = true;
   for (size_t i = 0; i < c->ws_link_count; ++i)
@@ -1751,17 +1769,18 @@ static void apply_ws_list(MpxPlexClient *c, MpxApp *app, MpxStrSlice list_obj) {
   for (size_t i = 0; i < app->seat_count && i < 8u; ++i)
     app->seats[i].participant.is_present = false;
   c->ws_link_count = 0u;
+  c->ws_listed = true;
+  c->ws_crowded = false;
   bool ufirst = true;
   char username[MPX_PLEX_WS_NAME_MAX];
   MpxStrSlice uval;
   while (mpx_json_object_next(&room_users, &ufirst, username, sizeof(username),
                               &uval) == MPX_OK) {
     MpxRoomSeat *seat = find_or_add_seat(c, app, username);
-    if (!seat)
-      continue;
-    bool ready = false;
-    (void)mpx_json_find_bool(uval, "isReady", &ready);
-    set_link(c, seat, username, true, &ready);
+    if (seat)
+      set_link(c, seat, username, true, uval);
+    else
+      c->ws_crowded = true;
   }
 }
 
@@ -1775,11 +1794,8 @@ static void apply_ws_set(MpxPlexClient *c, MpxApp *app, MpxStrSlice set_obj) {
             MPX_OK &&
         username[0]) {
       MpxRoomSeat *seat = find_or_add_seat(c, app, username);
-      if (seat) {
-        bool ready = false;
-        (void)mpx_json_find_bool(ready_obj, "isReady", &ready);
-        set_link(c, seat, username, true, &ready);
-      }
+      if (seat)
+        set_link(c, seat, username, true, ready_obj);
     }
   }
   MpxStrSlice user_obj;
@@ -1796,14 +1812,16 @@ static void apply_ws_set(MpxPlexClient *c, MpxApp *app, MpxStrSlice set_obj) {
       if (mpx_json_find_bool(ev, "left", &left) == MPX_OK && left) {
         MpxRoomSeat *seat = find_seat(app, username);
         if (seat)
-          set_link(c, seat, username, false, NULL);
+          set_link(c, seat, username, false, (MpxStrSlice){0});
         /* Whoever goes on leaves once the next room is there. */
         app->next.look = true;
       } else if (mpx_json_find_bool(ev, "joined", &joined) == MPX_OK &&
                  joined) {
         MpxRoomSeat *seat = find_or_add_seat(c, app, username);
         if (seat)
-          set_link(c, seat, username, true, NULL);
+          set_link(c, seat, username, true, (MpxStrSlice){0});
+        else
+          c->ws_crowded = true;
       }
     }
   }

@@ -886,8 +886,9 @@ static MpxStatus seek(void *v, uint64_t target) {
                    : reachable || !transcode ? seek_within(p, target)
                                              : restart(p, target);
     /* Segments it made earlier may be gone by now, and the target may lie before
-     * the one that the list says it is in. A new start includes it. */
-    if (reachable && transcode &&
+     * the one that the list says it is in. A new start includes it. A server that
+     * did not answer would not answer that either. */
+    if (reachable && transcode && !p->silent &&
         (st == MPX_OK ? starts_after(p, target)
                       : st != MPX_ERR_UNAUTHORIZED && st != MPX_ERR_CANCELLED)) {
       if (st == MPX_OK)
