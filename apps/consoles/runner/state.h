@@ -254,6 +254,7 @@ typedef struct MpxConsoleAppState {
    * and neither follows the room nor tells it a place. */
   bool room_still;
   uint64_t still_claim; /* That takes the room back, or 0. */
+  uint32_t jump_ms; /* How long the last jump to where the room is took. */
   uint64_t room_read_ms; /* When what the room says was last read, */
   bool room_behind;      /* and some of what waited since is still to come. */
   /* The room app.sync belongs to. Survives reconnects; leaving or a 401 clears
