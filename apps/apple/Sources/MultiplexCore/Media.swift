@@ -2784,19 +2784,21 @@ public enum LibraryClient {
     }
 
     /// Server-side image transcode; works for posters, stills, album art and photos.
-    public static func imageURL(_ server: VerifiedServer, path: String, width: Int, height: Int) throws(PlexError) -> URL {
-        try PlexURL.make(
-            server.uri,
-            path: "/photo/:/transcode",
-            query: [
-                "width": String(width),
-                "height": String(height),
-                "minSize": "1",
-                "upscale": "1",
-                "url": path,
-                "X-Plex-Token": server.accessToken,
-            ],
-            operation: "Build image URL"
-        )
+    ///
+    /// - Parameter isBackground: Whether it stands behind a page. A mosaic is blurred there: Plex draws one of four
+    ///   posters for a playlist, a library or a collection without a picture of its own, too busy to read words over.
+    public static func imageURL(
+        _ server: VerifiedServer, path: String, width: Int, height: Int, isBackground: Bool = false
+    ) throws(PlexError) -> URL {
+        var items = [
+            ("width", String(width)),
+            ("height", String(height)),
+            ("minSize", "1"),
+            ("upscale", "1"),
+            ("url", path),
+            ("X-Plex-Token", server.accessToken),
+        ]
+        if isBackground, path.contains("/composite/") { items.append(("blur", "100")) }
+        return try PlexURL.make(server.uri, path: "/photo/:/transcode", items: items, operation: "Build image URL")
     }
 }

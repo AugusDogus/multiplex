@@ -61,7 +61,7 @@ struct TVSpotlight: Equatable {
 extension AppModel {
     /// The picture at `path` as it stands behind a page.
     func backdrop(_ path: String?, from source: VerifiedServer? = nil) -> URL? {
-        artwork(path, width: TVFrame.screenWidth, aspect: MultiplexTokens.Primitive.tileStill, from: source)
+        artwork(path, pixelWidth: Int(TVFrame.screenWidth), pixelHeight: Int(TVFrame.screenHeight), isBackground: true, from: source)
     }
 
     /// `item` as a title block and backdrop.

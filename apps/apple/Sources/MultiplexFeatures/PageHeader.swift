@@ -23,7 +23,8 @@ struct PageBackdrop: View {
                 Picture(url: app.artwork(
                     path,
                     pixelWidth: Int(max(CGFloat(theme.viewportWidth), height * 16 / 9) * displayScale),
-                    pixelHeight: Int(height * displayScale)
+                    pixelHeight: Int(height * displayScale),
+                    isBackground: true
                 )) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
