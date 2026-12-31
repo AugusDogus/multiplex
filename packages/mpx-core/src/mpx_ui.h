@@ -93,6 +93,9 @@ void mpx_ui_progress(MpxUi *ui, MpxRect track, uint32_t done, uint32_t total);
 void mpx_ui_ambient(MpxUi *ui, bool picture);
 /* The same, on a page whose words over the picture are this wide. */
 void mpx_ui_ambient_beside(MpxUi *ui, int16_t words);
+/* The same, on a page of tiles with names under them: from above the first names
+ * the picture is dim enough for them all, whatever it is. */
+void mpx_ui_ambient_tiles(MpxUi *ui, int16_t words);
 /* The canvas color at a height, for fades that end in it. */
 MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int32_t x, int32_t y);
 /* The canvas over a part of the page, this opaque at each corner. */

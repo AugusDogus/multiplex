@@ -888,6 +888,43 @@ static void photos_last(MpxApp *app) {
   rest(app);
 }
 
+/* Names under tiles over the brightest backdrop, high on the page where the tiles
+ * are square or flat. */
+static void all_light(MpxApp *app, MpxTileShape shape) {
+  for (size_t i = 0u; i < MPX_APP_GRID_ITEMS; ++i)
+    strcpy(app->grid.items[i].art, "#1199");
+  app->grid.list.shape = shape;
+  press(app, MPX_BTN_LEFT);
+  rest(app);
+  rest(app);
+}
+
+static void library_names_light(MpxApp *app) {
+  library_grid(app);
+  all_light(app, MPX_SHAPE_POSTER);
+}
+
+static void albums_names_light(MpxApp *app) {
+  library_grid(app);
+  all_light(app, MPX_SHAPE_ALBUM);
+}
+
+static void photos_names_light(MpxApp *app) {
+  photos(app);
+  press(app, MPX_BTN_RIGHT);
+  all_light(app, MPX_SHAPE_PHOTO);
+}
+
+static void search_names_light(MpxApp *app) {
+  search(app);
+  for (size_t i = 0u; i < MPX_APP_SHELF_ITEMS; ++i)
+    strcpy(app->shelves[1].items[i].art, "#1199");
+  for (int i = 0; i < 12 && app->row < 2u; ++i)
+    press(app, app->row == 0u ? MPX_BTN_RIGHT : MPX_BTN_DOWN);
+  rest(app);
+  rest(app);
+}
+
 /* A collection of films, or of shows, whose page has no Play. */
 static void open_collection(MpxApp *app, const char *name, MpxItemType holds) {
   MpxCatalogItem of = {.type = MPX_ITEM_COLLECTION, .holds = holds};
@@ -1629,6 +1666,10 @@ const Scene scenes[] = {
     {"photos", photos},
     {"photo", photo},
     {"photos-last", photos_last},
+    {"library-names-light", library_names_light},
+    {"albums-names-light", albums_names_light},
+    {"photos-names-light", photos_names_light},
+    {"search-names-light", search_names_light},
     {"list-last", list_last},
     {"collection", collection},
     {"collection-long", collection_long},

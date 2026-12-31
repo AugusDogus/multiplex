@@ -434,7 +434,7 @@ void mpx_page_search_render(MpxUi *ui) {
   static const MpxHint plain[] = {{MPX_HINT_CONFIRM, "Select"},
                                   {MPX_HINT_BACK, "Keyboard"}};
   MpxApp *app = ui->app;
-  mpx_ui_ambient(ui, true);
+  mpx_ui_ambient_tiles(ui, ui->copy_w);
   const bool empty = app->query[0] == '\0';
   /* The entry on the left, as wide as the menu, under the name of the page. SD keeps
    * that line for the keys. */

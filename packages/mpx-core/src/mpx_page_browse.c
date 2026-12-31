@@ -685,10 +685,14 @@ void mpx_page_library_render(MpxUi *ui) {
               : app->row > 0u || mpx_play_list_open(app) == NULL;
   const MpxCatalogItem *list = library ? NULL : mpx_play_list_open(app);
   /* A tab of tiles says nothing over the picture, which SD can show more of. */
-  if (ui->sd && library && app->tab > MPX_TAB_LIBRARY)
-    mpx_ui_ambient_beside(ui, (int16_t)(ui->w / 4));
+  const int16_t words = ui->sd && library && app->tab > MPX_TAB_LIBRARY
+                            ? (int16_t)(ui->w / 4)
+                            : ui->copy_w;
+  if ((library && app->tab == MPX_TAB_RECOMMENDED) ||
+      app->grid.list.shape == MPX_SHAPE_CARD)
+    mpx_ui_ambient_beside(ui, words);
   else
-    mpx_ui_ambient(ui, true);
+    mpx_ui_ambient_tiles(ui, words);
   if (library)
     mpx_ui_library_tabs(ui);
   if (library && app->tab == MPX_TAB_RECOMMENDED) {

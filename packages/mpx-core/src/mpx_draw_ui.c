@@ -512,13 +512,15 @@ void mpx_ui_shade(MpxUi *ui, MpxRect r, uint8_t tl, uint8_t tr, uint8_t bl,
               mpx_ui_alpha(mpx_ui_backdrop_at(ui, right, low), br));
 }
 
+/* What keeps secondary text at 4.5:1 over a pure white picture. */
+#define COPY_SHADE 0.74f
+
 /* How much of the canvas covers the picture `x` columns into it, of `w`. The copy
- * ends after `copy` of them, and up to there the shade never drops below what keeps
- * secondary text at 4.5:1 over a pure white picture. A line shows wherever the
+ * ends after `copy` of them, and up to there the shade never drops below that. A line shows wherever the
  * shade changes its pace at once, so it never does: it eases away from the canvas,
  * and is gone at the edge of the screen. */
 static uint8_t copy_shade(float x, float w, float copy) {
-  const float least = 0.74f, given = 1.0f - least;
+  const float least = COPY_SHADE, given = 1.0f - least;
   const float free_at = 0.55f * w, u = x < free_at ? x / free_at : 1.0f;
   const float early = copy < free_at ? copy / free_at : 1.0f;
   float shade;
@@ -557,7 +559,7 @@ static void shade_copy(MpxUi *ui, MpxRect art) {
   }
 }
 
-void mpx_ui_ambient(MpxUi *ui, bool picture) {
+static void ambient(MpxUi *ui, bool picture, bool tiles) {
   MpxApp *app = ui->app;
   const uint8_t layer = ui->layer;
   ui->layer = 0u;
@@ -600,21 +602,36 @@ void mpx_ui_ambient(MpxUi *ui, bool picture) {
              mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, (uint8_t)(t * 255u >> 16)),
              ui->layer));
   /* It goes into the canvas below, */
-  const int16_t half = even(h * 11 / 20);
-  mpx_ui_shade(ui, (MpxRect){(int16_t)(art.x - 2), half, (int16_t)(w + 2),
-                      (int16_t)(h - half + 2)},
-        0u, 0u, 255u, 255u);
+  const int16_t half = even(h * 11 / 20), left = (int16_t)(art.x - 2);
+  const uint8_t over = tiles ? (uint8_t)(COPY_SHADE * 255.0f + 1.0f) : 0u;
+  if (tiles) {
+    /* No page has a name under a tile in its first quarter. */
+    const int16_t from = even(ui->vp.h / 4);
+    mpx_ui_shade(ui, (MpxRect){left, 0, (int16_t)(w + 2), from}, 0u, 0u, over, over);
+    mpx_ui_shade(ui, (MpxRect){left, from, (int16_t)(w + 2), (int16_t)(half - from)},
+                 over, over, over, over);
+  }
+  mpx_ui_shade(ui, (MpxRect){left, half, (int16_t)(w + 2), (int16_t)(h - half + 2)},
+               over, over, 255u, 255u);
   /* and on the left. Last, so that its edge there is exactly the canvas beside it. */
   shade_copy(ui, art);
   ui->layer = layer;
 }
 
-void mpx_ui_ambient_beside(MpxUi *ui, int16_t words) {
+void mpx_ui_ambient(MpxUi *ui, bool picture) { ambient(ui, picture, false); }
+
+static void ambient_beside(MpxUi *ui, int16_t words, bool tiles) {
   const int16_t copy = ui->copy_w;
   ui->copy_w = words;
-  mpx_ui_ambient(ui, true);
+  ambient(ui, true, tiles);
   ui->copy_w = copy;
 }
+
+void mpx_ui_ambient_beside(MpxUi *ui, int16_t words) {
+  ambient_beside(ui, words, false);
+}
+
+void mpx_ui_ambient_tiles(MpxUi *ui, int16_t words) { ambient_beside(ui, words, true); }
 
 /* ---- Page parts ---------------------------------------------------------- */
 
