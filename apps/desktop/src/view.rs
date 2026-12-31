@@ -120,6 +120,24 @@ fn skeleton(shape: El) -> El {
         .looping(LoopSpec::opacity(SPIN_SECS * 3.0, 0.0, veil::TRACK, 1.0))
 }
 
+/// Stands in for something of the server's. While the server is known to be away nothing is on its
+/// way, so it stands still.
+fn server_skeleton(s: &DesktopState, shape: El) -> El {
+    if s.notice().is_some() {
+        shape.fill(c(p().surface3))
+    } else {
+        skeleton(shape)
+    }
+}
+
+/// What a placeholder says of itself: that `what` is being read, or what it waits for.
+fn awaited(s: &DesktopState, what: &str) -> String {
+    s.notice().map_or_else(
+        || format!("Loading {what}"),
+        |gone| format!("Waiting for {} to show {what}", gone.server_name()),
+    )
+}
+
 /// Artwork behind a page's header, fading into the page to the left and below. `strength` is how
 /// much of the page's color stays over the middle and right.
 fn backdrop(pixels: &Pixels, strength: (f32, f32)) -> Vec<El> {
@@ -650,17 +668,9 @@ fn note(message: impl Into<String>) -> El {
         .color(c(p().text_secondary))
 }
 
-/// Why something could not be shown, with a button to try again. Nothing while the notice over the page
-/// says that the server is gone: what is missing comes once it is back.
-fn failure(
-    s: &DesktopState,
-    message: &str,
-    key: &'static str,
-    retry: impl Fn(&mut DesktopState) + 'static,
-) -> El {
-    if s.notice().is_some() {
-        return el();
-    }
+/// Why something could not be shown, with a button to try again. While the notice over the page says
+/// that the server is gone, a placeholder stands here instead.
+fn failure(message: &str, key: &'static str, retry: impl Fn(&mut DesktopState) + 'static) -> El {
     row()
         .role("alert")
         .label(message.to_owned())

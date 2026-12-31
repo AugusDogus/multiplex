@@ -1052,17 +1052,24 @@ impl Worker {
                 if !self.owns(&source) {
                     return Ok(());
                 }
-                let session = self.session.clone();
+                let server = self.session.clone();
                 let send = self.send.clone();
                 thread::spawn(move || {
+                    let session = &server;
                     let key = &source.directory_id;
                     let kept = session.as_kept().filter(|_| look == Look::First);
                     // All that was kept, before the first question to the server.
                     let sessions = kept
                         .iter()
-                        .chain((!session.is_on_disk()).then_some(&session));
+                        .chain((!session.is_on_disk()).then_some(session));
                     for session in sessions {
-                        let publish = |content| send(Update::Section(request.clone(), content));
+                        // What was not kept, the server is asked for next.
+                        let is_asked_next = session.is_on_disk() && !server.is_on_disk();
+                        let publish = |content: SectionContent| {
+                            if !is_asked_next || !content.is_lost() {
+                                send(Update::Section(request.clone(), content));
+                            }
+                        };
                         if request.strong_count() > 0 {
                             let hubs = patiently(session, |s| s.section_hubs(key, 12));
                             publish(SectionContent::Hubs(or_empty(hubs)));

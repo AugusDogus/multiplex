@@ -6,13 +6,13 @@ use mpx_tokens::TypeRole;
 use rune::{El, Pixels, ScrollPos, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, c,
+    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, awaited, c,
     controls::{
         Art, art_box, card_shadow, enabled, floating, icon_button, progress_bar, square_button,
     },
     focus_ring, font, heading,
     icons::*,
-    initials, kind_icon, note, skeleton, spinner,
+    initials, kind_icon, note, server_skeleton, spinner,
 };
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource, Artwork, discover_key},
@@ -44,6 +44,9 @@ pub(super) fn home(s: &DesktopState, width: f32) -> El {
         .min_h(0.0)
         .pt(space::LG)
         .gap(space::XL + space::LG);
+    if rows.is_empty() && s.awaited_server().is_some() {
+        return page.child(grid_skeleton(s, "Home", MediaKind::Movie, width));
+    }
     if rows.is_empty() {
         let server = s.server_name.as_deref().unwrap_or("This server");
         return page.px(INSET).child(note(format!(
@@ -782,21 +785,27 @@ pub(super) fn poster_grid(
 }
 
 /// Shape-matched stand-in for a poster grid or row.
-pub(super) fn grid_skeleton(what: &str, kind: MediaKind, width: f32) -> El {
+pub(super) fn grid_skeleton(s: &DesktopState, what: &str, kind: MediaKind, width: f32) -> El {
     let (across, w) = columns(width);
     let h = poster_h(kind, w);
     row()
         .key("grid-loading")
         .role("status")
-        .label(format!("Loading {what}"))
+        .label(awaited(s, what))
         .w_full()
         .px(INSET)
         .justify_between()
         .children((0..across).map(|_| {
             col()
                 .gap(space::SM)
-                .child(skeleton(el().size(w, h).radius(tokens::tile_radius())))
-                .child(skeleton(el().size(w * 0.8, space::MD).radius(space::XS)))
+                .child(server_skeleton(
+                    s,
+                    el().size(w, h).radius(tokens::tile_radius()),
+                ))
+                .child(server_skeleton(
+                    s,
+                    el().size(w * 0.8, space::MD).radius(space::XS),
+                ))
         }))
 }
 
@@ -827,9 +836,9 @@ pub(super) fn listing(
         .map_or(MediaKind::Movie, |item| item.kind().media());
     match &list.load {
         _ if !list.items.is_empty() => poster_grid(s, what, list.items.len(), kind, width, build),
-        Load::Loading => grid_skeleton(what, kind, width),
+        Load::Loading => grid_skeleton(s, what, kind, width),
         Load::Ready => note(format!("Nothing in {what} yet.")).px(INSET),
-        Load::Failed(_) if s.notice().is_some() => el(),
+        Load::Failed(_) if s.awaited_server().is_some() => grid_skeleton(s, what, kind, width),
         Load::Failed(error) => note(error.clone()).px(INSET),
     }
 }

@@ -9,7 +9,7 @@ use mpx_core_rs::LibraryQuery;
 use std::{
     sync::{Arc, Mutex, Weak},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Servers without a feature answer 403 or 404 for it, which means there is nothing to list.
@@ -39,16 +39,24 @@ fn joined(mut all: Page, next: Page) -> Page {
     all
 }
 
-/// How long it takes to tell a lost request from a server that is gone.
-const VERDICT: Duration = Duration::from_millis(1_500);
+/// How long it may take at most to tell a lost request from a server that is gone.
+const VERDICT: Duration = Duration::from_secs(4);
+/// How often to look whether that is known.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// Reads once more what one lost request was to bring, if the server turns out to be there.
 pub(super) fn patiently<T>(session: &Session, read: impl Fn(&Session) -> Result<T>) -> Result<T> {
     let was_gone = session.is_on_disk() || session.pulse().is_gone();
     match read(session) {
         Err(error) if error.is_lost() && !was_gone => {
-            thread::sleep(VERDICT);
-            if session.pulse().is_lost() {
+            let asked = Instant::now();
+            let pulse = session.pulse();
+            while pulse.is_lost() && !pulse.is_gone() && asked.elapsed() < VERDICT {
+                thread::sleep(LOOK);
+            }
+            if pulse.is_lost() {
+                // The notice about the server comes first.
+                thread::sleep(LOOK);
                 Err(error)
             } else {
                 read(session)
@@ -259,7 +267,29 @@ mod tests {
         live::tests::{TestResult, with_fixture},
     };
     use mpx_protocol::MediaKind;
-    use std::time::Instant;
+
+    #[test]
+    fn a_page_waits_until_the_server_is_known_to_be_gone() -> TestResult {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let is_starting = Arc::new(AtomicBool::new(false));
+        let starts = is_starting.clone();
+        let origin = crate::live::tests::plex(move |_, _| {
+            let starts = starts.load(Ordering::Acquire);
+            starts.then(|| (503, serde_json::json!({})))
+        })?;
+        let session = crate::net::Client::new(Some(&origin))?.connect_with_token("account")?;
+        is_starting.store(true, Ordering::Release);
+
+        // Looking for it can take longer than usual.
+        let looking = session.clone();
+        let verdict = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1_900));
+            looking.pulse().found(false);
+        });
+        assert!(patiently(&session, Session::home_hubs).is_err());
+        assert!(verdict.is_finished());
+        Ok(())
+    }
 
     #[test]
     fn a_stuck_image_holds_up_no_other() -> TestResult {
@@ -343,7 +373,7 @@ mod tests {
     fn a_library_opens_as_it_was_while_nobody_answers() -> TestResult {
         use crate::{
             downloads::{Login, Scope},
-            live::{Look, Worker, tests::plex},
+            live::{Command, Look, SectionContent, Worker, tests::plex},
             net::Client,
         };
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -406,9 +436,36 @@ mod tests {
             let _ = notify.send(update);
         });
         let source = catalog.sections.get("1").ok_or("no library")?.clone();
-        let worker = Worker::new(session.clone(), catalog, send, false);
-        worker.session.pulse().found(false);
+        let mut worker = Worker::new(session.clone(), catalog, send, false);
         let request = Arc::new(());
+
+        // That nothing was kept of a library says nothing about the server, which is asked next.
+        is_off.store(false, Ordering::Release);
+        let (section, asked) = (source.clone(), Arc::downgrade(&request));
+        worker.handle(Command::Section(
+            section,
+            MediaKind::Movie,
+            asked,
+            Look::First,
+        ))?;
+        for _ in 0..4 {
+            let update = updates.recv_timeout(Duration::from_secs(5))?;
+            assert!(
+                matches!(
+                    &update,
+                    Update::Section(
+                        _,
+                        SectionContent::Hubs(Ok(_))
+                            | SectionContent::Collections(Ok(_))
+                            | SectionContent::Playlists(Ok(_))
+                            | SectionContent::Categories(Ok(_))
+                    )
+                ),
+                "a failure before the server was asked"
+            );
+        }
+        is_off.store(true, Ordering::Release);
+        worker.session.pulse().found(false);
         worker.grid(Arc::downgrade(&request), source, Some(query), 0);
         let wait = Duration::from_secs(5);
         let Update::Grid(_, Ok(page)) = updates.recv_timeout(wait)? else {

@@ -5,7 +5,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, Icon, col, el, icon, row, text};
 
 use super::{
-    ART, PILL, PRESS_SCALE, a,
+    ART, PILL, PRESS_SCALE, a, awaited,
     browse::{self, Context, INSET, listing, rail, scroller, sized_tile, tile, title_tile},
     c,
     controls::{
@@ -14,7 +14,7 @@ use super::{
     },
     failure, font,
     icons::*,
-    instant, item_count, kind_icon, note, skeleton,
+    instant, item_count, kind_icon, note, server_skeleton,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
@@ -76,10 +76,11 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let Some(shelf) = s.shelves.get(s.selection.0) else {
         return scroller(note("No libraries on this server yet.").px(INSET));
     };
-    if let Some(why) = s.library.failure(s.library_pivot) {
+    if let Some(why) = s.library.failure(s.library_pivot)
+        && s.awaited_server().is_none()
+    {
         let why = format!("{} could not be shown. {why}", shelf.title);
         return scroller(el().w_full().px(INSET).child(failure(
-            s,
             &why,
             "retry-library",
             DesktopState::retry_library,
@@ -235,7 +236,7 @@ fn grid(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
 
 fn recommended(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     let Some(hubs) = &s.library.hubs else {
-        return browse::grid_skeleton("recommendations", shelf.kind, width);
+        return browse::grid_skeleton(s, "recommendations", shelf.kind, width);
     };
     if hubs.is_empty() {
         return note(format!("No recommendations for {} yet.", shelf.title)).px(INSET);
@@ -268,7 +269,7 @@ fn recommended(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
 
 fn collections(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     let Some(lists) = &s.library.collections else {
-        return browse::grid_skeleton("collections", shelf.kind, width);
+        return browse::grid_skeleton(s, "collections", shelf.kind, width);
     };
     if lists.is_empty() {
         return note(format!("No collections in {} yet.", shelf.title)).px(INSET);
@@ -286,7 +287,7 @@ fn collections(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
 
 fn playlists(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     let Some(lists) = &s.library.playlists else {
-        return browse::grid_skeleton("playlists", shelf.kind, width);
+        return browse::grid_skeleton(s, "playlists", shelf.kind, width);
     };
     if lists.is_empty() {
         return note(format!("No playlists for {} yet.", shelf.title)).px(INSET);
@@ -355,10 +356,10 @@ fn categories(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
             .children(tiles)
     };
     let Some(categories) = &s.library.categories else {
-        let blank = || skeleton(el().size(w, h).radius(tokens::tile_radius()));
+        let blank = || server_skeleton(s, el().size(w, h).radius(tokens::tile_radius()));
         return tiles((0..CATEGORY_COLUMNS * 2).map(|_| blank()).collect())
             .role("status")
-            .label(format!("Loading categories for {}", shelf.title));
+            .label(awaited(s, &format!("categories for {}", shelf.title)));
     };
     if categories.is_empty() {
         return note(format!("No categories in {}.", shelf.title)).px(INSET);
@@ -465,6 +466,7 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
                     !renamed.is_empty() && renamed != playlist.title,
                 ))
         }));
+    let is_waiting = s.awaited_server().is_some() && matches!(list.load, Load::Failed(_));
     let rows = match &list.load {
         _ if !list.items.is_empty() => col().w_full().gap(space::SM).children(
             list.items
@@ -472,20 +474,22 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
                 .enumerate()
                 .map(|(i, item)| playlist_row(s, i, item, list.items.len(), editable)),
         ),
-        Load::Loading => col()
+        _ if is_waiting || list.load == Load::Loading => col()
             .w_full()
             .gap(space::SM)
             .role("status")
-            .label(format!("Loading {}", playlist.title))
+            .label(awaited(s, &playlist.title))
             .children((0..3).map(|_| {
-                skeleton(
+                server_skeleton(
+                    s,
                     el().w_full()
                         .h(space::XL * 3.0)
                         .radius(tokens::tile_radius()),
                 )
             })),
-        Load::Ready => note("This playlist is empty. Add a title from its More menu."),
-        Load::Failed(_) if s.notice().is_some() => el(),
+        Load::Ready | Load::Loading => {
+            note("This playlist is empty. Add a title from its More menu.")
+        }
         Load::Failed(error) => note(error.clone()),
     };
     scroller(

@@ -384,8 +384,24 @@ impl DesktopState {
 
     fn read_again(&mut self) {
         match (self.pages.last(), self.screen) {
-            (Some(Page::Item(_)), _) => self.reload_open_item(),
+            (Some(Page::Item(key)), _) => {
+                if let Some(view) = self.item_views.get_mut(key)
+                    && matches!(view.load, Load::Failed(_))
+                {
+                    view.load = Load::Loading;
+                }
+                self.reload_open_item();
+            }
             (Some(Page::Titles { .. } | Page::Playlist { .. }), _) => self.reload_list(),
+            (
+                Some(Page::Person {
+                    load: Load::Failed(_),
+                    ..
+                }),
+                _,
+            ) => {
+                self.retry_person();
+            }
             (Some(Page::Person { .. }), _) => self.reload_person(),
             (Some(Page::Watchlist), _) => self.load_watchlist(),
             (None, Screen::Home) => {
@@ -410,7 +426,7 @@ impl DesktopState {
             Some(Page::Titles { list, .. } | Page::Playlist { list, .. }) => Some(&list.load),
             Some(Page::Person { load, .. }) => Some(load),
             Some(Page::Watchlist) => None,
-            None => return self.library.failure(self.library_pivot).is_some(),
+            None => return self.library.has_failures(),
         };
         matches!(load, Some(Load::Failed(_)))
     }

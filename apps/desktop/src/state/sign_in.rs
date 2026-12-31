@@ -146,6 +146,12 @@ impl DesktopState {
         gone.filter(|gone| self.sign_in.is_none() && gone.has_card())
     }
 
+    /// The server that is not there, or is still looked for: what could not be read of it comes once it
+    /// answers.
+    pub(crate) fn awaited_server(&self) -> Option<&Reaching> {
+        self.gone.as_deref().filter(|_| self.sign_in.is_none())
+    }
+
     /// Says why something the viewer asked for did not work. That the server does not answer is said
     /// over the page already.
     pub(super) fn complain(&mut self, error: &crate::net::Error) {

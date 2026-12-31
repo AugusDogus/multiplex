@@ -69,12 +69,13 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
                 )
             })
             .collect(),
-        Load::Loading => vec![grid_skeleton(
+        _ if *load == Load::Loading || s.awaited_server().is_some() => vec![grid_skeleton(
+            s,
             &format!("what {name} is in"),
             MediaKind::Movie,
             width,
         )],
-        Load::Ready => {
+        Load::Ready | Load::Loading => {
             let server = s.server_name.as_deref().unwrap_or("This server");
             vec![inset(note(format!(
                 "{server} has nothing with {name} in it."
@@ -83,7 +84,6 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
         Load::Failed(error) => {
             let why = format!("What {name} is in could not be shown. {error}");
             vec![inset(failure(
-                s,
                 &why,
                 "retry-person",
                 DesktopState::retry_person,
