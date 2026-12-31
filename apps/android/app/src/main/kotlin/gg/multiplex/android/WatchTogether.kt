@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import gg.multiplex.android.playback.END_SLACK_MS
+import gg.multiplex.android.playback.PlaybackService
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.MediaFormat
@@ -131,13 +132,14 @@ object WatchTogether {
      * user choice; true only on an open link with the room's item prepared (`STATE_READY` /
      * `STATE_ENDED`) and [READY_BUFFER_MS] buffered ahead, or buffered to the end, or with a player
      * that has stopped loading because it holds all it wants. A live stream
-     * never buffers far past its edge, so any prepared buffer counts. Buffering, idle, failed,
-     * other media and a dropped link are all not ready.
+     * never buffers far past its edge, so any prepared buffer counts. A picture that runs is ready until
+     * it stops: somebody is watching it, and nobody may take the room back from them. Buffering, idle,
+     * failed, other media and a dropped link are all not ready.
      */
     fun seatReady(link: LinkState, status: PlaybackStatus, roomRatingKey: String?): Boolean {
         if (link != LinkState.Open || roomRatingKey == null) return false
-        val active = status as? PlaybackStatus.Active ?: return false
-        if (active.nowPlaying.ratingKey != roomRatingKey || active.buffering || active.error != null) return false
+        val active = playable(status, roomRatingKey) ?: return false
+        if (!active.paused) return true
         val ahead = active.bufferedPositionMs - active.positionMs
         return when {
             active.nowPlaying.live -> ahead > 0
@@ -146,15 +148,33 @@ object WatchTogether {
         }
     }
 
+    /** The player of the room's item, unless it has nothing to show. */
+    private fun playable(status: PlaybackStatus, roomRatingKey: String?): PlaybackStatus.Active? =
+        (status as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == roomRatingKey && !it.buffering && it.error == null }
+
+    /** Whether a player that waited for its server has got something. One that gives up on a piece first plays the rest it had, which was too little to go on with. */
+    private fun hasMore(status: PlaybackStatus, roomRatingKey: String?): Boolean {
+        val active = playable(status, roomRatingKey) ?: return false
+        return active.bufferedPositionMs - active.positionMs >= PlaybackService.NOTHING_LEFT_MS || active.durationMs?.let { active.bufferedPositionMs >= it - END_SLACK_MS } == true
+    }
+
     /**
      * Drives SyncPlay `Set.ready` from the player's buffer and the room link, never from a button:
      * sent on each readiness change, and again on every reconnect. Runs until cancelled (room left).
+     *
+     * Before the first picture after an outage counts as ready, the room goes where [follower] takes it and
+     * this player goes along with [rejoin]. Whoever comes back later finds a seat with a picture.
      */
-    suspend fun reportReadiness(session: SyncPlaySession, status: Flow<PlaybackStatus>, roomRatingKey: String?) {
+    suspend fun reportReadiness(session: SyncPlaySession, status: Flow<PlaybackStatus>, roomRatingKey: String?, follower: RoomFollower, rejoin: () -> Unit) {
         val report = ReadyReport()
-        combine(session.state, status) { snapshot, playback -> snapshot.link to seatReady(snapshot.link, playback, roomRatingKey) }
-            .collect { (link, ready) ->
-                val isReady = report.next(link, ready) ?: return@collect
+        combine(session.state, status, ::Pair)
+            .collect { (snapshot, playback) ->
+                follower.hear(snapshot)
+                if (follower.isStill && hasMore(playback, roomRatingKey)) {
+                    follower.goOn(session)
+                    rejoin()
+                }
+                val isReady = report.next(snapshot.link, !follower.isStill && seatReady(snapshot.link, playback, roomRatingKey)) ?: return@collect
                 // Only NotConnected can fail a send: the socket is going away, the room shows the
                 // link dropping, and the next sample or reconnect sends the current readiness again.
                 if (session.setReady(isReady) is PlexResult.Err) report.undelivered()
@@ -185,6 +205,8 @@ object WatchTogether {
             machine.authority == Authority.Claimed -> SyncStatus.Syncing
             machine.paused -> SyncStatus.Paused
             local == null -> SyncStatus.Connected
+            // Its server is away, also when that is just before the end.
+            local.waitsFor != null -> SyncStatus.Syncing
             // Finished: the room's clock runs on, and there is nothing left to catch up with.
             local.durationMs?.let { local.positionMs >= it - END_SLACK_MS } == true -> SyncStatus.InSync
             // Stopped by a problem, it does not try to catch up until the viewer retries.

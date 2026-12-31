@@ -4,6 +4,9 @@ import gg.multiplex.android.playback.END_SLACK_MS
 import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.core.syncplay.DriftConfig
+import gg.multiplex.core.syncplay.RoomSnapshot
+import gg.multiplex.core.syncplay.Standstill
+import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncplayAction
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.syncplay.SyncplayStep
@@ -106,6 +109,16 @@ class RoomFollower(
     private var holding = false
     private var rate = 1.0
 
+    /**
+     * Whether the picture stands because its server is away. Until it runs again the room has nothing to
+     * correct here: a jump would only ask that server for another place.
+     */
+    var isStill = false
+        private set
+
+    /** Whether anybody in the room has a picture, as far as they say. */
+    private var standstill: Standstill = Standstill.Someone
+
     private val longestHoldMs get() = maxOf(MAX_HOLD_MS, costs.leadMs(loads = true))
 
     private val active get() = (engine.status.value as? PlaybackStatus.Active)?.takeIf { it.nowPlaying.ratingKey == ratingKey }
@@ -113,11 +126,27 @@ class RoomFollower(
     /** Where the player is, or null while it loads. */
     private fun playerMs() = WatchTogether.measuredPositionMs(engine.status.value, ratingKey, elapsedMs())
 
+    /** To be called with every change of the room or its seats. */
+    fun hear(snapshot: RoomSnapshot) {
+        standstill = standstill.next(snapshot.seats.values.map { it.isReady }, snapshot.machine, wallMs())
+    }
+
+    /**
+     * The picture is there again after its server was away. If nobody had one meanwhile, the room goes back to
+     * where the last of them lost it. This player has to [rejoin] then, wherever the room is.
+     */
+    fun goOn(session: SyncPlaySession) {
+        isStill = false
+        // One that fails has no link to the room, and joins it again with the next.
+        standstill.goesBackTo(wallMs())?.let(session::seek)
+    }
+
     /** Does what the room asks for in [step]. */
     fun follow(step: SyncplayStep) {
         if (!step.accepted) return
         val isCorrection = room?.commandId == step.machine.commandId
         room = step.machine
+        if (isStill) return waitWith(step.machine)
         when (val action = step.action) {
             // The viewer's own change, which the player has made already.
             is SyncplayAction.Broadcast -> Unit
@@ -129,14 +158,22 @@ class RoomFollower(
         }
     }
 
+    /** What of the room reaches a player whose server is away. */
+    private fun waitWith(machine: SyncplayMachine) {
+        val status = active ?: return
+        if (machine.paused && !status.paused) engine.pause()
+        if (!machine.paused && status.paused) engine.play()
+    }
+
     /** Where to open the video of a room that is at [machine]: where the room will be by the time it plays. */
     fun startMs(machine: SyncplayMachine): Long =
-        machine.projectedPositionMs(wallMs()) + if (machine.paused) 0 else costs.leadMs(loads = true)
+        standstill.goesBackTo(wallMs())?.takeIf { isStill } ?: machine.projectedPositionMs(wallMs()) + if (machine.paused) 0 else costs.leadMs(loads = true)
 
     /** Joins the room where it is now: on entering it, after its link was down, or once its video is back. */
     fun rejoin(machine: SyncplayMachine) {
         if (room?.commandId != machine.commandId) jump = null
         room = machine
+        if (isStill) return waitWith(machine)
         val roomMs = machine.projectedPositionMs(wallMs())
         if (machine.paused) stopAt(roomMs) else goTo(roomMs, isCorrection = true)
     }
@@ -144,7 +181,8 @@ class RoomFollower(
     /** The viewer sent the player to [positionMs], and the room plays on from there. */
     fun sent(positionMs: Long) {
         end()
-        jump = Jump(elapsedMs(), positionMs, loads(positionMs))
+        // How long an outage takes says nothing about a jump.
+        if (!isStill) jump = Jump(elapsedMs(), positionMs, loads(positionMs))
     }
 
     /** Ends a hold or a nudge: the viewer, the room or something else is about to use the player. */
@@ -161,6 +199,10 @@ class RoomFollower(
     /** Looks whether a jump has landed. To be called with every new status of the player. */
     fun settle() {
         val status = active ?: return
+        if (status.waitsFor != null && !isStill) {
+            isStill = true
+            end()
+        }
         if (status.error != null) return end()
         if (status.buffering) return
         val landed = jump?.takeIf { it.hasLanded(status, elapsedMs()) } ?: return catchUp(status)

@@ -9,6 +9,7 @@ import gg.multiplex.core.media.Marker
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.syncplay.Authority
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.RoomSnapshot
@@ -86,6 +87,13 @@ class WatchTogetherTest {
     }
 
     @Test
+    fun `a picture that runs is ready until it stops, however little is left of its buffer`() {
+        val last = active(positionMs = 60_000, bufferedPositionMs = 60_500).copy(paused = false)
+        assertTrue(WatchTogether.seatReady(LinkState.Open, last, roomItem.ratingKey))
+        assertFalse(WatchTogether.seatReady(LinkState.Open, last.copy(buffering = true, waitsFor = ServerLoss.Silent), roomItem.ratingKey))
+    }
+
+    @Test
     fun `media buffered to its end is ready, and live needs any prepared buffer`() {
         assertTrue(WatchTogether.seatReady(LinkState.Open, active(positionMs = 5_000, bufferedPositionMs = 8_000, durationMs = 8_000), roomItem.ratingKey))
         assertFalse(WatchTogether.seatReady(LinkState.Open, active(positionMs = 5_000, bufferedPositionMs = 7_999, durationMs = 8_000), roomItem.ratingKey))
@@ -120,6 +128,9 @@ class WatchTogetherTest {
         assertEquals("nudging small drift", SyncStatus.Syncing, status(machine = playing.copy(playbackRate = 1.02)))
         assertEquals("our command is unconfirmed", SyncStatus.Syncing, status(machine = playing.copy(authority = Authority.Claimed)))
         assertEquals(SyncStatus.Syncing, status(playback = onTime.copy(buffering = true)))
+        val waits = onTime.copy(buffering = true, waitsFor = ServerLoss.Silent)
+        assertEquals("its server is away", SyncStatus.Syncing, status(playback = waits))
+        assertEquals("away a moment before the end", SyncStatus.Syncing, status(playback = waits.copy(durationMs = 60_400)))
         assertEquals("stopped by a problem", SyncStatus.Connected, status(playback = onTime.copy(positionMs = 30_000, error = PlaybackProblem.LostConnection)))
         assertEquals("the room plays while this player is paused", SyncStatus.Syncing, status(playback = onTime.copy(paused = true)))
         assertEquals(SyncStatus.Paused, status(machine = playing.copy(paused = true)))
@@ -225,7 +236,7 @@ class WatchTogetherTest {
         val room = Room()
         val status = MutableStateFlow<PlaybackStatus>(PlaybackStatus.Idle)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            WatchTogether.reportReadiness(room.session, status, roomItem.ratingKey)
+            WatchTogether.reportReadiness(room.session, status, roomItem.ratingKey, RoomFollower(this, SlowEngine({ 0 }, listOf(0L)) { 0 }, roomItem.ratingKey, { 1_000 }, { 0 })) {}
         }
         val ready = """{"Set":{"ready":{"isReady":true}}}"""
         val notReady = """{"Set":{"ready":{"isReady":false}}}"""

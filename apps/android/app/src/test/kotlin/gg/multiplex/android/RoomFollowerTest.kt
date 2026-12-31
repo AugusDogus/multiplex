@@ -7,6 +7,7 @@ import gg.multiplex.android.playback.PlaybackEngine
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.QueueEntry
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncplayEvent
 import gg.multiplex.core.syncplay.SyncplayMachine
@@ -24,7 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** A player whose jumps take the next of [loadMs], over and over, or [decodeMs] when the place is buffered. */
-private class SlowEngine(private val nowMs: () -> Long, private val loadMs: List<Long>, private val decodeMs: (Long) -> Long) : PlaybackEngine {
+internal class SlowEngine(private val nowMs: () -> Long, private val loadMs: List<Long>, private val decodeMs: (Long) -> Long) : PlaybackEngine {
     private val film = NowPlaying("101", "Film", null, null, MediaTrack.Video, live = false)
     override val status = MutableStateFlow<PlaybackStatus>(active(0, paused = true, buffering = false))
     val jumps = mutableListOf<Long>()
@@ -45,15 +46,25 @@ private class SlowEngine(private val nowMs: () -> Long, private val loadMs: List
     private var landsAt: Long? = null
     private var buffer = 0L..30_000L
 
+    /** Its server is away and nothing is left to play. Without a loss it goes on with [leftMs]. */
+    var leftMs = 3_000L
+    var loss: ServerLoss? = null
+        set(value) {
+            field = value
+            buffer = position.toLong()..position.toLong() + if (value == null) leftMs else 0
+            tell()
+        }
+
     private fun active(positionMs: Long, paused: Boolean, buffering: Boolean) =
         PlaybackStatus.Active(film, positionMs, 7_200_000, paused, buffering, 1f, hasNext = false, sampledAtMs = nowMs(), loading = false)
 
     private fun tell() {
-        status.value = active(position.toLong(), paused, landsAt != null)
-            .copy(bufferedPositionMs = if (landsAt == null) buffer.last else position.toLong(), held = held, rate = rate.toFloat())
+        status.value = active(position.toLong(), paused, landsAt != null || loss != null)
+            .copy(bufferedPositionMs = if (landsAt == null) buffer.last else position.toLong(), held = held, rate = rate.toFloat(), waitsFor = loss)
     }
 
     fun pass(ms: Long) {
+        if (loss != null) return tell()
         landsAt?.let { if (nowMs() >= it) landsAt = null }
         if (landsAt == null && !paused) if (held) heldMs += ms else position += ms * rate
         val every = segmentMs
