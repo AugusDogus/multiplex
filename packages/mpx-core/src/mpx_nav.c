@@ -94,7 +94,7 @@ int mpx_nav_grid_columns(const MpxApp *app) {
   if (app->grid.list.shape == MPX_SHAPE_CARD) {
     /* A library's name needs more room on SD than a category's picture. */
     const bool libraries = app->screen == MPX_SCREEN_LIBRARIES;
-    return app->tier != MPX_TIER_4 ? 4 : libraries && !app->wide ? 2 : 3;
+    return app->tier != MPX_TIER_4 ? 4 : libraries ? 2 : 3;
   }
   const int sd = (int)MPX_FRAME_GRID_COLUMNS_SD + (app->wide ? 1 : 0);
   if (app->grid.list.shape == MPX_SHAPE_PHOTO)
