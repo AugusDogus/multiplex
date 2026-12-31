@@ -1368,6 +1368,10 @@ pub(crate) mod tests {
         }
     }
 
+    /// An address where nobody answers. A free port that was only looked up may go to another test, which
+    /// then answers there.
+    pub(crate) const NOWHERE: &str = "http://127.0.0.1:1";
+
     pub(crate) type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
     /// What the fixture PMS saw, how it answers the next part PUTs, and what the worker reported.

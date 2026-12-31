@@ -322,7 +322,7 @@ mod tests {
     use crate::{
         live::{
             Command,
-            tests::{Preroll, TestResult, async_transcode, films, with_fixture},
+            tests::{NOWHERE, Preroll, TestResult, async_transcode, films, with_fixture},
         },
         playback::SeekTarget,
         syncplay_ws::Syncplay,
@@ -419,9 +419,10 @@ mod tests {
                 let preroll = async_transcode(worker, fx)?;
                 worker.reopened = Some(Instant::now());
                 worker.player.as_mut().ok_or("player")?.seek_ms(40_000)?;
-                let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-                let gone = format!("http://{address}");
-                let uri = std::mem::replace(&mut worker.session.endpoint.connection.uri, gone);
+                let uri = std::mem::replace(
+                    &mut worker.session.endpoint.connection.uri,
+                    NOWHERE.to_owned(),
+                );
                 preroll.set(Preroll::Fails);
                 worker
                     .tick()
@@ -458,8 +459,7 @@ mod tests {
     fn a_film_plays_what_is_loaded_and_only_then_says_that_the_server_is_away() -> TestResult {
         with_fixture(|worker, fx| {
             async_transcode(worker, fx)?;
-            let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-            worker.session.endpoint.connection.uri = format!("http://{address}");
+            worker.session.endpoint.connection.uri = NOWHERE.to_owned();
             assert!(worker.session.home_hubs().is_err());
             wait(worker, |worker| worker.watch.is_gone())?;
             // Frames still come.

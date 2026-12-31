@@ -196,7 +196,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::{
-        live::tests::{TestResult, plex},
+        live::tests::{NOWHERE, TestResult, plex},
         net::Client,
     };
     use std::sync::{
@@ -281,8 +281,7 @@ mod tests {
     fn a_server_at_another_address_is_found_through_plex_tv() -> TestResult {
         let origin = plex(|_, _| None)?;
         let mut session = Client::new(Some(&origin))?.connect_with_token("account")?;
-        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        session.endpoint.connection.uri = format!("http://{address}");
+        session.endpoint.connection.uri = NOWHERE.to_owned();
         assert!(session.home_hubs().is_err());
         let mut watch = Watch::default();
         let answered = wait(&mut watch, &session, |_| false)?.ok_or("gone")?;

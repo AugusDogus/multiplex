@@ -336,15 +336,13 @@ mod tests {
     use super::*;
     use crate::live::{
         Notify, run,
-        tests::{TestResult, plex},
+        tests::{NOWHERE, TestResult, plex},
     };
     use std::sync::{Arc, Mutex};
 
     #[test]
     fn sign_in_canceled_while_offline_waits_for_a_retry() -> TestResult {
-        // Nothing listens here once the listener is dropped.
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let client = Client::new(Some(&format!("http://{addr}")))?;
+        let client = Client::new(Some(NOWHERE))?;
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
         let send: Notify = Arc::new(move |update| {
