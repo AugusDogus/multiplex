@@ -425,9 +425,9 @@ export function Transport(props: TransportProps) {
       onClick={() => toggle("Room")}
     >
       <PlayerIcon name="users" />
-      {/* Phones have no room for the dots; the panel lists every seat. */}
+      {/* Where there is no room for the dots, the panel lists every seat. */}
       {props.roomPanel ? (
-        <span className="hidden sm:inline-flex">
+        <span className={cn("hidden", phone ? "sm:inline-flex" : "lg:inline-flex")}>
           <SeatDots seats={props.seats ?? []} />
         </span>
       ) : null}
@@ -443,7 +443,7 @@ export function Transport(props: TransportProps) {
     (flow === "Playing" || props.drift.kind !== "InSync") ? (
       <span
         className={cn(
-          "rounded-full px-2.5 whitespace-nowrap py-0.5 text-[11px] font-semibold tabular-nums",
+          "truncate rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums",
           props.drift.kind === "InSync"
             ? "bg-emerald-500/20 text-emerald-300"
             : props.drift.kind === "Seeking"
@@ -483,6 +483,7 @@ export function Transport(props: TransportProps) {
       inert={props.hidden === true}
       data-media="video"
       data-chrome={chromeShown ? "shown" : "hidden"}
+      data-menu={popover === "None" ? undefined : "open"}
       aria-label={`Now playing: ${props.title}`}
       onPointerDown={(event) => {
         // Touching the picture is a gesture of its own (`usePlayerSurface`), which decides.
@@ -542,7 +543,17 @@ export function Transport(props: TransportProps) {
         </button>
       ) : null}
       {skipPrompt || upNext.shown ? (
-        <div className="pointer-events-none absolute right-4 bottom-28 z-20 flex flex-col items-end gap-3 md:right-6 md:bottom-32">
+        <div
+          className={cn(
+            "pointer-events-none absolute z-20 flex flex-col gap-3",
+            popover === "None"
+              ? "right-4 bottom-28 items-end md:right-6 md:bottom-32"
+              : // An open menu has that corner: beside it, or above it where the player is narrow.
+                "top-36 right-4 items-end @xl:top-auto @xl:right-auto @xl:left-4 @xl:max-w-[calc(100%-23rem)] @xl:items-start md:@xl:left-6",
+            // A phone has only its seek bar down there, and the title not far above.
+            popover !== "None" && (phone ? "@xl:bottom-20" : "@xl:bottom-28 md:@xl:bottom-32"),
+          )}
+        >
           {skipPrompt ? (
             <button
               type="button"
@@ -563,7 +574,11 @@ export function Transport(props: TransportProps) {
       ) : null}
       {phone ? (
         <div
-          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-6 bg-black/30 transition-opacity duration-200 group-data-[chrome=hidden]/transport:invisible group-data-[chrome=hidden]/transport:opacity-0"
+          className={cn(
+            "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-6 bg-black/30 transition-opacity duration-200 group-data-[chrome=hidden]/transport:invisible group-data-[chrome=hidden]/transport:opacity-0",
+            // Under an open menu, where a press only closes that.
+            popover !== "None" && "invisible opacity-0",
+          )}
           {...chrome.focusEvents}
         >
           <button
@@ -695,7 +710,6 @@ export function Transport(props: TransportProps) {
         {phone ? null : (
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
             <div className="flex min-w-0 items-center gap-2.5" data-side="start">
-              {roomButton}
               {driftPill}
             </div>
             <div className="flex items-center justify-center gap-2">
@@ -748,6 +762,7 @@ export function Transport(props: TransportProps) {
                   onChange={playback.changeVolume}
                 />
               </div>
+              {roomButton}
               {settingsButton}
               <button
                 type="button"

@@ -239,8 +239,8 @@ export function ReachPage(
       className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10"
     >
       <PageTitle name={ReachWords.title(state, waiting)} />
-      <section className="frost shadow-glass flex w-full max-w-md flex-col gap-6 rounded-2xl border bg-(--glass-card) p-6 sm:p-8">
-        <div className="bg-primary/10 text-primary flex size-12 items-center justify-center rounded-xl">
+      <section className="frost shadow-glass flex w-full max-w-md flex-col gap-6 rounded-2xl border bg-(--glass-card) p-6 text-center sm:p-8">
+        <div className="bg-primary/10 text-primary flex size-12 items-center justify-center self-center rounded-xl">
           <Command aria-hidden="true" className="size-6" />
         </div>
         <div className="flex flex-col gap-2">
@@ -253,7 +253,7 @@ export function ReachPage(
           {offer === undefined ? null : (
             <p className="text-muted-foreground text-sm text-pretty">{offer.name} answers.</p>
           )}
-          <p className="text-muted-foreground flex min-h-5 items-center text-sm">
+          <p className="text-muted-foreground flex min-h-5 items-center justify-center text-sm">
             <NextTry state={state} />
           </p>
         </div>
