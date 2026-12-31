@@ -70,6 +70,7 @@ import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.Crumb
 import gg.multiplex.android.ui.LocalDownloads
+import gg.multiplex.android.ui.LocalKnownServers
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Navigator
@@ -84,6 +85,7 @@ import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.primitives.ServerPicture
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
@@ -212,7 +214,7 @@ private fun Header(details: ItemDetails, viewModel: AppViewModel) {
                     timeLeft(item)?.let { TimeLeft(it) }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-                    Facts(item, viewModel)
+                    Facts(details, viewModel)
                     if (expanded) {
                         Actions(details, viewModel)
                         item.summary?.takeIf(String::isNotBlank)?.let {
@@ -235,7 +237,8 @@ private fun Backdrop(item: MediaItem, modifier: Modifier) {
     val canvas = Multiplex.palette.canvas
     val viewport = Multiplex.viewport
     val path = MediaFacts.backdrop(item) ?: return
-    val url = with(LocalDensity.current) { LocalImages.current.url(path, viewport.width.toPx(), (viewport.width / if (viewport.isExpanded) MultiplexTokens.Primitive.HeroBackdrop.ratio else 1f).toPx()) }
+    val server = LocalServer.current.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
+    val url = with(LocalDensity.current) { LibraryClient.backdropUrl(server, path, viewport.width.toPx(), (viewport.width / if (viewport.isExpanded) MultiplexTokens.Primitive.HeroBackdrop.ratio else 1f).toPx()) }
     Box(modifier) {
         // Short of the bottom, where rounding would let a line of the picture show under the fade.
         ServerPicture(url, contentDescription = null, Modifier.matchParentSize().padding(bottom = 1.dp), alignment = Alignment.TopCenter)
@@ -265,7 +268,8 @@ private fun TimeLeft(text: String) {
 
 /** Badges, titles, credits, facts, genres and score, in that order. */
 @Composable
-private fun Facts(item: MediaItem, viewModel: AppViewModel) {
+private fun Facts(details: ItemDetails, viewModel: AppViewModel) {
+    val item = details.item
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val type = MaterialTheme.typography
@@ -281,7 +285,7 @@ private fun Facts(item: MediaItem, viewModel: AppViewModel) {
     Text(MediaFacts.title(item), style = if (expanded) type.displaySmall else type.headlineMedium, color = palette.textPrimary, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
     MediaFacts.secondaryTitle(item)?.let { Text(it, style = if (expanded) type.headlineMedium else type.bodyLarge, color = palette.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis) }
     MediaFacts.directedBy(item)?.let { Text(it, style = type.bodyLarge, color = palette.textSecondary) }
-    MediaFacts.facts(item).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("  "), style = type.bodyMedium, color = palette.textSecondary) }
+    (contentsLine(details)?.let(::listOf) ?: MediaFacts.facts(item)).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("  "), style = type.bodyMedium, color = palette.textSecondary) }
     if (item.genres.isNotEmpty()) Badges { item.genres.take(MAX_GENRES).forEach { MultiplexBadge(it.tag) } }
     MediaFacts.score(item)?.let { score ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.quarter), modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Rated $score" }) {
@@ -493,7 +497,12 @@ fun deletePlaylistLabel(confirming: Boolean): String = if (confirming) CONFIRM_D
  * so its long tracks may as well be concerts or mixes, and calling them chapters could be wrong too.
  */
 internal fun listSummary(items: List<MediaItem>): String {
-    val length = items.sumOf { it.duration ?: 0 }.takeIf { it > 0 }?.let(MediaFormat::duration)
+    // A show, or an album in a collection, gives the length of one episode or none.
+    val length = items.sumOf { it.duration ?: 0 }.takeIf { it > 0 && items.none { item -> item.type in HOLDS_ITEMS } }?.let(MediaFormat::duration)
     if (length != null && items.all { it.type == "track" && !it.isShortSong }) return length
     return listOfNotNull(MediaFormat.count(items), length).joinToString(" · ")
 }
+
+/** What stands under the title of a playlist or a collection once its titles are here; null for anything else. */
+internal fun contentsLine(details: ItemDetails): String? =
+    details.children?.takeIf { details.item.type == Playlist.TYPE || details.item.type == MediaCollection.TYPE }?.let(::listSummary)

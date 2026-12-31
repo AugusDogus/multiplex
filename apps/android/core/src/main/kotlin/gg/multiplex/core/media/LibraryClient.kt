@@ -593,13 +593,22 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
                 ?.toString()
 
         /** Server-side image transcode for posters, stills, album art and photos. See [PictureAddress] for how one is found again. */
-        fun imageUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? =
+        fun imageUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? = pictureUrl(server, path, width, height, isBlurred = false)
+
+        /**
+         * The picture behind a page. The mosaic Plex makes of the posters in a playlist, or in a library or a
+         * collection without a picture, comes blurred: sharp, its details fight with the words over it.
+         */
+        fun backdropUrl(server: VerifiedServer, path: String, width: Float, height: Float): String? = pictureUrl(server, path, width, height, isBlurred = "/composite/" in path)
+
+        private fun pictureUrl(server: VerifiedServer, path: String, width: Float, height: Float, isBlurred: Boolean): String? =
             server.uri.toHttpUrlOrNull()?.newBuilder()
                 ?.encodedPath("/photo/:/transcode")
                 ?.addQueryParameter("width", width.roundToInt().toString())
                 ?.addQueryParameter("height", height.roundToInt().toString())
                 ?.addQueryParameter("minSize", "1")
                 ?.addQueryParameter("upscale", "1")
+                ?.apply { if (isBlurred) addQueryParameter("blur", "100") }
                 ?.addQueryParameter("url", path)
                 ?.addQueryParameter("X-Plex-Token", server.accessToken)
                 ?.fragment(server.machineIdentifier)

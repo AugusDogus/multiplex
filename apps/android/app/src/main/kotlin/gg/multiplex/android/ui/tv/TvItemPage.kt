@@ -37,6 +37,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.screens.RowPicture
+import gg.multiplex.android.ui.screens.contentsLine
 import gg.multiplex.android.ui.screens.lengthOf
 import gg.multiplex.android.ui.screens.nothingWith
 import gg.multiplex.android.ui.screens.rowAspect
@@ -100,7 +101,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
     // What the page shows is right all the same when only its server is gone, which the notice says.
     val failed = details.error?.takeUnless { isSaid(it, lacks = details.children == null) }
     val focus = nav.focus(page)
-    val stage = TvStage.of(server, item, page = true)
+    val stage = TvStage.of(server, item, page = true).let { stage -> contentsLine(details)?.let { stage.copy(facts = listOf(it)) } ?: stage }
     OnStage(stage)
 
     val rows = listOfNotNull(actionsRow(actions).takeIf { actions.isNotEmpty() }) +

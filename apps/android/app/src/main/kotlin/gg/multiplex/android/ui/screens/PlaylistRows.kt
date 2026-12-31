@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -201,7 +202,7 @@ internal fun LazyListScope.filmRows(details: ItemDetails, viewModel: AppViewMode
     val children = details.children.orEmpty()
     val items = drag.order ?: children
     val canArrange = canArrange(playlist)
-    item(key = "contents") { Box(Modifier.padding(top = gap, bottom = Multiplex.spacing.half)) { ContentsHeading(listSummary(items)) } }
+    item(key = "contents") { Spacer(Modifier.height(gap)) }
     itemsIndexed(items, key = { index, item -> item.playlistItemID?.let(::rowKey) ?: "row/$index/${item.ratingKey}" }) { index, item ->
         val server = LocalServer.current
         val id = item.playlistItemID.takeIf { canArrange }

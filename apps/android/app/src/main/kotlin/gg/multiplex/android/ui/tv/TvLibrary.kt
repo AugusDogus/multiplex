@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -212,31 +213,34 @@ private fun LetterStrip(letters: LetterIndex, at: String?, paged: PagedItems, fo
     val palette = Multiplex.palette
     val scope = rememberCoroutineScope()
     var jumping by remember(paged) { mutableStateOf<String?>(null) }
-    Column(modifier.padding(end = Tv.safeX / 2, bottom = Tv.safeY).width(Tv.railItem).fillMaxHeight(), Arrangement.Center, Alignment.CenterHorizontally) {
-        letters.starts.forEach { (letter, start) ->
-            TvPressable(
-                FocusSpot("letter:$letter", letter),
-                onClick = {
-                    if (jumping == null) {
-                        jumping = letter
-                        scope.launch {
-                            // The grid's keys follow from the listing, so the place is known before it is drawn.
-                            if (paged.reach(start)) {
-                                val listed = paged.state.value
-                                val index = listed.indexAt(start)
-                                val item = listed.items.getOrNull(index)
-                                if (item != null) focus.head(FocusSpot("browse:${index / columns}", item.ratingKey))
+    Box(modifier.padding(end = Tv.safeX / 2, bottom = Tv.safeY).width(Tv.railItem).fillMaxHeight(), Alignment.Center) {
+        // The picture behind the page can be as light as the letters.
+        Column(Modifier.background(palette.surface1.copy(alpha = PILL_ALPHA), CircleShape).padding(Tv.quarter / 2), horizontalAlignment = Alignment.CenterHorizontally) {
+            letters.starts.forEach { (letter, start) ->
+                TvPressable(
+                    FocusSpot("letter:$letter", letter),
+                    onClick = {
+                        if (jumping == null) {
+                            jumping = letter
+                            scope.launch {
+                                // The grid's keys follow from the listing, so the place is known before it is drawn.
+                                if (paged.reach(start)) {
+                                    val listed = paged.state.value
+                                    val index = listed.indexAt(start)
+                                    val item = listed.items.getOrNull(index)
+                                    if (item != null) focus.head(FocusSpot("browse:${index / columns}", item.ratingKey))
+                                }
+                                jumping = null
                             }
-                            jumping = null
                         }
+                    },
+                    modifier = Modifier.weight(1f, fill = false).semantics { contentDescription = "Go to $letter" },
+                    container = if (letter == at) palette.surface4 else Color.Transparent,
+                    content = if (letter == at) palette.textPrimary else palette.textSecondary,
+                ) {
+                    Box(Modifier.size(Tv.gap + Tv.quarter / 2), contentAlignment = Alignment.Center) {
+                        if (jumping == letter) BusySpinner(Modifier.size(Tv.half + Tv.quarter)) else Text(letter, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 1)
                     }
-                },
-                modifier = Modifier.weight(1f, fill = false).semantics { contentDescription = "Go to $letter" },
-                container = if (letter == at) palette.surface4 else Color.Transparent,
-                content = if (letter == at) palette.textPrimary else palette.textSecondary,
-            ) {
-                Box(Modifier.size(Tv.gap + Tv.quarter / 2), contentAlignment = Alignment.Center) {
-                    if (jumping == letter) BusySpinner(Modifier.size(Tv.half + Tv.quarter)) else Text(letter, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 1)
                 }
             }
         }

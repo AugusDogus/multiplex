@@ -64,15 +64,15 @@ import gg.multiplex.core.media.Tag
 import gg.multiplex.tokens.MultiplexTokens
 
 @Composable
-private fun Titled(title: String, content: @Composable () -> Unit) {
+private fun Titled(title: String?, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half)) {
-        ContentsHeading(title)
+        if (title != null) ContentsHeading(title)
         content()
     }
 }
 
 @Composable
-internal fun ContentsHeading(title: String) {
+private fun ContentsHeading(title: String) {
     Text(title, style = MaterialTheme.typography.headlineMedium, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() })
 }
 
@@ -109,7 +109,7 @@ internal fun TechnicalStrip(rows: List<InfoRow>) {
     }
 }
 
-private val HOLDS_ITEMS = setOf("show", "season", "artist", "album", "collection", "playlist", "photoalbum")
+internal val HOLDS_ITEMS = setOf("show", "season", "artist", "album", "collection", "playlist", "photoalbum")
 
 /** What is inside the item: seasons, episodes, albums, tracks, or a collection's or playlist's titles. With [waits] its server has to be back for them. */
 internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppViewModel, waits: Boolean, drag: RowDrag, gap: Dp) {
@@ -125,11 +125,12 @@ internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppView
     val episodes = children.filter { it.type == "episode" }
     when {
         isFilmList(details) -> filmRows(details, viewModel, drag, gap)
-        item.type == "playlist" -> rows("contents", children, viewModel, numbered = false, showArt = true)
-        item.type == "album" -> rows("contents", children, viewModel, numbered = true, showArt = false)
+        item.type == "playlist" -> rows(null, children, viewModel, numbered = false, showArt = true)
+        item.type == "album" -> rows(listSummary(children), children, viewModel, numbered = true, showArt = false)
         seasons.isNotEmpty() -> item(key = "seasons") { Seasons(seasons) }
         episodes.isNotEmpty() -> episodes(episodes, viewModel)
-        else -> posters(children, viewModel)
+        // How many titles a collection has stands under its own.
+        else -> posters(MediaFormat.count(children).takeIf { item.type != "collection" }, children, viewModel)
     }
 }
 
@@ -234,14 +235,14 @@ private fun EpisodeText(episode: MediaItem, modifier: Modifier = Modifier) {
 }
 
 /** Albums, a collection's titles or an album of photos: two across on phones, more on wide screens. */
-private fun LazyListScope.posters(children: List<MediaItem>, viewModel: AppViewModel) {
+private fun LazyListScope.posters(title: String?, children: List<MediaItem>, viewModel: AppViewModel) {
     item(key = "posters") {
         val nav = LocalNavigator.current
         val server = LocalServer.current
         val spacing = Multiplex.spacing
         val width = gridTileWidth()
         val columns = if (Multiplex.viewport.isExpanded) ((Multiplex.viewport.width * WIDE_CONTENT_FRACTION) / (width + spacing.half)).toInt().coerceAtLeast(2) else ((Multiplex.viewport.width - spacing.gutter) / (width + spacing.half)).toInt().coerceAtLeast(2)
-        Titled(MediaFormat.count(children)) {
+        Titled(title) {
             Column(Modifier.padding(horizontal = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
                 children.chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
@@ -257,9 +258,9 @@ private fun LazyListScope.posters(children: List<MediaItem>, viewModel: AppViewM
 private const val WIDE_CONTENT_FRACTION = 0.88f
 
 /** An album's tracks or a playlist's titles, in order. A tap plays from there on. */
-private fun LazyListScope.rows(key: String, children: List<MediaItem>, viewModel: AppViewModel, numbered: Boolean, showArt: Boolean) {
-    item(key = key) {
-        Titled(listSummary(children)) {
+private fun LazyListScope.rows(title: String?, children: List<MediaItem>, viewModel: AppViewModel, numbered: Boolean, showArt: Boolean) {
+    item(key = "contents") {
+        Titled(title) {
             Column(Modifier.padding(horizontal = Multiplex.spacing.half)) {
                 children.forEachIndexed { index, child -> ItemRow(child, children, viewModel, if (numbered) child.index ?: (index + 1) else null, showArt) }
             }
