@@ -99,6 +99,13 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
+    pub(crate) fn is_canceled(&self) -> bool {
+        matches!(
+            self,
+            Self::Download(crate::downloads::DownloadError::Canceled)
+        )
+    }
+
     /// Whether nobody was there to answer, rather than somebody who refused. A server that is starting
     /// answers everything with 503.
     pub(crate) fn is_lost(&self) -> bool {
@@ -2122,13 +2129,22 @@ impl Session {
         Ok(bytes)
     }
 
-    pub fn fetch_image(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
-        self.picture(&format!("picture:{width}x{height}:{path}"), || {
-            self.request_image(path, width, height)
+    /// A picture of at least this size. With `see_through` it keeps its transparent parts, which the
+    /// server fills otherwise.
+    pub fn fetch_image(
+        &self,
+        path: &str,
+        width: u32,
+        height: u32,
+        see_through: bool,
+    ) -> Result<Vec<u8>> {
+        let format = if see_through { "&format=png" } else { "" };
+        self.picture(&format!("picture:{width}x{height}{format}:{path}"), || {
+            self.request_image(path, width, height, format)
         })
     }
 
-    fn request_image(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
+    fn request_image(&self, path: &str, width: u32, height: u32, format: &str) -> Result<Vec<u8>> {
         let source = self.media_url(path)?;
         if source
             .query_pairs()
@@ -2138,7 +2154,7 @@ impl Session {
         }
         let encoded = url::form_urlencoded::byte_serialize(path.as_bytes()).collect::<String>();
         let transcode = format!(
-            "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&url={encoded}"
+            "/photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1{format}&url={encoded}"
         );
         self.pms_request("GET", &transcode)?
             .with_config()

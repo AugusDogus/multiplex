@@ -86,7 +86,10 @@ fn exercise(origin: &str, scripted: bool) -> TestResult {
             "//example.org/image",
             "/\\example.org/image",
         ] {
-            assert!(matches!(host.fetch_image(path, 2, 3), Err(Error::Media)));
+            assert!(matches!(
+                host.fetch_image(path, 2, 3, false),
+                Err(Error::Media)
+            ));
         }
         prefetch_artwork(&host, &catalog);
     }

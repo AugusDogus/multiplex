@@ -3,7 +3,7 @@
 use crate::{
     artwork::take_staged,
     catalog::{Catalog, PlaybackDetails, PlaylistType},
-    downloads::{Control, DownloadError, Partial, Scope},
+    downloads::{Control, DownloadError, Partial, Scope, posters},
     in_window::{LivePlayer, Setting},
     net::{
         Client, Error, LateServers, PinnedSource, Result, Session, Tuned, VerifiedServerCandidate,
@@ -114,9 +114,12 @@ fn downloads(session: &Session, send: &Notify) {
         send(Update::Status(e.to_string()));
     }
     match scope.list() {
-        Ok(rows) => send(Update::Downloads(scope, rows)),
+        Ok(rows) => {
+            let posters = posters(&rows);
+            send(Update::Downloads(scope, rows, posters))
+        }
         Err(e) => {
-            send(Update::Downloads(scope, vec![]));
+            send(Update::Downloads(scope, vec![], Default::default()));
             send(Update::Status(e.to_string()));
         }
     }
@@ -142,7 +145,10 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
         match Scope::cached(client.origin(), t) {
             Ok(Some(login)) => {
                 match login.scope.list() {
-                    Ok(rows) => send(Update::Downloads(login.scope.clone(), rows)),
+                    Ok(rows) => {
+                        let posters = posters(&rows);
+                        send(Update::Downloads(login.scope.clone(), rows, posters))
+                    }
                     Err(e) => send(Update::Status(e.to_string())),
                 }
                 remembered = Some(login);
@@ -573,8 +579,10 @@ impl Worker {
         if self.room.is_none()
             && (!self.queue.is_empty() || (self.auto_play && self.details.next.is_some()))
             && (tel.state == TransportState::Idle
+                // Some streams stand at their end without saying so.
                 || (tel.state == TransportState::Playing
-                    && self.details.countdown(&tel) == Some(0)))
+                    && tel.duration_ms > 0
+                    && tel.position_ms >= tel.duration_ms))
         {
             self.play_next()?;
         } else if tel.state == TransportState::Idle
@@ -726,15 +734,15 @@ impl Worker {
     }
     fn start_download(&mut self, partial: Partial) {
         let (send, session) = (self.send.clone(), self.session.clone());
-        let (scope, title) = (Scope::new(&session), partial.title().to_owned());
+        let (scope, wanted) = (Scope::new(&session), partial.wanted());
         let control = Control::default();
         let stop = control.clone();
         let tell = move |step| {
             let control = stop.clone();
-            let (scope, title) = (Scope::new(&session), title.clone());
+            let (scope, wanted) = (Scope::new(&session), wanted.clone());
             (
                 session.clone(),
-                Update::Progress(scope, title, step, control),
+                Update::Progress(scope, wanted, step, control),
             )
         };
         send(tell(partial.step(false)).1);
@@ -805,10 +813,18 @@ impl Worker {
                 self.session.rename_playlist(&key, &title)?;
                 (self.send)(Update::PlaylistsChanged(format!("Renamed to {title}.")));
             }
+            // The page shows the change already, so it is read again when that did not work too.
             LibraryCommand::MovePlaylistItem(key, item, after) => {
-                self.session
-                    .move_playlist_item(&key, &item, after.as_deref())?;
+                let moved = self
+                    .session
+                    .move_playlist_item(&key, &item, after.as_deref());
                 (self.send)(Update::PlaylistsChanged(String::new()));
+                moved?;
+            }
+            LibraryCommand::RemovePlaylistItem(key, item) => {
+                let removed = self.session.remove_playlist_item(&key, &item);
+                (self.send)(Update::PlaylistsChanged(String::new()));
+                removed?;
             }
             LibraryCommand::SetWatchlist(key, add) => {
                 self.session.set_watchlist(&key, add)?;
@@ -1058,6 +1074,15 @@ impl Worker {
                 } else {
                     let partial = Partial::new(&self.session, &item)?;
                     self.start_download(partial);
+                }
+            }
+            Command::DownloadAgain(key) => {
+                if self.download.is_some() {
+                    (self.send)(Update::Status("A download is already in progress.".into()));
+                } else {
+                    // Its file may be another one by now.
+                    let item = self.session.library_item(&key)?;
+                    self.start_download(Partial::new(&self.session, &item)?);
                 }
             }
             Command::Section(source, kind, request, look) => {

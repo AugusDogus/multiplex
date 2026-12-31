@@ -1,10 +1,11 @@
 //! A download on its way. What has arrived stays on disk when the connection is lost or the app is
 //! closed, and the rest follows once the server answers, if it is still the same file there.
 use super::{
-    BLOCK, DownloadError, LocalResult, STALL, Saved, Scope, Transfer, Version, identifier,
+    About, BLOCK, DownloadError, LocalResult, STALL, Saved, Scope, Transfer, Version, identifier,
     incoming, write_json,
 };
 use crate::{
+    artwork::ArtSlot,
     net::{Error, Result, Session},
     reach::delay,
     state::{media_item_duration_ms, media_item_title},
@@ -66,6 +67,17 @@ pub struct Step {
     pub percent: u8,
     /// Whether nothing comes, and it waits for the server.
     pub is_waiting: bool,
+    /// Bytes of the whole file, once the server has said.
+    pub size: u64,
+}
+
+/// A title that is on its way here, or did not arrive.
+#[derive(Clone)]
+pub struct Wanted {
+    pub key: String,
+    pub kind: MediaKind,
+    pub title: String,
+    pub about: About,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,6 +93,8 @@ pub(crate) struct Partial {
     version: Option<Version>,
     /// How much of it is certain to be on disk.
     held: u64,
+    #[serde(default)]
+    about: About,
 }
 
 /// Why a file did not arrive, as far as it matters for what comes next.
@@ -141,6 +155,7 @@ impl Partial {
             part_key: part_key.clone(),
             version: None,
             held: 0,
+            about: About::new(item),
         })
     }
 
@@ -170,8 +185,14 @@ impl Partial {
         Ok(None)
     }
 
-    pub(crate) fn title(&self) -> &str {
-        &self.title
+    /// Which title it is, for as long as it is on its way.
+    pub(crate) fn wanted(&self) -> Wanted {
+        Wanted {
+            key: self.key.clone(),
+            kind: self.kind,
+            title: self.title.clone(),
+            about: self.about.clone(),
+        }
     }
 
     fn about(&self, dir: &Path) -> PathBuf {
@@ -192,6 +213,7 @@ impl Partial {
         Step {
             percent: percent.unwrap_or(0).min(100) as u8,
             is_waiting,
+            size,
         }
     }
 
@@ -204,7 +226,15 @@ impl Partial {
         tell: impl FnMut(Step),
     ) -> Result<Saved> {
         let dir = self.scope.dir()?;
-        self.download_in(&dir, session, control, tell)
+        let saved = self.download_in(&dir, session, control, tell)?;
+        if let Some((_, path)) = &saved.about.poster
+            && let Ok(poster) =
+                crate::artwork::from_server(session, saved.kind, ArtSlot::Tile, path)
+        {
+            // The video is what counts. Without its poster it has an icon while the server is away.
+            let _ = fs::write(saved.poster(&dir), poster);
+        }
+        Ok(saved)
     }
 
     pub(crate) fn download_in(
@@ -398,6 +428,8 @@ impl Partial {
             pending: false,
             at_ms: None,
             known: None,
+            about: self.about.clone(),
+            size: self.held,
         };
         if let Err(error) = write_json(&saved.manifest(dir), &saved) {
             fs::remove_file(&path)?;
@@ -467,6 +499,7 @@ mod tests {
             part_key: "/library/parts/7/1/film.mp4".into(),
             version: None,
             held: 0,
+            about: About::default(),
         }
     }
 

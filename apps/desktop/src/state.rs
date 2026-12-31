@@ -44,7 +44,7 @@ pub use appearance::{AddTheme, ThemeSearch};
 pub use browse::{HomeRow, LibraryView};
 use demo::demo_shelves;
 use downloads::LocalPlayback;
-pub use downloads::{Downloads, Transfer};
+pub use downloads::{Downloads, Failed, Transfer};
 pub use keys::FocusTarget;
 pub(crate) use live_now::{LiveNow, airing};
 pub use pages::{ItemView, Listing, Load, Page};

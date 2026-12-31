@@ -1032,7 +1032,7 @@ fn bitrate(kbps: u64) -> Option<String> {
 }
 
 /// `3.9 GB`.
-fn file_size(bytes: u64) -> Option<String> {
+pub(crate) fn file_size(bytes: u64) -> Option<String> {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes == 0 {
         return None;

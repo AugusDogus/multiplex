@@ -108,7 +108,7 @@ impl Cinema {
         tel: &crate::playback::PlaybackTelemetry,
     ) -> Option<&MediaItem> {
         let is_up = match self.next_episode.card {
-            Card::Offered => self.details.offers_next(tel),
+            Card::Offered => self.details.is_ending(tel),
             Card::Dismissed => false,
             Card::Opening => true,
         };

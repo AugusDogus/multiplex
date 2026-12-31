@@ -10,21 +10,24 @@ use super::{
     c,
     controls::{
         Art, BUTTON_H, CONTROL_H, Tone, art_box, button, card_shadow, enabled, field, floating,
-        icon_button,
+        icon_button, progress_bar,
     },
-    failure, font,
+    font,
     icons::*,
-    instant, item_count, kind_icon, note, server_skeleton,
+    instant, item_count, kind_icon, note, server_skeleton, whole_page_failure,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
-    catalog::Playlist,
-    metadata::Metadata,
+    catalog::{Playlist, PlaylistType},
+    metadata::{Kind, Metadata, runtime},
     state::{DesktopState, LibraryPivot, Load, Menu, Page, Panel},
     tokens::{self, palette as p, space, veil, with_palette},
 };
 
 const CATEGORY_COLUMNS: usize = 3;
+/// Pictures in the rows of a playlist: a poster as high as a still is.
+const ROW_ART_H: f32 = space::XL * 2.0 + space::MD;
+const STILL_W: f32 = ROW_ART_H * 16.0 / 9.0;
 /// Playlists are managed in a narrower column, as on Web.
 const PLAYLIST_W: f32 = space::XL * 42.0 + space::LG;
 
@@ -80,11 +83,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
         && s.awaited_server().is_none()
     {
         let why = format!("{} could not be shown. {why}", shelf.title);
-        return scroller(el().w_full().px(INSET).child(failure(
-            &why,
-            "retry-library",
-            DesktopState::retry_library,
-        )));
+        return whole_page_failure(&why, "retry-library", DesktopState::retry_library);
     }
     let body = match s.library_pivot {
         LibraryPivot::Recommended => recommended(s, shelf, width),
@@ -407,12 +406,13 @@ fn categories(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     )
 }
 
-/// One playlist: rename or delete it, and reorder or open what is in it.
+/// One playlist: rename or delete it, and reorder, take out or open what is in it.
 pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
     let Some(Page::Playlist {
         playlist,
         rename,
         list,
+        landing,
     }) = s.page()
     else {
         return el();
@@ -468,6 +468,9 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
         }));
     let is_waiting = s.awaited_server().is_some() && matches!(list.load, Load::Failed(_));
     let rows = match &list.load {
+        _ if !list.items.is_empty() && playlist.playlist_type == PlaylistType::Video => {
+            videos(s, &list.items, editable, *landing, column)
+        }
         _ if !list.items.is_empty() => col().w_full().gap(space::SM).children(
             list.items
                 .iter()
@@ -499,6 +502,216 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
     )
 }
 
+/// A row of a playlist on its way to another place, by its number in the playlist.
+struct Dragged(String);
+
+/// What can be done with a row of a playlist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The list orders itself.
+    Fixed,
+    Movable,
+    /// The copy that follows the pointer.
+    Held,
+}
+
+/// The films and episodes of a playlist. One that can be changed has its rows dragged into another
+/// order.
+fn videos(
+    s: &DesktopState,
+    items: &[Metadata],
+    editable: bool,
+    landing: Option<usize>,
+    width: f32,
+) -> El {
+    // Stills are wider than posters, and the titles beside them stay in line.
+    let art_w = if items.iter().any(|item| item.kind() == Kind::Episode) {
+        STILL_W
+    } else {
+        ROW_ART_H * 2.0 / 3.0
+    };
+    let last = items.len();
+    col()
+        .w_full()
+        .children(items.iter().enumerate().map(|(i, item)| {
+            let line = |gap: usize, top: Option<f32>, bottom: Option<f32>| {
+                (landing == Some(gap)).then(|| {
+                    el().key("playlist-landing")
+                        .pin(Some(0.0), top, Some(0.0), bottom)
+                        .h(space::LINE * 2.0)
+                        .inert()
+                        .fill(c(p().accent))
+                })
+            };
+            let hold = if editable { Hold::Movable } else { Hold::Fixed };
+            let slot = el()
+                .key(format!("playlist-slot-{i}"))
+                .w_full()
+                .py(space::XS)
+                .child(video_row(s, i, item, (art_w, width), hold))
+                // The gap between two rows belongs to both, and its line lies in the middle.
+                .children(line(i, Some(-space::LINE), None))
+                .children(
+                    (i + 1 == last)
+                        .then(|| line(last, None, Some(-space::LINE)))
+                        .flatten(),
+                );
+            if !editable {
+                return slot;
+            }
+            let gap = move |at: rune::PointerEvent| if at.y > at.h / 2.0 { i + 1 } else { i };
+            slot.on_payload_hover(move |s: &mut DesktopState, hover, _| {
+                s.show_landing(hover.point().map(gap));
+            })
+            .on_payload_drop_as(
+                move |s: &mut DesktopState, row: &Dragged, at, _: &mut rune::Tx| {
+                    s.land_playlist_item(&row.0, gap(at));
+                },
+            )
+        }))
+}
+
+/// One film or episode: its place, a picture, what it is, how long, and how far it was watched.
+fn video_row(
+    s: &DesktopState,
+    index: usize,
+    item: &Metadata,
+    (art_w, width): (f32, f32),
+    hold: Hold,
+) -> El {
+    let is_episode = item.kind() == Kind::Episode;
+    let (slot, w) = if is_episode {
+        (ArtSlot::Episode, STILL_W)
+    } else {
+        (ArtSlot::Tile, ROW_ART_H * 2.0 / 3.0)
+    };
+    let mut art = art_box(&browse::item_art(s, item, slot), w, ROW_ART_H);
+    if item.progress() > 0 {
+        art = art.child(progress_bar(
+            item.progress(),
+            row()
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .fill(a(ART.canvas, veil::TRACK)),
+            ART.accent,
+        ));
+    }
+    let detail = if is_episode {
+        let parts = [item.grandparent_title.clone(), item.episode_code()];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    } else {
+        item.captions().join(" · ")
+    };
+    let seen = item
+        .time_left()
+        .or_else(|| item.is_watched().then(|| "Watched".to_owned()));
+    let length = item.duration.and_then(runtime);
+    let small = |line: String| {
+        text(line)
+            .font(font(TypeRole::Overline, 0.0))
+            .color(c(p().text_secondary))
+            .truncate()
+    };
+    let label = [Some(item.title.clone()), Some(detail.clone())]
+        .into_iter()
+        .chain([length.clone(), seen.clone()])
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let id = item
+        .playlist_item_id
+        .clone()
+        .filter(|_| hold == Hold::Movable);
+    let is_movable = id.is_some();
+    let handle = id.map(|id| {
+        let (palette, held) = (p(), item.clone());
+        icon_button(
+            format!("playlist-move-{index}"),
+            format!("Move {}", item.title),
+            &ICON_GRIP,
+            |_| {},
+        )
+        .help("Drag to another place, or press the arrow keys")
+        .cursor(rune::Cursor::Grab)
+        .on_drag_payload(move |_: &DesktopState| Some(rune::DragPayload::new(Dragged(id.clone()))))
+        // The whole row follows the pointer. It is drawn after the page, once its palette is no
+        // longer set.
+        .drag_ghost_offset(
+            -(space::MD + space::LINE),
+            -(ROW_ART_H - CONTROL_H) / 2.0 - space::MD - space::LINE,
+        )
+        .drag_preview(move |s: &DesktopState| {
+            with_palette(palette, || {
+                video_row(s, index, &held, (art_w, width), Hold::Held).w(width)
+            })
+        })
+        .on_key(move |s: &mut DesktopState, event, _| {
+            let up = match event.key {
+                rune::Key::Up => true,
+                rune::Key::Down => false,
+                _ => return false,
+            };
+            s.step_playlist_item(index, up);
+            true
+        })
+    });
+    let remove = is_movable.then(|| {
+        icon_button(
+            format!("playlist-remove-{index}"),
+            format!("Remove {} from this playlist", item.title),
+            &ICON_CLOSE,
+            move |s| s.remove_playlist_item(index),
+        )
+    });
+    let open = item.clone();
+    row()
+        .key(format!("playlist-item-{index}"))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .on_press(move |s: &mut DesktopState| s.open_metadata(&open))
+        .w_full()
+        .items_center()
+        .gap(space::MD)
+        .padding(space::MD)
+        .radius(tokens::tile_radius())
+        .fill(c(p().surface1))
+        .border(space::LINE, a(p().text_primary, veil::SOFT))
+        .hover_fill(c(p().surface2))
+        .children(handle)
+        .children((hold == Hold::Held).then(|| {
+            el().size(CONTROL_H, CONTROL_H)
+                .center()
+                .child(icon(&ICON_GRIP, space::LG).color(c(p().text_secondary)))
+        }))
+        .child(
+            row()
+                .w(space::XL + space::XS)
+                .justify_center()
+                .child(note((index + 1).to_string())),
+        )
+        .child(row().w(art_w).justify_center().child(art))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(item.title.clone())
+                        .font(font(TypeRole::Body, 100.0))
+                        .color(c(p().text_primary))
+                        .truncate(),
+                )
+                .child(small(detail)),
+        )
+        .child(
+            col()
+                .shrink_by(0.0)
+                .items_end()
+                .children(length.map(note))
+                .children(seen.map(small)),
+        )
+        .children(remove)
+}
+
 fn playlist_row(
     s: &DesktopState,
     index: usize,
@@ -519,7 +732,7 @@ fn playlist_row(
                 format!("playlist-{name}-{index}"),
                 format!("Move {} {name}", item.title),
                 glyph,
-                move |s| s.move_playlist_item(index, up),
+                move |s| s.step_playlist_item(index, up),
             ),
             on,
         )

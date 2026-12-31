@@ -10,7 +10,7 @@ use super::{
     ART, PILL, PRESS_SCALE, a,
     browse::item_art,
     c,
-    controls::{Art, Tone, art_box, busy, button, card_shadow, enabled, floating},
+    controls::{Art, Tone, art_box, busy, button, card_shadow, enabled, floating, progress_bar},
     font, format_mmss,
     icons::*,
     kind_icon,
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     artwork::ArtSlot,
+    catalog::PlaybackDetails,
     live::{Card, Command, Flow},
     metadata::{Kind, Metadata},
     playback::{PlaybackBackend, PlaybackTelemetry, SeekTarget, TransportState, VideoSurface},
@@ -36,6 +37,8 @@ const PAD: f32 = space::XL;
 const COVER: f32 = space::XL * 13.0 + space::SM;
 /// Room the controls take under captions, prompts and Up Next.
 const CONTROLS_H: f32 = space::XL * 4.0;
+/// The Up Next card, as wide as on Web.
+const UP_NEXT_W: f32 = space::XL * 13.0 + space::SM;
 const DOCK_THUMB_H: f32 = space::XL * 2.0;
 /// Names the bar with the time, for the menus above it.
 pub(super) const POSITION: &str = "transport-position";
@@ -773,21 +776,25 @@ fn caption_box(caption: &str, size: CaptionSize, lift: f32) -> El {
         )
 }
 
-/// The title the card offers, and in how many seconds it plays by itself. A room offers it whether
-/// or not Auto Play is on: with it off, the viewer can still go after the others.
+/// The title the card offers, and in how many seconds it plays by itself. It is offered whether or
+/// not Auto Play is on: with it off, it only plays when it is asked for.
 fn up_next<'a>(
     s: &'a DesktopState,
     tel: &PlaybackTelemetry,
 ) -> Option<(&'a MediaItem, Option<u64>)> {
     let details = &s.cinema.details;
+    let countdown = details.countdown(tel);
     if s.in_room() {
-        let counts = s.prefs.auto_play.then(|| details.room_countdown(tel));
-        return Some((s.cinema.offered_to_room(tel)?, counts.flatten()));
+        let next = s.cinema.offered_to_room(tel)?;
+        return Some((next, countdown.filter(|_| s.prefs.auto_play)));
     }
     // The next song simply follows, as it does on a record.
-    let next = s.cinema.next(s.prefs.auto_play);
-    let next = next.filter(|_| tel.media_kind != MediaKind::Music)?;
-    Some((next, Some(details.countdown(tel)?)))
+    if tel.media_kind == MediaKind::Music || !details.is_ending(tel) {
+        return None;
+    }
+    let next = s.cinema.next(true)?;
+    let plays_by_itself = s.cinema.next(s.prefs.auto_play).is_some();
+    Some((next, countdown.filter(|_| plays_by_itself)))
 }
 
 /// Skip buttons while an intro or the credits play, and the title that plays next.
@@ -812,76 +819,95 @@ fn prompts(s: &DesktopState, tel: &PlaybackTelemetry) -> Vec<El> {
                 floating(skip.h(space::XL + space::MD), tokens::tile_radius()).pin(
                     None,
                     None,
-                    Some(PAD + TIME_W + space::MD),
+                    Some(PAD),
                     Some(CONTROLS_H),
                 ),
             );
         }
     }
-    if let Some((next, remaining)) = up_next(s, tel) {
-        let is_opening = s.in_room() && s.cinema.next_episode.card == Card::Opening;
-        let play = button("next-play", "Play Now", None, Tone::Primary, |s| {
-            s.send(Command::Next)
-        });
-        let play = if is_opening { busy(play) } else { play };
-        let dismiss = button("next-dismiss", "Cancel", None, Tone::Secondary, |s| {
-            s.send(Command::Dismiss)
-        });
-        let line = up_next_line(&Metadata::from(next));
-        let card = floating(
-            col()
-                .key("up-next")
-                .role("dialog")
-                .label(format!("Up next, {line}"))
-                .w(space::XL * 18.0 + space::LG)
-                .padding(space::LG)
-                .gap(space::MD),
-            tokens::tile_radius(),
-        )
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(space::LG)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .child(
-                            text("Up Next")
-                                .font(font(TypeRole::Caption, 100.0))
-                                .color(c(p().text_primary)),
-                        )
-                        .child(
-                            text(line)
-                                .font(font(TypeRole::Overline, 0.0))
-                                .color(c(p().text_secondary))
-                                .truncate(),
-                        ),
-                )
-                .children(remaining.filter(|_| !is_opening).map(|remaining| {
-                    text(remaining.to_string())
-                        .key("up-next-countdown")
-                        .label(format!("{remaining} seconds"))
-                        .font(font(TypeRole::Body, 300.0))
-                        .color(c(p().text_primary))
-                })),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .children((!is_opening).then(|| dismiss.grow(1.0).flex_basis(0.0)))
-                .child(play.grow(1.0).flex_basis(0.0)),
-        );
-        prompts.push(
-            row()
-                .pin(Some(0.0), None, Some(0.0), Some(CONTROLS_H))
-                .justify_center()
-                .child(card),
-        );
+    if let Some((next, countdown)) = up_next(s, tel) {
+        prompts.push(up_next_card(s, &Metadata::from(next), countdown).pin(
+            None,
+            None,
+            Some(PAD),
+            Some(CONTROLS_H),
+        ));
     }
     prompts
+}
+
+fn up_next_card(s: &DesktopState, next: &Metadata, countdown: Option<u64>) -> El {
+    let is_opening = s.in_room() && s.cinema.next_episode.card == Card::Opening;
+    let play = button("next-play", "Play Now", None, Tone::Primary, |s| {
+        s.send(Command::Next)
+    });
+    let play = if is_opening { busy(play) } else { play };
+    let dismiss = button("next-dismiss", "Dismiss", None, Tone::Quiet, |s| {
+        s.send(Command::Dismiss)
+    });
+    let (title, detail) = match next.episode_code() {
+        Some(code) => (
+            format!("{code} · {}", next.title),
+            next.grandparent_title.clone(),
+        ),
+        None => (next.title.clone(), next.year.map(|year| year.to_string())),
+    };
+    let small = |line: String| {
+        text(line)
+            .font(font(TypeRole::Overline, 0.0))
+            .color(c(p().text_secondary))
+            .truncate()
+    };
+    floating(
+        col()
+            .key("up-next")
+            .role("dialog")
+            .label(format!("Up next, {}", up_next_line(next)))
+            .w(UP_NEXT_W)
+            .padding(space::LG)
+            .gap(space::MD),
+        tokens::sheet_radius(),
+    )
+    .child(
+        col()
+            .w_full()
+            .gap(space::XS)
+            .child(small("Up Next".into()))
+            .child(
+                text(title)
+                    .font(font(TypeRole::Body, 200.0))
+                    .color(c(p().text_primary))
+                    .wrap()
+                    .max_lines(2),
+            )
+            .children(detail.map(small)),
+    )
+    .children(countdown.filter(|_| !is_opening).map(|seconds| {
+        col()
+            .key("up-next-countdown")
+            .role("timer")
+            .label(format!("Playing in {seconds} seconds"))
+            .w_full()
+            .gap(space::SM)
+            .child(small(format!("Playing in {seconds} s")))
+            .child(progress_bar(
+                crate::metadata::percent(seconds * 1000, PlaybackDetails::COUNTDOWN_MS),
+                row()
+                    .w_full()
+                    .radius(PILL)
+                    .clip_rounded(space::XS / 2.0)
+                    .fill(a(p().text_primary, veil::RAISED)),
+                p().text_primary,
+            ))
+    }))
+    .child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(space::SM)
+            .child(play.grow(1.0))
+            .children((!is_opening).then_some(dismiss)),
+    )
 }
 
 /// Whether the page has a player bar under it: one left open behind the library, or one in a
