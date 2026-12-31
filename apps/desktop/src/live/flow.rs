@@ -392,6 +392,28 @@ mod tests {
     }
 
     #[test]
+    fn a_film_plays_what_is_loaded_and_only_then_says_that_the_server_is_away() -> TestResult {
+        with_fixture(|worker, fx| {
+            async_transcode(worker, fx)?;
+            let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+            worker.session.endpoint.connection.uri = format!("http://{address}");
+            assert!(worker.session.home_hubs().is_err());
+            wait(worker, |worker| worker.watch.is_gone())?;
+            // Frames still come.
+            for _ in 0..3 {
+                worker.player.as_mut().ok_or("player")?.play()?;
+                worker.tick()?;
+            }
+            assert!(!worker.has_stopped());
+            let stood = Instant::now().checked_sub(WAITS_AFTER).ok_or("clock")?;
+            worker.moved = worker.moved.map(|(progress, _)| (progress, stood));
+            let lost = worker.tick().err().ok_or("it waits for nothing")?;
+            assert!(lost.is_lost());
+            Ok(())
+        })
+    }
+
+    #[test]
     fn a_film_does_not_start_by_itself_after_a_long_time_or_for_ever() -> TestResult {
         with_fixture(|worker, fx| {
             async_transcode(worker, fx)?;

@@ -27,6 +27,20 @@ impl HeadStart {
     }
 }
 
+/// Whether a player still has picture to show without its server, shared with its sources. They go on
+/// asking for that long, and a server that is back in time was never missed.
+#[derive(Clone, Default)]
+pub(crate) struct Reserve(Arc<AtomicBool>);
+
+impl Reserve {
+    pub fn set(&self, lasts: bool) {
+        self.0.store(lasts, Ordering::Release);
+    }
+    pub fn lasts(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// Whether `address` is that of a playlist, the only thing here that has to be read as a whole.
 pub(crate) fn is_playlist(address: &str) -> bool {
     Url::parse(address).is_ok_and(|url| url.path().ends_with(".m3u8"))

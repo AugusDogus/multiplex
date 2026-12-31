@@ -1,7 +1,7 @@
 //! The GStreamer sink releases frames on the audio clock. Rune's one-frame mailbox
 //! wakes the compositor directly, independent of the lower-frequency Plex worker.
 use crate::film_clock::{Aim, FilmClock};
-use crate::head_start::HeadStart;
+use crate::head_start::{HeadStart, Reserve};
 use crate::playback::{
     PlaybackBackend, PlaybackError, PlaybackTelemetry, TransportState, ZeroCopyInteropHandle,
 };
@@ -216,9 +216,33 @@ enum Subtitle {
 const QUIET: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// How much of a converted film is loaded ahead, by time and by size. GStreamer's own limits are 5
+/// seconds and 2 MB, which a server that restarts outlasts. By size a stream of 20 Mbit/s still gets
+/// 33 seconds.
+const AHEAD: ClockTime = ClockTime::from_seconds(35);
+const AHEAD_BYTES: i32 = 80 << 20;
+/// How full that is, in percent, once playback can begin, and when it is about to stop: 5 seconds, as
+/// before, and less than one.
+const ENOUGH: i32 = 14;
+const NEARLY_OUT: i32 = 2;
+/// No more of a song than that is played after a failure: its clock can run on without any sound.
+const SONG_LASTS_AT_MOST: Duration = Duration::from_secs(40);
+/// How long a picture stands still before nothing more is left to show.
+const STANDS: Duration = Duration::from_secs(1);
+
 struct Wish {
     ms: u64,
     at: Instant,
+}
+
+/// Whether so many percent are enough to play, for a player that does or does not wait for data.
+fn fills(loads_ahead: bool, is_waiting: bool, percent: i32) -> bool {
+    percent
+        >= match (loads_ahead, is_waiting) {
+            (false, _) => 100,
+            (true, true) => ENOUGH,
+            (true, false) => NEARLY_OUT,
+        }
 }
 
 pub struct InWindowPlayer {
@@ -241,6 +265,13 @@ pub struct InWindowPlayer {
     held: bool,
     start: HeadStart,
     clock: FilmClock,
+    reserve: Reserve,
+    /// Whether this much is loaded ahead: a channel has no more than what was just broadcast.
+    loads_ahead: bool,
+    /// Why nothing more comes. What was loaded before that is shown first.
+    failed: Option<(PlaybackError, Instant)>,
+    /// The frame last seen, or the place in a song, and since when.
+    shown: (u64, Instant),
 }
 
 impl InWindowPlayer {
@@ -295,16 +326,17 @@ impl InWindowPlayer {
             .map_err(|_| PlaybackError::Pipeline("create playbin"))?;
         let start = HeadStart::default();
         let clock = FilmClock::default();
+        let reserve = Reserve::default();
         pipeline.connect("deep-element-added", false, {
             #[cfg(target_os = "linux")]
-            let start = start.clone();
+            let (start, reserve) = (start.clone(), reserve.clone());
             let clock = clock.clone();
             move |values| {
                 let element = values.get(2)?.get::<gst::Element>().ok()?;
                 clock.follow(&element);
                 #[cfg(target_os = "linux")]
                 if let Some(source) = element.downcast_ref::<crate::http_source::HttpSource>() {
-                    source.follow(start.clone());
+                    source.follow(start.clone(), reserve.clone());
                 }
                 None
             }
@@ -324,6 +356,10 @@ impl InWindowPlayer {
             held: false,
             start,
             clock,
+            reserve,
+            loads_ahead: false,
+            failed: None,
+            shown: (0, Instant::now()),
             info: PlaybackTelemetry {
                 backend_name: "GStreamer",
                 state: TransportState::Idle,
@@ -453,6 +489,40 @@ impl InWindowPlayer {
         self.seeking = Some(Instant::now());
         Ok(())
     }
+    /// Notes whether there is still something loaded to show. Once there is not, a stream that failed
+    /// before that has failed.
+    fn look_at_reserve(&mut self) -> Result<()> {
+        let now = Instant::now();
+        let is_music = self.info.media_kind == MediaKind::Music;
+        let progress = if is_music {
+            self.info.position_ms
+        } else {
+            self.info.presented_frames
+        };
+        if progress != self.shown.0 || self.info.state != TransportState::Playing || self.held {
+            self.shown = (progress, now);
+        }
+        let stands = now.duration_since(self.shown.1) >= STANDS;
+        let is_settled = !self.preroll && self.seeking.is_none() && self.pending_seek.is_none();
+        let lasts = self.loads_ahead
+            && is_settled
+            && !stands
+            && progress > 0
+            && self.info.state != TransportState::Idle;
+        self.reserve.set(lasts);
+        match self.failed.take() {
+            // Its end says for itself whether it came too early.
+            Some(_) if self.info.state == TransportState::Idle => Ok(()),
+            Some((failure, since))
+                if lasts && (!is_music || now.duration_since(since) < SONG_LASTS_AT_MOST) =>
+            {
+                self.failed = Some((failure, since));
+                Ok(())
+            }
+            Some((failure, _)) => Err(failure),
+            None => Ok(()),
+        }
+    }
     /// Sends the newest wish if its turn has come.
     fn send_wish(&mut self) {
         let due = self.seeking.is_none_or(|sent| {
@@ -510,6 +580,17 @@ impl PlaybackBackend for InWindowPlayer {
         self.hls = url::Url::parse(key).is_ok_and(|url| url.path().ends_with(".m3u8"));
         self.pending_seek = None;
         self.start.set(false);
+        self.reserve.set(false);
+        self.failed = None;
+        self.shown = (0, Instant::now());
+        self.loads_ahead = self.hls && kind != MediaKind::LiveTv;
+        let (bytes, time) = if self.loads_ahead {
+            (AHEAD_BYTES, AHEAD.nseconds() as i64)
+        } else {
+            (-1, -1)
+        };
+        self.pipeline.set_property("buffer-size", bytes);
+        self.pipeline.set_property("buffer-duration", time);
         self.clock
             .opens(self.hls && matches!(kind, MediaKind::Movie | MediaKind::Tv));
         self.info.presented_frames = 0;
@@ -594,7 +675,11 @@ impl PlaybackBackend for InWindowPlayer {
         while let Some(message) = bus.pop() {
             match message.view() {
                 gst::MessageView::Error(_) => {
-                    return Err(PlaybackError::Pipeline("decode this item"));
+                    let failure = PlaybackError::Pipeline("decode this item");
+                    if !self.reserve.lasts() {
+                        return Err(failure);
+                    }
+                    self.failed.get_or_insert((failure, Instant::now()));
                 }
                 // The end of what played before a seek is not the end of what plays after it.
                 gst::MessageView::Eos(_)
@@ -602,7 +687,10 @@ impl PlaybackBackend for InWindowPlayer {
                 {
                     self.info.state = TransportState::Idle
                 }
-                gst::MessageView::Buffering(progress) => self.buffering = progress.percent() < 100,
+                gst::MessageView::Buffering(progress) => {
+                    let is_enough = fills(self.loads_ahead, self.buffering, progress.percent());
+                    self.buffering = !is_enough;
+                }
                 gst::MessageView::AsyncDone(_) if !self.preroll => {
                     self.seeking = None;
                     if let Some(aim) = self.clock.better_aim()
@@ -655,7 +743,7 @@ impl PlaybackBackend for InWindowPlayer {
                 height: frame.size[1],
             };
         }
-        Ok(())
+        self.look_at_reserve()
     }
     fn telemetry(&self) -> PlaybackTelemetry {
         self.info.clone()
@@ -784,6 +872,7 @@ impl LivePlayer for crate::playback::MpvIpcBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU16, Ordering};
 
     #[test]
     fn negotiated_hdr_and_sdr_keep_their_transfer()
@@ -1085,6 +1174,17 @@ mod tests {
         dir: std::path::PathBuf,
         starts_at: f64,
     ) -> std::io::Result<(String, std::sync::mpsc::Receiver<String>)> {
+        stream_while(dir, starts_at, Arc::default())
+    }
+
+    /// As `stream_from`, from a server that is there while `gone` is zero. With another number it
+    /// answers with that status, or with none for [`HANGS_UP`].
+    #[cfg(target_os = "linux")]
+    fn stream_while(
+        dir: std::path::PathBuf,
+        starts_at: f64,
+        gone: Arc<AtomicU16>,
+    ) -> std::io::Result<(String, std::sync::mpsc::Receiver<String>)> {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let address = format!(
@@ -1095,7 +1195,7 @@ mod tests {
         std::thread::spawn(move || -> std::io::Result<()> {
             for socket in listener.incoming() {
                 let mut socket = socket?;
-                let (dir, tx) = (dir.clone(), tx.clone());
+                let (dir, tx, gone) = (dir.clone(), tx.clone(), gone.clone());
                 std::thread::spawn(move || -> std::io::Result<()> {
                     let mut lines = BufReader::new(socket.try_clone()?).lines();
                     while let Some(request) = lines.next() {
@@ -1108,6 +1208,17 @@ mod tests {
                         let path = request.split(' ').nth(1).unwrap_or_default();
                         let name = path.split('?').next().unwrap_or_default();
                         let name = name.trim_start_matches('/');
+                        match gone.load(Ordering::Acquire) {
+                            0 => {}
+                            HANGS_UP => return Ok(()),
+                            status => {
+                                write!(
+                                    socket,
+                                    "HTTP/1.1 {status} Gone\r\nContent-Length: 0\r\n\r\n"
+                                )?;
+                                continue;
+                            }
+                        }
                         let Ok(mut body) = std::fs::read(dir.join(name)) else {
                             let starting = "HTTP/1.1 503 Starting\r\nContent-Length: 0\r\n\r\n";
                             socket.write_all(starting.as_bytes())?;
@@ -1130,6 +1241,141 @@ mod tests {
             Ok(())
         });
         Ok((address, asked))
+    }
+
+    const HANGS_UP: u16 = 1;
+
+    /// A film of a minute in pieces of two seconds, with its time stamps where Plex begins them.
+    #[cfg(target_os = "linux")]
+    fn minute(dir: &std::path::Path) -> TestResult {
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args(["-loglevel", "error"])
+                .args(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24"])
+                .args(["-c:v", "libx264", "-g", "48", "-sc_threshold", "0"])
+                .args(["-t", "60", "-hls_time", "2", "-hls_playlist_type", "vod"])
+                .args(["-muxdelay", "0", "-output_ts_offset", "10"])
+                .args(["-hls_segment_filename"])
+                .arg(dir.join("%05d.ts"))
+                .arg(dir.join("start.m3u8"))
+                .status()?
+                .success()
+        );
+        Ok(())
+    }
+
+    /// Plays `url` until half a minute of it is loaded, then takes the server away and plays on a few
+    /// times as fast. Says how many pieces there are.
+    #[cfg(target_os = "linux")]
+    fn play_until_gone(
+        (url, asked): &(String, std::sync::mpsc::Receiver<String>),
+        gone: &AtomicU16,
+        how: u16,
+    ) -> std::result::Result<(InWindowPlayer, u64), Box<dyn std::error::Error>> {
+        let mut player = InWindowPlayer::new(NativeSurface::new())?;
+        player.load(url, MediaKind::Movie, 60_000)?;
+        let start = Instant::now();
+        let mut pieces = 0;
+        while player.telemetry().position_ms < 1_000
+            || pieces * 2_000 < player.telemetry().position_ms + 32_000
+        {
+            let tel = player.telemetry();
+            assert!(start.elapsed().as_secs() < 20, "{pieces} pieces, {tel:?}");
+            run_for(&mut player, Duration::from_millis(5))?;
+            pieces += asked.try_iter().count() as u64;
+        }
+        gone.store(how, Ordering::Release);
+        player.nudge(4.0)?;
+        pieces += asked.try_iter().count() as u64;
+        Ok((player, pieces))
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_converted_film_loads_half_a_minute_ahead_and_shows_all_of_it() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        minute(dir.path())?;
+        for how in [HANGS_UP, 503] {
+            let gone = Arc::new(AtomicU16::new(0));
+            let stream = stream_while(dir.path().to_owned(), 0.0, gone.clone())?;
+            let (mut player, pieces) = play_until_gone(&stream, &gone, how)?;
+            let start = Instant::now();
+            let ended = loop {
+                assert!(start.elapsed().as_secs() < 30, "{:?}", player.telemetry());
+                let ticked = player.tick(0);
+                let tel = player.telemetry();
+                if ticked.is_err() || tel.is_cut_short() {
+                    break tel.position_ms;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            // The last of them may have been on its way.
+            let loaded = (pieces - 1) * 2_000;
+            assert!(ended + 200 >= loaded, "{how}: {ended} of {loaded} ms");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_server_that_is_back_in_time_is_never_missed() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        minute(dir.path())?;
+        for how in [HANGS_UP, 503] {
+            let gone = Arc::new(AtomicU16::new(0));
+            let stream = stream_while(dir.path().to_owned(), 0.0, gone.clone())?;
+            let (mut player, _) = play_until_gone(&stream, &gone, how)?;
+            run_for(&mut player, Duration::from_secs(3))?;
+            gone.store(0, Ordering::Release);
+            let start = Instant::now();
+            while player.telemetry().state != TransportState::Idle {
+                assert!(start.elapsed().as_secs() < 40, "{:?}", player.telemetry());
+                run_for(&mut player, Duration::from_millis(5))?;
+            }
+            assert!(
+                !player.telemetry().is_cut_short(),
+                "{:?}",
+                player.telemetry()
+            );
+        }
+        Ok(())
+    }
+
+    /// With less left than is loaded ahead, the end of the stream arrives before the first jump.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_last_seconds_of_a_converted_film_are_all_shown() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        minute(dir.path())?;
+        for jumps in [false, true] {
+            let starts_at = if jumps { 0.0 } else { 51.5 };
+            let (url, _asked) = stream_from(dir.path().to_owned(), starts_at)?;
+            let mut player = InWindowPlayer::new(NativeSurface::new())?;
+            player.load(&url, MediaKind::Movie, 60_000)?;
+            let start = Instant::now();
+            while jumps && player.telemetry().position_ms < 500 {
+                assert!(start.elapsed().as_secs() < 20, "{:?}", player.telemetry());
+                run_for(&mut player, Duration::from_millis(5))?;
+            }
+            player.seek_ms(51_500)?;
+            let mut last = 0;
+            while player.telemetry().state != TransportState::Idle {
+                assert!(start.elapsed().as_secs() < 30, "{:?}", player.telemetry());
+                last = player.position().unwrap_or(last).max(last);
+                run_for(&mut player, Duration::from_millis(5))?;
+            }
+            assert!(last > 59_000, "it ended at {last}, jumps: {jumps}");
+        }
+        Ok(())
+    }
+
+    /// In a room everybody waits for a player that is not ready.
+    #[test]
+    fn a_player_is_ready_long_before_all_of_it_is_loaded() {
+        assert!(!fills(true, true, ENOUGH - 1) && fills(true, true, ENOUGH));
+        // It plays on until it really runs out.
+        assert!(fills(true, false, NEARLY_OUT) && !fills(true, false, NEARLY_OUT - 1));
+        assert!(!fills(false, false, 99));
     }
 
     /// A Plex server starts over for a piece from before the place it was told to begin at.
