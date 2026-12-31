@@ -476,12 +476,13 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         tick(player.currentTime())
     }
 
-    /// By the player's own clock: after a seek it says that it plays while it still decodes its way from
-    /// the last keyframe, which can take seconds, and only the clock stands still until then.
+    /// Whether the picture moves, by the player's own clock: after a seek it says that it plays while it still
+    /// decodes its way from the last keyframe, which can take seconds, and only the clock stands still until then.
+    private var isRunning: Bool { (player.currentItem?.timebase).map { CMTimebaseGetRate($0) > 0 } ?? false }
+
     public var reading: PlayerReading {
         let isPaused = !state.isUnderWay
         let time = filmTime(player.currentTime())
-        let isRunning = (player.currentItem?.timebase).map { CMTimebaseGetRate($0) > 0 } ?? false
         return PlayerReading(
             positionMs: state.isSeeking || !time.isNumeric ? state.positionMs : UInt64(max(0, time.seconds) * 1000),
             durationMs: state.durationMs,
@@ -758,13 +759,14 @@ public final class AVPlayerPlaybackEngine: PlaybackController {
         }
     }
 
-    /// Stalled for media data: a pending resume seek, AVPlayer waiting to play, or a buffer that
-    /// is neither likely to keep up nor full.
+    /// Stalled for media data: a pending resume seek, AVPlayer waiting to play, or a picture that does not
+    /// move over a buffer that is neither likely to keep up nor full. One that moves plays what is loaded,
+    /// also when no more comes.
     private func isBuffering() -> Bool {
         guard let item = player.currentItem else { return false }
         if resumeTargetMs != nil { return true }
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { return true }
-        return !item.isPlaybackLikelyToKeepUp && !item.isPlaybackBufferFull
+        return !isRunning && !item.isPlaybackLikelyToKeepUp && !item.isPlaybackBufferFull
     }
 
     private func updateVideoAspectRatio() {
