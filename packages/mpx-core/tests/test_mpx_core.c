@@ -2676,6 +2676,15 @@ static MpxStatus artwork_http(void *ctx, const char *method, const char *url,
     *resp = (MpxHttpResponse){.status_code = 200, .body_len = sizeof(png_clear)};
     return MPX_OK;
   } else if (strstr(url, "/photo/:/transcode?")) {
+    /* One that does not fit is asked for once more, with less detail. */
+    enum { LESS = 64 };
+    if (strstr(url, "format=jpg&quality=50&url=")) {
+      if (cap < LESS)
+        return MPX_ERR_BUFFER_TOO_SMALL;
+      memcpy(out, jpeg_420, LESS);
+      *resp = (MpxHttpResponse){.status_code = 200, .body_len = LESS};
+      return MPX_OK;
+    }
     EXPECT(strstr(headers, "Accept: image/jpeg,image/png\r\n") &&
                !strcmp(url,
                        xml ? "https://pms.test:32400/photo/:/"
@@ -2737,6 +2746,10 @@ static void run_artwork_tests(void) {
                    MPX_ERR_BUFFER_TOO_SMALL &&
                len == 0,
            "propagate small buffer");
+    EXPECT(mpx_plex_fetch_artwork(&client, path, false, 320, 180, jpg,
+                                  sizeof(jpg) - 1u, &len) == MPX_OK &&
+               len == 64u,
+           "a picture too long for the buffer comes with less detail");
     EXPECT(!strcmp(items[0].logo, xml ? "" : "/logo/42") && !items[1].logo[0],
            "the title's logo among its pictures: %s", items[0].logo);
     EXPECT(mpx_plex_fetch_artwork(&client, "/logo/42", true, 768, 100, io,
