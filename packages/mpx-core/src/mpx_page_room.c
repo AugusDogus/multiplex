@@ -233,7 +233,7 @@ void mpx_page_room_render(MpxUi *ui) {
     const int16_t in = (int16_t)(2 * rim);
     mpx_ui_fill(ui, ring, state, (int16_t)(size / 2));
     mpx_ui_fill(ui,
-                (MpxRect){(int16_t)(ring.x + rim), (int16_t)(ring.y + rim & ~1),
+                (MpxRect){(int16_t)(ring.x + rim), (int16_t)((ring.y + rim) & ~1),
                           (int16_t)(size - 2 * rim), (int16_t)(size - 2 * rim)},
                 mpx_ui_backdrop_at(ui, ring.x, ring.y), (int16_t)(size / 2 - rim));
     mpx_ui_avatar(ui,

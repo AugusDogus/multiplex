@@ -23,6 +23,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Downloads on iPhone and iPad** go on while you use other apps, with the screen off, and after a restart. They run one after the other, wait for the network or your server, and go on where they were. A notification says what is still on its way, with Cancel, and when a download is done. A file that your server has to convert first is fetched when you open the app again. On Apple TV, a download that breaks off goes on where it was too.
 - **Collections, playlists, albums and artists on iPhone, iPad and Apple TV** have a page with their cover and Play. Songs can be shuffled, and show how long they are.
 - **Consoles**: pages in Chinese, Japanese, Korean, Cyrillic, Greek, Georgian, Armenian and Vietnamese, music that plays on while you browse, and films at 0.5 to 2 times the speed.
+- **Consoles look like Apple TV and Android TV**: titles, buttons and rows have the same places and sizes there, on every page. A picture of the selected title stands behind every page, also behind libraries, collections, playlists, categories, All Libraries, artists, albums, photos and the song that plays, where many were plain black. The TV guide shows the logo of every channel, whole and in one size, with its name and number.
+- **Playlists of films and episodes on consoles** are a list with small posters: number, title, year or show, length and how far you watched. The Play button plays the selected one at once.
+- **Photo libraries on consoles** have the tabs of other libraries, with what was added lately first, and an album of photos has Play.
 - **Collections and playlists on consoles** open with their name, how many titles they hold, how long those take, and Play. Their options and the Play button on their tile start them too.
 
 ### Better
@@ -73,7 +76,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **Downloads on Android** go on while you use other apps, with the screen off, and after a restart of the phone. They wait for the network or your server and go on where they were. A notification shows how far they are, with Cancel, and the Downloads page lists what is still on its way.
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **The TV guide in the web app** offers to have your server fetch the guide again when it is empty. Pointing at a channel shows its full name, and the description of a long program follows the pointer.
-- **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits, and the audio track of a title stands beside its buttons.
+- **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits. When your server does not answer, plain text in the middle of the screen says so, without a card.
 - **Continue Watching on a phone** has Restart in the web app's sheet again, and says when you last watched, the age rating, the library and the server.
 - **Search in the web app** says in the middle that it is searching, or that there is nothing, and Reset saved themes asks before it does.
 - **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.

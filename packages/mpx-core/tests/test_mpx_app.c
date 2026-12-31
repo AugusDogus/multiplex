@@ -4036,8 +4036,8 @@ static void test_film_list(void) {
                says("2010") && says("15m") && says("2") && says("10m left"),
            "number, title, year, length and how much is left, tier %u",
            (unsigned)tiers[t]);
-    EXPECT(says("Tideline") && says("Low Water \xC2\xB7 S1 \xC2\xB7 E2"),
-           "an episode by its show, tier %u", (unsigned)tiers[t]);
+    EXPECT(says("Low Water") && says("Tideline \xC2\xB7 S1 \xC2\xB7 E2"),
+           "an episode by its own title, over its show, tier %u", (unsigned)tiers[t]);
     bool poster = false, still = false;
     for (size_t i = 0u; i < app.want_count; ++i) {
       poster = poster || (!strcmp(app.wants[i].path, "/poster") &&

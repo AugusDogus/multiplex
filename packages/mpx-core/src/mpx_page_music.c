@@ -306,9 +306,7 @@ static void render_row(MpxUi *ui, MpxRect r, const Rows *rows, uint32_t index,
   mpx_copy_text(label, sizeof(label), item->title);
   const bool two = !album && !(ui->sd && song);
   if (item->type == MPX_ITEM_EPISODE) {
-    /* As anywhere else, by its show. */
-    mpx_copy_text(label, sizeof(label), item->show_title);
-    mpx_copy_text(under, sizeof(under), item->title);
+    mpx_copy_text(under, sizeof(under), item->show_title);
     mpx_join_text(under, sizeof(under), item->subtitle);
   } else if (two)
     mpx_ui_song_by(item, under, sizeof(under));
