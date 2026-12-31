@@ -14,7 +14,8 @@ static inline MpxStatus mpx_console_apply_remote(MpxConsoleAppState *s,
                                                  MpxSyncEvent *evt) {
   MpxMediaPlayer *player = s->player;
   uint64_t local_ms = 0u;
-  bool active = s->playing_key[0] != '\0' && player->state != MPX_PLAYER_IDLE;
+  bool active = s->playing_key[0] != '\0' && player->state != MPX_PLAYER_IDLE &&
+                !s->room_still;
   if (active && media->get_position_ms(media->ctx, &local_ms) == MPX_OK) {
     evt->has_local_position = true;
     evt->local_position_ms = local_ms;
@@ -92,6 +93,8 @@ static inline MpxStatus mpx_console_join_room(MpxConsoleAppState *s) {
                        s->app.player_pos_ms, s->now_ms, drift);
     s->ws_sent_command = 0u;
     s->ws_seek_command = 0u;
+    s->app.standstill = (MpxStandstill){0};
+    s->room_still = false;
     snprintf(s->room_sync_code, sizeof(s->room_sync_code), "%s",
              s->app.room_code);
   }
@@ -109,9 +112,70 @@ static inline void mpx_console_rollback_disconnect(MpxConsoleAppState *s) {
     s->app.player_paused = s->app.sync.paused;
   }
   s->ws_sent_command = s->app.sync.command_id;
-  s->ws_seek_command = 0u;
+  s->ws_seek_command = s->still_claim = 0u;
   s->ws_ready_announced = false;
   s->app.room_linked = false;
+}
+
+static inline bool mpx_console_picture_runs(const MpxConsoleAppState *s) {
+  return s->playing_key[0] != '\0' && s->app.screen == MPX_SCREEN_PLAYER &&
+         s->app.player_failed == MPX_FAILURE_NONE &&
+         s->player->state == MPX_PLAYER_PLAYING && s->stall_end_ms == 0u;
+}
+
+/* Whether this seat has lost its picture to a server that is away. */
+static inline void mpx_console_watch_picture(MpxConsoleAppState *s) {
+  const MpxApp *app = &s->app;
+  if (app->screen != MPX_SCREEN_PLAYER) {
+    s->room_still = false;
+  } else if (s->stall_end_ms != 0u || app->player_goes_on) {
+    s->room_still = true;
+  } else if (app->player_paused && s->playing_key[0] != '\0' &&
+             !s->plex.server_away) {
+    s->room_still = false; /* A paused room waits by itself. */
+  }
+  if (!s->room_still) {
+    s->still_claim = 0u;
+  }
+}
+
+/* The picture runs again after an outage. If nobody had one, everybody goes back
+ * to where the last one lost it, with a seek like any other. Else somebody may
+ * have watched on, and the room's next tick takes this seat there. */
+static inline MpxStatus mpx_console_picture_back(MpxConsoleAppState *s,
+                                                 MpxMediaHal *media) {
+  enum { NEAR_MS = 500 };
+  MpxApp *app = &s->app;
+  uint64_t to_ms = 0u, at_ms = 0u;
+  if (!mpx_standstill_back(&app->standstill, mpx_console_fresh_ms(s), &to_ms)) {
+    printf("MPX_SYNC picture_back=joins\n");
+    s->room_still = false;
+    return MPX_OK;
+  }
+  MpxStatus st = media->get_position_ms(media->ctx, &at_ms);
+  if (st == MPX_OK && (at_ms + NEAR_MS < to_ms || at_ms > to_ms + NEAR_MS)) {
+    mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
+    app->player_waiting = true;
+    st = media->seek_ms(media->ctx, to_ms);
+    mpx_console_end_picture(s);
+    if (st == MPX_OK) {
+      st = mpx_console_decoder_status(s);
+    }
+    if (st == MPX_OK) {
+      st = media->get_position_ms(media->ctx, &at_ms);
+    }
+  }
+  if (st != MPX_OK) {
+    return st;
+  }
+  const MpxSyncEvent evt = {.kind = MPX_SYNC_EVT_LOCAL_SEEK,
+                            .now_ms = mpx_console_fresh_ms(s),
+                            .position_ms = at_ms};
+  (void)mpx_sync_apply(&app->sync, &evt);
+  app->player_pos_ms = at_ms;
+  s->ws_seek_command = s->still_claim = app->sync.command_id;
+  printf("MPX_SYNC picture_back=%" PRIu64 "\n", at_ms);
+  return MPX_OK;
 }
 
 /* Hangs up, and gives the seat up for good if the viewer left. Closing the
@@ -161,7 +225,10 @@ static inline void mpx_console_arrive(MpxConsoleAppState *s) {
 static inline void mpx_console_update_room(MpxConsoleAppState *s,
                                            MpxMediaHal *media) {
   MpxApp *app = &s->app;
-  if (!app->in_room) {
+  if (app->in_room) {
+    mpx_console_watch_picture(s);
+  } else {
+    s->room_still = false;
     if (s->plex.ws_connected || s->room_sync_code[0] != '\0') {
       mpx_console_close_room(s, true);
     }
@@ -201,7 +268,7 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     s->next_ws_retry_ms = 0u;
   }
   const MpxMediaPlayer *player = s->player;
-  bool ready = s->playing_key[0] != '\0' &&
+  bool ready = s->playing_key[0] != '\0' && !s->room_still &&
                (player->state == MPX_PLAYER_PLAYING ||
                 player->state == MPX_PLAYER_PAUSED ||
                 (player->state == MPX_PLAYER_OPEN &&
@@ -250,16 +317,22 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
     }
     s->ws_sent_command = app->sync.command_id;
     s->ws_states_sent++;
+    if (s->still_claim != 0u && s->still_claim <= app->sync.command_id) {
+      s->room_still = false; /* The room is where the picture is. */
+      s->still_claim = 0u;
+    }
   }
   /* Drain a bounded number of frames per video frame. */
+  bool heard_all = false;
   for (int i = 0; i < 4 && s->plex.ws_connected; ++i) {
     MpxSyncEvent evt;
     uint64_t at = 0u;
-    bool measured = app->screen == MPX_SCREEN_PLAYER &&
+    bool measured = app->screen == MPX_SCREEN_PLAYER && !s->room_still &&
                     player->state == MPX_PLAYER_PLAYING &&
                     media->get_position_ms(media->ctx, &at) == MPX_OK;
     mpx_plex_ws_set_local_position(&s->plex, measured, at);
-    MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app, s->now_ms, &evt);
+    MpxStatus st = mpx_plex_ws_poll_room(&s->plex, app,
+                                         mpx_console_fresh_ms(s), &evt);
     if (st == MPX_OK) {
       /* Start counts from where the room is, so there is none before it said. */
       app->room_linked = app->next.linked = true;
@@ -278,7 +351,26 @@ static inline void mpx_console_update_room(MpxConsoleAppState *s,
       mpx_console_rollback_disconnect(s);
       app->room_code[0] = '\0';
     }
+    heard_all = st == MPX_ERR_INCOMPLETE;
     break;
+  }
+  /* What came while a request waited is as old as that, until the last of it. And
+   * a claim is not where the room is before the room has it. */
+  const MpxRoomPicture picture =
+      heard_all && app->room_linked &&
+              app->sync.authority == MPX_AUTH_CONFIRMED
+          ? mpx_plex_ws_picture(&s->plex, s->ws_last_ready_sent)
+          : MPX_ROOM_UNKNOWN;
+  if (picture == MPX_ROOM_UNKNOWN) {
+    return;
+  }
+  mpx_standstill_look(&app->standstill, picture == MPX_ROOM_NOBODY, &app->sync,
+                      app->player_dur_ms, mpx_console_fresh_ms(s));
+  if (s->room_still && s->still_claim == 0u && mpx_console_picture_runs(s)) {
+    const MpxStatus st = mpx_console_picture_back(s, media);
+    if (st != MPX_OK) {
+      mpx_console_media_failed(s, media, st);
+    }
   }
 }
 

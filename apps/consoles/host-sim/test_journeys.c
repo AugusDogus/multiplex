@@ -1685,12 +1685,16 @@ static void journey_room(void) {
   eventually(played_on, "Start plays it");
   server("{\"broken\":true}");
   gives_up(asks, "a video that breaks off asks");
+  run_ms(MPX_STANDS_MS + 500);
+  const uint64_t stood = app()->standstill.position_ms;
+  CHECK(app()->standstill.nobody, "nobody in the room has a picture");
   server("{\"broken\":false}");
-  const uint64_t at = app()->player_pos_ms;
-  run_ms(1500);
-  prompt(MPX_BTN_ACCEPT, asks_no_more, "Try Again");
-  g_mark_ms = at + 1500u;
-  eventually(played_on, "it joins the room where that is by now");
+  if (asks()) /* It also tries by itself. */
+    prompt(MPX_BTN_ACCEPT, asks_no_more, "Try Again");
+  g_mark_ms = stood + 1000u;
+  eventually(played_on, "the room goes back to where the picture stopped");
+  CHECK(g_player.position_ms < stood + 15000u, "and not on from its clock: %u",
+        (unsigned)g_player.position_ms);
   server("{\"broken\":true}");
   gives_up(asks, "it asks again");
   server("{\"broken\":false}");

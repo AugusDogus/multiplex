@@ -90,6 +90,9 @@ enum {
   MPX_CONSOLE_QUIET_MS = 3000,
   /* One that keeps talking may take this long over it. */
   MPX_CONSOLE_AHEAD_TIMEOUT_MS = 15000,
+  /* In a room the others hear after this that the picture stands still. The next
+   * try gets all the time there is. */
+  MPX_CONSOLE_ROOM_LATE_MS = 5000,
   /* A segment that is late: how often to ask, and when to stop asking. */
   MPX_CONSOLE_STALL_RETRY_MS = 1000,
   MPX_CONSOLE_STALL_MAX_MS = 30000,
@@ -242,6 +245,11 @@ typedef struct MpxConsoleAppState {
   /* SyncPlay: the last local claim sent and the one that was a seek. */
   uint64_t ws_sent_command, ws_seek_command;
   bool ws_last_ready_sent, ws_ready_announced;
+  /* The picture stopped because the server is away. Until it runs again, and the
+   * room has been taken back if it should be, this seat says that it is not ready,
+   * and neither follows the room nor tells it a place. */
+  bool room_still;
+  uint64_t still_claim; /* That takes the room back, or 0. */
   /* The room app.sync belongs to. Survives reconnects; leaving or a 401 clears
    * it. Unacknowledged claims roll back on disconnect. */
   char room_sync_code[MPX_APP_ROOM_CODE_MAX];
@@ -290,6 +298,13 @@ static inline uint64_t mpx_console_now_us(void) {
 static inline uint64_t mpx_console_time_us(const MpxConsoleAppState *s) {
   return s->hooks.now_us != NULL ? s->hooks.now_us(s->hooks.ctx)
                                  : mpx_console_now_us();
+}
+
+/* now_ms is from when the frame began, and a request may have waited since. */
+static inline uint64_t mpx_console_fresh_ms(const MpxConsoleAppState *s) {
+  const uint64_t ms =
+      (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);
+  return ms > s->now_ms ? ms : s->now_ms;
 }
 
 #endif

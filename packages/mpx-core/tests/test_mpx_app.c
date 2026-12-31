@@ -2031,6 +2031,14 @@ static void test_lobby(void) {
     app.seats[1].ready = true;
     render("synced room player");
     EXPECT(says("2 watching \xC2\xB7 In sync"), "and counts who is watching");
+    app.seats[app.local_seat_index].ready = false;
+    render("a picture that stands still");
+    EXPECT(says("2 watching \xC2\xB7 Syncing"),
+           "which is not in sync while the own picture stands still");
+    app.seats[1].ready = false;
+    render("nobody has a picture");
+    EXPECT(says("2 watching \xC2\xB7 Syncing"), "and waits for nobody else");
+    app.seats[0].ready = app.seats[1].ready = true;
     press(MPX_BTN_ACCEPT);
     EXPECT(app.sync.paused && app.player_paused, "pausing pauses the room");
     app.hud = MPX_HUD_BAR;

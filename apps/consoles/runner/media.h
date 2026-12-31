@@ -343,6 +343,7 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
     mpx_console_begin_picture(s, key);
   } else {
     mpx_console_wait_media(s, key);
+    mpx_console_timeout(s, s->app.in_room ? MPX_CONSOLE_ROOM_LATE_MS : 0u);
   }
   s->wait_segment = true;
   MpxStatus st = s->hooks.step_media != NULL
@@ -350,13 +351,15 @@ static inline MpxStatus mpx_console_step_media(MpxConsoleAppState *s,
                      : mpx_player_step(s->player, step_ms);
   mpx_console_end_picture(s);
   if (st != MPX_ERR_INCOMPLETE && !mpx_console_lost_server(s, st)) {
+    if (stalled && st == MPX_OK) {
+      s->plex.server_away = false;
+    }
     s->stall_end_ms = 0u;
     return st;
   }
+  s->plex.server_away |= st != MPX_ERR_INCOMPLETE;
   /* The request itself may have used up what patience there was. */
-  const uint64_t since_ms =
-      (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000);
-  const uint64_t now_ms = since_ms > s->now_ms ? since_ms : s->now_ms;
+  const uint64_t now_ms = mpx_console_fresh_ms(s);
   if (!stalled) {
     s->stall_end_ms = s->now_ms + MPX_CONSOLE_STALL_MAX_MS;
   }

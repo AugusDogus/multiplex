@@ -76,6 +76,10 @@ bool mpx_app_is_offered_next(const MpxApp *app) {
  * the end is taken along a while after it. */
 void mpx_player_follow_room(MpxApp *app) {
   enum { STUCK_MS = 3000 };
+  uint64_t back;
+  /* It has only run out by the clock. Somebody takes it back. */
+  if (mpx_standstill_back(&app->standstill, app->now_ms, &back))
+    return;
   if (!app->in_room || app->sync.paused || app->next.opening ||
       app->next.ended || app->settings.play_one || app->stay ||
       app->player_dur_ms == 0u || mpx_player_next(app) == NULL ||
@@ -508,16 +512,21 @@ static MpxColor shade(uint8_t alpha) {
 static int16_t render_chip(MpxUi *ui) {
   const MpxApp *app = ui->app;
   const MpxPresence room = mpx_room_presence(app);
-  const bool synced = room.present > 0u && room.waiting == 0u && app->sync_ok;
+  /* A picture that stands still is in sync with nothing, and it is not the others
+   * whom this viewer waits for. */
+  const bool stands = app->local_seat_index < app->seat_count &&
+                      !app->seats[app->local_seat_index].ready;
+  const bool synced =
+      !stands && room.present > 0u && room.waiting == 0u && app->sync_ok;
   char text[96];
   const bool arriving = app->next.arriving && app->sync.paused;
   if (arriving)
     mpx_copy_text(text, sizeof(text), "Starts when the others are here");
   else if (!app->room_linked)
     mpx_copy_text(text, sizeof(text), "Reconnecting");
-  else if (room.waiting == 1u && room.slow != NULL)
+  else if (!stands && room.waiting == 1u && room.slow != NULL)
     snprintf(text, sizeof(text), "Waiting for %s", room.slow->display_name);
-  else if (room.waiting > 1u)
+  else if (!stands && room.waiting > 1u)
     snprintf(text, sizeof(text), "Waiting for %u people", room.waiting);
   else
     snprintf(text, sizeof(text), "%u watching \xC2\xB7 %s", room.present,

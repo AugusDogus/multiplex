@@ -2,6 +2,7 @@
 #define MPX_APP_H
 
 #include "mpx_core.h"
+#include "mpx_standstill.h"
 #include "mpx_succession.h"
 #include "mpx_hal.h"
 #include "mpx_hls.h"
@@ -828,6 +829,7 @@ typedef struct MpxApp {
   MpxPlexRoom room;
   char room_code[MPX_APP_ROOM_CODE_MAX];
   MpxSyncState sync;
+  MpxStandstill standstill; /* Whether anybody in the room has a picture. */
   int32_t last_drift_ms;
   bool sync_ok, room_linked;
   MpxRoomSeat seats[MPX_APP_ROOM_USERS];

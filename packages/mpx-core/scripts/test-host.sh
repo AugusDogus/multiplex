@@ -93,6 +93,14 @@ $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
 "$BUILD_DIR/test_mpx_succession" \
   "$ROOT_DIR/spec/conformance/succession.vectors.json"
 
+# shellcheck disable=SC2086
+$CC $CFLAGS -fsanitize=address,undefined $INCLUDES \
+  $SRCS "$PKG_DIR/tests/test_mpx_standstill.c" -lm \
+  -o "$BUILD_DIR/test_mpx_standstill"
+
+"$BUILD_DIR/test_mpx_standstill" \
+  "$ROOT_DIR/spec/conformance/standstill.vectors.json"
+
 echo "Building ASan+UBSan test of odd answers with $CC..."
 # shellcheck disable=SC2086
 $CC $CFLAGS -fsanitize=address,undefined $INCLUDES \

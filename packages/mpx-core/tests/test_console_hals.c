@@ -1185,7 +1185,7 @@ static MpxStatus slow_http(void *ctx, const char *method, const char *url,
 
 /* Puts the runner on Home, signed in to pms.test. */
 static void start_runner(MpxPlatformHal *hal, MpxMediaPlayer *player) {
-  static uint8_t buf[4096];
+  static uint8_t buf[8192];
   MpxConsoleAppState *s = &mpx_console_state;
   memset(s, 0, sizeof(*s));
   hal->input.poll = slow_input;
@@ -1635,6 +1635,16 @@ static void verify_a_silent_server_is_found_out_soon(void) {
             s->places.count == 1u,
         "a film that loses it stops after the patience there is");
   printf("  [INFO] a silent server ends a film after %u ms\n", (unsigned)still_ms);
+
+  start_signed_in(&hal, &player, &kv, 5000u);
+  mpx_app_play(&s->app, &film, 20000u);
+  while (player.position_ms < 23000u) {
+    (void)held_frame(&hal);
+  }
+  plays.silent = true;
+  plays.asked = 0u;
+  CHECK(hal.media.seek_ms(&player, 40000u) == MPX_ERR_TIMEOUT && plays.asked == 1u,
+        "a jump is given up after the first request too");
 }
 
 /* A server that has just been started again answers 503 for a while. */
@@ -1773,6 +1783,220 @@ static void verify_home_says_that_the_server_is_gone(void) {
   }
 }
 
+/* A room with one other seat in it, as the emulator keeps one. */
+static struct {
+  char frames[32][512];
+  size_t from, to;
+  bool playing;
+  uint64_t at_ms, set_ms, command, ticked_ms;
+  const char *other; /* What it says of itself: "true", "false" or "null". */
+  char did[256];     /* What this console sent, in order. */
+  uint64_t sought_ms;
+  unsigned links;
+  bool drops; /* The next look at the socket finds it closed. */
+} seats_room;
+
+static uint64_t room_now(void) { return held_now(NULL) / 1000u; }
+static uint64_t room_at(void) {
+  return seats_room.at_ms +
+         (seats_room.playing ? room_now() - seats_room.set_ms : 0u);
+}
+static void room_says(const char *json) {
+  snprintf(seats_room.frames[seats_room.to++ % 32u], 512u, "%s", json);
+}
+static void room_state(const char *by) {
+  char json[512];
+  const uint64_t at = room_at();
+  snprintf(json, sizeof(json),
+           "{\"State\":{\"commandId\":%u,\"playstate\":{\"paused\":%s,"
+           "\"position\":%u.%03u,\"setBy\":\"%s\"}}}",
+           (unsigned)seats_room.command, seats_room.playing ? "false" : "true",
+           (unsigned)(at / 1000u), (unsigned)(at % 1000u), by);
+  room_says(json);
+}
+static void room_other(const char *ready) {
+  char json[128];
+  seats_room.other = ready;
+  snprintf(json, sizeof(json),
+           "{\"Set\":{\"ready\":{\"username\":\"web\",\"isReady\":%s}}}", ready);
+  room_says(json);
+}
+static MpxStatus room_connect(void *ctx, const char *url, uint32_t *handle) {
+  (void)ctx, (void)url;
+  *handle = ++seats_room.links;
+  seats_room.from = seats_room.to = 0u;
+  room_says("{\"Hello\":{\"username\":\"console\"}}");
+  room_says("{\"Set\":{\"user\":{\"console\":{\"event\":{\"joined\":true}}}}}");
+  return MPX_OK;
+}
+static MpxStatus room_send(void *ctx, uint32_t handle, const uint8_t *data,
+                           size_t len) {
+  char text[512], json[256];
+  (void)ctx, (void)handle;
+  snprintf(text, sizeof(text), "%.*s", (int)len, (const char *)data);
+  const size_t n = strlen(seats_room.did);
+  char *did = seats_room.did + n;
+  if (strstr(text, "{\"List\"") != NULL) {
+    snprintf(json, sizeof(json),
+             "{\"List\":{\"r1\":{\"console\":{\"isReady\":null},"
+             "\"web\":{\"isReady\":%s}}}}",
+             seats_room.other);
+    room_says(json);
+    room_state("web");
+  } else if (strstr(text, "\"isReady\":") != NULL) {
+    const bool ready = strstr(text, "true") != NULL;
+    snprintf(did, sizeof(seats_room.did) - n, ready ? "ready " : "waits ");
+    snprintf(json, sizeof(json),
+             "{\"Set\":{\"ready\":{\"username\":\"console\",\"isReady\":%s}}}",
+             ready ? "true" : "false");
+    room_says(json);
+  } else if (strstr(text, "\"doSeek\":true") != NULL) {
+    snprintf(did, sizeof(seats_room.did) - n, "seek ");
+    seats_room.at_ms = seats_room.sought_ms =
+        (uint64_t)(strtod(strstr(text, "\"position\":") + 11, NULL) * 1000.0);
+    seats_room.set_ms = room_now();
+    ++seats_room.command;
+    room_state("console");
+  }
+  return MPX_OK;
+}
+static MpxStatus room_poll(void *ctx, uint32_t handle, uint8_t *buf, size_t cap,
+                           size_t *len) {
+  (void)ctx, (void)handle;
+  if (seats_room.drops) {
+    seats_room.drops = false;
+    return MPX_ERR_IO;
+  }
+  if (room_now() >= seats_room.ticked_ms + 1000u) {
+    seats_room.ticked_ms = room_now();
+    room_state("web");
+  }
+  if (seats_room.from == seats_room.to) {
+    return MPX_ERR_INCOMPLETE;
+  }
+  const char *next = seats_room.frames[seats_room.from++ % 32u];
+  *len = strlen(next);
+  CHECK(*len <= cap, "a frame fits");
+  memcpy(buf, next, *len);
+  return MPX_OK;
+}
+static MpxStatus room_close(void *ctx, uint32_t handle) {
+  (void)ctx, (void)handle;
+  return MPX_OK;
+}
+
+/* Both watch a film of ten minutes together, at five. */
+static void start_in_room(MpxPlatformHal *hal, MpxMediaPlayer *player,
+                          MpxKeyValueStorage *kv, const char *other) {
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxCatalogItem title = film;
+  hal->net.ws_connect = room_connect;
+  hal->net.ws_send = room_send;
+  hal->net.ws_poll = room_poll;
+  hal->net.ws_close = room_close;
+  start_signed_in(hal, player, kv, 5000u);
+  plays.segments = 300u;
+  title.duration_ms = 600000u;
+  memset(&seats_room, 0, sizeof(seats_room));
+  seats_room.playing = true;
+  seats_room.at_ms = 300000u;
+  seats_room.set_ms = room_now();
+  seats_room.command = 3u;
+  seats_room.other = other;
+  strcpy(s->syncplay_url, "http://pms.test");
+  strcpy(s->auth_url, "http://pms.test");
+  s->app.in_room = true;
+  strcpy(s->app.room.code, "r1");
+  strcpy(s->app.room_code, "r1");
+  mpx_app_play(&s->app, &title, 300000u);
+  frames_for(hal, 4000u);
+  CHECK(player->state == MPX_PLAYER_PLAYING && s->app.room_linked &&
+            player->position_ms + 500u >= room_at() &&
+            player->position_ms <= room_at() + 500u,
+        "both are in step");
+  seats_room.did[0] = '\0';
+}
+
+static bool in_step(const MpxMediaPlayer *player) {
+  const uint64_t room = room_at(), at = player->position_ms;
+  return player->state == MPX_PLAYER_PLAYING && at + 500u >= room &&
+         at <= room + 500u;
+}
+
+/* The server that everybody in a room watches from goes away. */
+static void verify_a_room_misses_nothing(void) {
+  static MpxMediaPlayer player;
+  static MpxKeyValueStorage kv;
+  MpxConsoleAppState *s = &mpx_console_state;
+  MpxPlatformHal hal = {.net = {.http_request = plays_http}};
+  for (unsigned away_s = 20u; away_s <= 200u; away_s += 180u) {
+    start_in_room(&hal, &player, &kv, "true");
+    plays.away = true;
+    frames_for(&hal, 4000u);
+    const uint64_t stood = player.position_ms;
+    CHECK(!strcmp(seats_room.did, "waits ") && s->app.player_waiting,
+          "a picture that stands still is not ready");
+    room_other("false");
+    frames_for(&hal, 100u);
+    const uint64_t last = room_at();
+    frames_for(&hal, away_s * 1000u);
+    CHECK(!strcmp(seats_room.did, "waits ") && room_at() > last + 19000u,
+          "and says nothing more, while the room runs on");
+    if (away_s > 30u) {
+      CHECK(s->app.player_failed == MPX_FAILURE_LINK, "the card is up");
+      /* The clock has run out meanwhile. Nobody watched, so nothing ends. */
+      frames_for(&hal, 200000u);
+      CHECK(room_at() > 600000u && s->app.screen == MPX_SCREEN_PLAYER,
+            "a room that has run out is waited for too");
+    }
+    plays.away = false;
+    frames_for(&hal, 9000u);
+    CHECK(!strcmp(seats_room.did, "waits seek ready "),
+          "it takes the room back, and then says that it is ready");
+    CHECK(seats_room.sought_ms + 1500u >= last &&
+              seats_room.sought_ms <= last + 1500u && last >= stood,
+          "to where the last one lost the picture");
+    CHECK(in_step(&player), "and plays on with it");
+  }
+
+  start_in_room(&hal, &player, &kv, "true");
+  plays.away = true;
+  frames_for(&hal, 60000u);
+  plays.away = false;
+  frames_for(&hal, 12000u);
+  CHECK(!strcmp(seats_room.did, "waits ready ") && in_step(&player),
+        "somebody watched on: it joins them where they are");
+
+  start_in_room(&hal, &player, &kv, "null");
+  plays.away = true;
+  frames_for(&hal, 60000u);
+  plays.away = false;
+  frames_for(&hal, 12000u);
+  CHECK(!strcmp(seats_room.did, "waits ready ") && in_step(&player),
+        "and a seat that never said anything may have");
+
+  /* The connection to the room is lost on top of it. */
+  start_in_room(&hal, &player, &kv, "true");
+  plays.away = true;
+  frames_for(&hal, 4000u);
+  room_other("false");
+  frames_for(&hal, 100u);
+  const uint64_t last = room_at();
+  frames_for(&hal, 10000u);
+  seats_room.drops = true;
+  frames_for(&hal, 200u);
+  strcpy(s->app.room_code, "r1"); /* As the loader does when it finds it. */
+  s->app.request.kind = MPX_REQUEST_NONE;
+  frames_for(&hal, 8000u);
+  CHECK(seats_room.links == 2u && s->app.room_linked, "it is joined again");
+  plays.away = false;
+  frames_for(&hal, 9000u);
+  CHECK(strstr(seats_room.did, "seek ready ") != NULL &&
+            seats_room.sought_ms + 1500u >= last &&
+            seats_room.sought_ms <= last + 1500u && in_step(&player),
+        "the room still goes back to where the last one lost the picture");
+}
+
 /* It plays on after all: the server hears of it from the film itself. */
 static void verify_a_film_that_goes_on_forgets_its_place(void) {
   static MpxMediaPlayer player;
@@ -1884,6 +2108,7 @@ int main(void) {
   verify_a_starting_server_is_waited_for();
   verify_a_stopped_film_goes_on();
   verify_home_says_that_the_server_is_gone();
+  verify_a_room_misses_nothing();
   verify_refused_browsing_ends_playback();
   if (!server_start(&server)) {
     fprintf(stderr, "HAL CONTRACT FAIL: could not start loopback server on "
