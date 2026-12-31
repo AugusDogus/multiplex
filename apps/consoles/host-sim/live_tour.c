@@ -209,6 +209,77 @@ static void play_and_check(Tour *t) {
          "Back stops the transcode");
 }
 
+/* From the first tile of the open grid to another, as a viewer goes: down to its
+ * row, then along. How many are in a row depends on the TV. */
+static bool to_tile(Tour *t, uint32_t index) {
+  const MpxList *grid = &app()->app.grid.list;
+  for (uint32_t before = UINT32_MAX; grid->focus < index && grid->focus != before;) {
+    before = grid->focus;
+    press(t, MPX_BTN_DOWN);
+    if (grid->focus > index) {
+      press(t, MPX_BTN_UP);
+      break;
+    }
+  }
+  for (int i = 0; i < 8 && grid->focus < index; ++i)
+    press(t, MPX_BTN_RIGHT);
+  return grid->focus == index;
+}
+
+/* From the menu, or, when it is not pinned there, from All Libraries. */
+static bool open_library(Tour *t, uint16_t at) {
+  MpxConsoleAppState *s = app();
+  if (menu_to(t, MPX_SCREEN_LIBRARY, at))
+    return true;
+  if (!menu_to(t, MPX_SCREEN_LIBRARIES, 0u) || !to_tile(t, at))
+    return false;
+  press(t, MPX_BTN_ACCEPT);
+  settle(t);
+  return s->app.screen == MPX_SCREEN_LIBRARY && s->app.library == at;
+}
+
+/* Every library, each with its picture behind it, and the playlists of the first
+ * that has any. */
+static void libraries(Tour *t) {
+  MpxConsoleAppState *s = app();
+  if (menu_to(t, MPX_SCREEN_LIBRARIES, 0u)) {
+    settle(t);
+    expect(t, s->app.grid.list.total >= s->app.library_count,
+           "All Libraries has them all");
+    expect(t, s->app.library_count == 0u || s->app.ambient[0] != '\0',
+           "and shows a picture of the first");
+    shoot(t, "all-libraries");
+    if (s->app.library_count > 1u) {
+      expect(t, to_tile(t, s->app.library_count - 1u), "the last can be reached");
+      settle(t);
+      shoot(t, "all-libraries-last");
+    }
+  }
+  for (uint16_t at = 0u; at < s->app.library_count; ++at) {
+    if ((s->app.libraries[at].type != MPX_ITEM_MOVIE &&
+         s->app.libraries[at].type != MPX_ITEM_SHOW) ||
+        !open_library(t, at))
+      continue;
+    settle(t);
+    for (int i = 0; i < MPX_TAB_COUNT && s->app.tab != MPX_TAB_PLAYLISTS; ++i) {
+      press(t, MPX_BTN_R1);
+      settle(t);
+    }
+    if (s->app.tab != MPX_TAB_PLAYLISTS || s->app.grid.list.total == 0u)
+      continue;
+    shoot(t, "playlists");
+    press(t, MPX_BTN_ACCEPT);
+    settle(t);
+    expect(t, s->app.screen == MPX_SCREEN_ALBUM && s->app.grid.list.total > 0u,
+           "a playlist lists what is in it");
+    shoot(t, "playlist");
+    press(t, MPX_BTN_DOWN);
+    settle(t);
+    shoot(t, "playlist-row");
+    return;
+  }
+}
+
 /* An artist, an album, and a song that plays on behind Home. */
 static void music(Tour *t) {
   MpxConsoleAppState *s = app();
@@ -218,11 +289,9 @@ static void music(Tour *t) {
     ++at;
   if (at == s->app.library_count)
     return;
-  if (!menu_to(t, MPX_SCREEN_LIBRARY, at)) {
-    (void)menu_to(t, MPX_SCREEN_LIBRARIES, 0u);
-    for (uint16_t i = 0u; i < at; ++i)
-      press(t, MPX_BTN_RIGHT);
-    press(t, MPX_BTN_ACCEPT);
+  if (!open_library(t, at)) {
+    expect(t, false, "the music library opens");
+    return;
   }
   press(t, MPX_BTN_R1);
   settle(t);
@@ -324,6 +393,7 @@ static void tour(Tour *t) {
   if (t->options->play)
     play_and_check(t);
 
+  libraries(t);
   music(t);
   uint16_t shows = 0u;
   while (shows < s->app.library_count &&
