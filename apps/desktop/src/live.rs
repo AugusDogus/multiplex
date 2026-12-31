@@ -549,6 +549,11 @@ impl Worker {
         }
         let mut tel = self.sample_player()?;
         self.follow_flow(&tel, Instant::now());
+        // What was loaded is shown to its end, and the server that would have more is away. Its silence
+        // need not be waited for again.
+        if matches!(self.flow, Flow::Waiting | Flow::Slow) && self.watch.is_gone() {
+            return Err(Error::Transport("stream".into()));
+        }
         if self.room.is_some() {
             let ready = self.local_playback_ready(&tel, Instant::now());
             self.report_readiness(ready);

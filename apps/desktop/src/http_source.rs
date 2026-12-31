@@ -3,7 +3,7 @@
 //! libsoup before 3.6.6, which Ubuntu 24.04 ships, reads a null pointer when a request is cancelled
 //! just as its headers arrive. Every seek and every close cancels one, and nothing outside libsoup
 //! can choose the moment, so the player does not use it.
-use crate::head_start::{self, HeadStart};
+use crate::head_start::{self, HeadStart, Reserve};
 use gstreamer::{self as gst, glib, prelude::*, subclass::prelude::*};
 use gstreamer_base::{
     self as gst_base,
@@ -23,6 +23,8 @@ use ureq::{Agent, ResponseExt, config::AutoHeaderValue, http::header};
 
 /// How long a server may stay silent before the request counts as failed.
 const SILENCE: Duration = Duration::from_secs(15);
+/// How long to wait before a server that is away is asked again, while there is still picture to show.
+const ASKS_AGAIN: Duration = Duration::from_secs(1);
 /// Failures in a row, without a byte in between, before playback gives up.
 const RETRIES: u32 = 3;
 const BLOCK: usize = 64 * 1024;
@@ -61,9 +63,10 @@ glib::wrapper! {
 }
 
 impl HttpSource {
-    /// Lets the source see whether the player that reads from it still has to seek.
-    pub(crate) fn follow(&self, start: HeadStart) {
+    /// Lets the source see how the player that reads from it is doing.
+    pub(crate) fn follow(&self, start: HeadStart, reserve: Reserve) {
         *lock(&self.imp().start) = Some(start);
+        self.imp().follow(reserve);
     }
 }
 
@@ -278,6 +281,7 @@ pub(crate) struct Reader {
     cancel: Mutex<Cancel>,
     /// Holds the connection of a request that is over, for the next one.
     idle: Mutex<Option<Agent>>,
+    reserve: Mutex<Reserve>,
 }
 
 impl Reader {
@@ -370,12 +374,30 @@ impl Reader {
                 Some(Message::End) | None => Failure::Connection,
             };
             self.finish(&mut reading);
+            let is_away = matches!(failure, Failure::Connection | Failure::Status(500..));
+            if is_away && lock(&self.reserve).lasts() {
+                self.rest(ASKS_AGAIN);
+                continue;
+            }
             match failure {
                 Failure::PastEnd => return Err(Stopped::End),
                 Failure::Connection if reading.failures < RETRIES => reading.failures += 1,
                 failure => return Err(Stopped::Failed(failure)),
             }
         }
+    }
+    /// Waits, or until somebody else needs the source.
+    fn rest(&self, pause: Duration) {
+        let (wake, waiting) = mpsc::sync_channel(1);
+        {
+            let mut cancel = lock(&self.cancel);
+            if cancel.flushing {
+                return;
+            }
+            cancel.wake = Some(wake);
+        }
+        // Woken or not, whoever waits looks at the source again.
+        let _ = waiting.recv_timeout(pause);
     }
     /// Lets go of a request that has nothing more to send, and keeps its connection.
     fn finish(&self, reading: &mut Reading) {
@@ -610,6 +632,9 @@ mod imp {
     }
 
     impl HttpSource {
+        pub(super) fn follow(&self, reserve: Reserve) {
+            *lock(&self.reader.reserve) = reserve;
+        }
         /// Demuxers and parsers ask once, on the first bytes, how long the file is and whether it
         /// can seek. `BaseSrc` answers from its segment, and has looked at `size` for the last time
         /// before the request was made, so the segment has to learn the length before any byte.
