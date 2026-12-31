@@ -41,6 +41,9 @@ private const val PULSE_MS = 900
 @Stable
 class Missing {
     var count by mutableIntStateOf(0)
+
+    /** Set while that is all there would be to show, and the page says why in its middle instead. */
+    var whole by mutableIntStateOf(0)
 }
 
 /** Set while the server is gone, so that nothing is on its way. A skeleton then stands still, and counts as missing. */

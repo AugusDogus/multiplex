@@ -439,6 +439,13 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
             // The last glyph is as far from the top as from the side, on the same margin as the title.
             Row(Modifier.safeDrawingPadding().padding((spacing.gutter - IconMargin).coerceAtLeast(0.dp))) {
                 if (activity?.supportsPip == true) PlayerIcon(Icons.Default.PictureInPictureAlt, "Picture-in-picture") { activity.enterPip(running, videoAspectRatio) }
+                if (canOpenQueue) {
+                    PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
+                        settingsOpen = false
+                        queueOpen = !queueOpen
+                    }
+                }
+                // Right before the settings, as in every app.
                 if (room != null) {
                     PlayerIcon(Icons.Default.Groups, ROOM) {
                         settingsOpen = false
@@ -448,12 +455,6 @@ private fun PlayerOverlay(viewModel: AppViewModel, status: PlaybackStatus.Active
                     PlayerIcon(Icons.Default.Groups, WATCH_TOGETHER) {
                         closePanels()
                         viewModel.pickFriendsHere()
-                    }
-                }
-                if (canOpenQueue) {
-                    PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") {
-                        settingsOpen = false
-                        queueOpen = !queueOpen
                     }
                 }
                 PlayerIcon(Icons.Default.Settings, "Playback settings") {

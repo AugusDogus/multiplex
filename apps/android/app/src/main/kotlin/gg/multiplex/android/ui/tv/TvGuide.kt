@@ -122,15 +122,16 @@ internal fun TvLiveTvPage(page: TvPage.LiveTv, viewModel: AppViewModel, nav: TvN
     val server = page.server
     val now = rememberNow()
     val loaded = rememberGuide(server, now) { viewModel.liveTv(server)?.takeIf { it.channels.isNotEmpty() || it.guide.isNotEmpty() } }
-    val guide = if (loaded == Guide.None && isServerAway()) Guide.Loading else loaded
+    val isAway = loaded == Guide.None && isServerAway()
+    val guide = if (isAway) Guide.Loading else loaded
     val focus = nav.focus(page)
     when (val g = guide) {
         is Guide.Ready -> GuideGrid(g.tv, server, now, viewModel, nav, focus, active)
         else -> {
             OnStage(null)
-            TvFocusScope(focus, if (g == Guide.Loading) SkeletonRows else MessageRows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
-                Box(Modifier.padding(top = Tv.shelfTop)) {
-                    if (g == Guide.Loading) GuideSkeleton() else TvMessage("${server.name} has no Live TV tuner or DVR set up.", null)
+            TvFocusScope(focus, if (g == Guide.Loading) waitingRows(isAway) else MessageRows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+                Box(Modifier.fillMaxSize()) {
+                    if (g == Guide.Loading) TvWaiting(isAway) { Box(Modifier.padding(top = Tv.shelfTop)) { GuideSkeleton() } } else TvMessage("${server.name} has no Live TV tuner or DVR set up.", null)
                 }
             }
         }

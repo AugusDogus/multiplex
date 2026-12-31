@@ -25,7 +25,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +90,34 @@ internal fun TvList(rows: List<String>, gap: Dp, content: LazyListScope.() -> Un
     RevealRows(rows, state)
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(margin) { LeastScroll(margin) }) {
         LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(top = edge, bottom = Tv.safeY + edge), verticalArrangement = Arrangement.spacedBy(gap), content = content)
+    }
+}
+
+/**
+ * What an album or a playlist holds, each [row] tall, in the lower part of a page that is [height]. It
+ * scrolls by whole rows, no further than it has to, and ends on a page full of the last ones. What
+ * follows fades out at the bottom.
+ */
+@Composable
+internal fun TvTrackColumn(rows: List<String>, row: Dp, height: Dp, content: LazyListScope.() -> Unit) {
+    val state = rememberLazyListState()
+    val gap = Tv.gap
+    val whole = ((height - Tv.safeY) / (row + gap)).toInt().coerceAtLeast(1)
+    val below = height - (row + gap) * whole
+    val (before, after) = with(LocalDensity.current) { gap.toPx() to below.toPx() }
+    RevealRows(rows, state)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(before, after) { LeastScroll(before, after) }) {
+        LazyColumn(
+            Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+                drawContent()
+                val fade = Offset(0f, size.height - after)
+                if (state.canScrollForward) drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), fade.y, size.height), fade, Size(size.width, after), blendMode = BlendMode.DstIn)
+            },
+            state,
+            PaddingValues(bottom = below),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            content = content,
+        )
     }
 }
 

@@ -149,7 +149,7 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
     val waits = isSaid(state.error, lacks = !state.done)
     val content = when {
         grid.lines.isNotEmpty() -> grid.rows
-        state.loading || waits -> SkeletonRows
+        state.loading || waits -> waitingRows(waits)
         else -> MessageRows
     }
     val rows = listOf(tabsRow(tabs.tabs), FocusRow(CHIPS, chips)) + content + strip.map { FocusRow("letter:${it.letter}", listOf(it.letter), column = LETTERS) }
@@ -178,7 +178,7 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
                     gridLines(grid, { stripWidth }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
                     if (state.loading || (waits && !state.done)) item(key = "loading") { GridSkeletonLine(grid.columns, CardShape.of(state.items.first().type), stripWidth) }
                 }
-                state.loading || waits -> GridSkeleton("Loading ${browser.section.title}", stripWidth)
+                state.loading || waits -> TvWaiting(waits) { GridSkeleton("Loading ${browser.section.title}", stripWidth) }
                 else -> state.error?.let { TvMessage(it.message, paged::retry) } ?: TvMessage("Nothing in ${browser.section.title} matches.", null)
             }
             if (strip.isNotEmpty()) LetterStrip(letters, at, paged, focus, grid.columns, Modifier.align(Alignment.TopEnd))
@@ -256,7 +256,7 @@ private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNaviga
     val content = when {
         grid.lines.isNotEmpty() -> grid.rows
         failed != null -> MessageRows
-        else -> SkeletonRows
+        else -> waitingRows(remote is Remote.Failed)
     }
     OnStage(grid, focus)
     TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + content, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
@@ -265,7 +265,7 @@ private fun TabbedGrid(remote: Remote<List<*>>, grid: TvGridModel, nav: TvNaviga
             when {
                 grid.lines.isNotEmpty() -> TvGridColumn(grid.lines.map { it.key }, lines)
                 failed != null -> TvMessage(failed.message, onRetry)
-                else -> GridSkeleton("Loading", Tv.safeX)
+                else -> TvWaiting(remote is Remote.Failed) { GridSkeleton("Loading", Tv.safeX) }
             }
         }
     }
@@ -283,11 +283,11 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
     val rows = categories.mapIndexed { index, line -> FocusRow("category:$index", line.map { it.key }, start = index == 0, line = true) }
     val category = lastFocused(focus) { spot -> categories.flatten().firstOrNull { it.key == spot.item } } ?: categories.firstOrNull()?.first()
     OnStage(category?.let { TvStage(server, it.title, art = it.thumb) })
-    TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (failed != null) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+    TvFocusScope(focus, listOf(tabsRow(tabs.tabs)) + rows.ifEmpty { if (failed != null) MessageRows else waitingRows(remote is Remote.Failed) }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
             if (failed != null) return@Box TvMessage(failed.message, browser::reload)
-            if (rows.isEmpty()) return@Box GridSkeleton("Loading categories", Tv.safeX, CardShape.Still)
+            if (rows.isEmpty()) return@Box TvWaiting(remote is Remote.Failed) { GridSkeleton("Loading categories", Tv.safeX, CardShape.Still) }
             TvGridColumn(rows.map { it.key }) {
                 categories.forEachIndexed { index, line ->
                     item(key = "category:$index") {

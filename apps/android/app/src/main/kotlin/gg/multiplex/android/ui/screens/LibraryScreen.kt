@@ -48,7 +48,6 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.ui.LibraryTitle
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.ServerScope
-import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.ShelfSkeleton
@@ -223,21 +222,23 @@ private const val PLACEHOLDERS = 4
 @Composable
 private fun Categories(remote: Remote<List<LibraryCategory>>, browser: LibraryBrowser) {
     val spacing = Multiplex.spacing
-    if (remote is Remote.Failed && !isSaid(remote.error)) return Message(remote.error.message, onRetry = browser::reload)
     if (remote is Remote.Loaded && remote.value.isEmpty()) return Message("No categories in this library.")
-    LazyVerticalGrid(
-        GridCells.Fixed(if (Multiplex.viewport.isExpanded) 3 else 1),
-        Modifier.fillMaxSize(),
-        contentPadding = screenPadding(),
-        horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
-        verticalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
-    ) {
-        if (remote is Remote.Loaded) {
-            items(remote.value, key = { it.key }) { CategoryTile(it) { browser.open(it) } }
-        } else {
-            items(PLACEHOLDERS) { Skeleton(Modifier.fillMaxWidth().aspectRatio(MultiplexTokens.Primitive.TileStill.ratio)) }
+    val grid = @Composable {
+        LazyVerticalGrid(
+            GridCells.Fixed(if (Multiplex.viewport.isExpanded) 3 else 1),
+            Modifier.fillMaxSize(),
+            contentPadding = screenPadding(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
+            verticalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
+        ) {
+            if (remote is Remote.Loaded) {
+                items(remote.value, key = { it.key }) { CategoryTile(it) { browser.open(it) } }
+            } else {
+                items(PLACEHOLDERS) { Skeleton(Modifier.fillMaxWidth().aspectRatio(MultiplexTokens.Primitive.TileStill.ratio)) }
+            }
         }
     }
+    if (remote is Remote.Failed) Message(remote.error, browser::reload, grid) else grid()
 }
 
 /** How far a category's art dims, so its white name reads over any of it. */

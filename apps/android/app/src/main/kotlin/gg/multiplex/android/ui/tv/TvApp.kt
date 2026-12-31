@@ -218,11 +218,9 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
     var choosingServer by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(choosingServer) { viewModel.holdReaching(choosingServer) }
     SideEffect {
-        nav.hasNotice = waiting != null
-        if (waiting == null) {
-            nav.onNotice = false
-            choosingServer = false
-        }
+        nav.hasNotice = waiting != null && reach.lacks.whole == 0
+        if (!nav.hasNotice) nav.onNotice = false
+        if (waiting == null) choosingServer = false
     }
     val hasCopies = downloadedItems(home, viewModel).isNotEmpty()
 
@@ -254,6 +252,12 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
         val items = remember(shelves, pins, home.server) { menuItems(home.server, shelves, pins.sources) }
         Box(Modifier.fillMaxSize()) {
             TvBackdrop(stage)
+            val hasDownloads = hasCopies && shown != TvPage.Downloads
+            val openDownloads = {
+                nav.onNotice = false
+                nav.select(TvPage.Downloads)
+            }
+            val away = rememberTvAway(viewModel, reach, hasDownloads, onChoose = { choosingServer = true }, openDownloads)
             ModalNavigationDrawer(
                 drawerContent = {
                     TvMenu(
@@ -276,18 +280,15 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                 drawerState = rememberDrawerState(DrawerValue.Closed),
                 scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
             ) {
-                CompositionLocalProvider(LocalStage provides { stage = it }) { PageReachScope(reach) {
-                    CurrentPage(viewModel, home, nav, layer == TvLayer.Page)
+                CompositionLocalProvider(LocalStage provides { stage = it }, LocalTvAway provides away) { PageReachScope(reach) {
+                    CurrentPage(viewModel, home, nav, layer == TvLayer.Page && !choosingServer)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
                         TvReachNotice(
                             viewModel,
                             active = layer == TvLayer.Notice && !choosingServer,
-                            hasDownloads = hasCopies && shown != TvPage.Downloads,
+                            hasDownloads = hasDownloads,
                             onChoose = { choosingServer = true },
-                            onDownloads = {
-                                nav.onNotice = false
-                                nav.select(TvPage.Downloads)
-                            },
+                            onDownloads = openDownloads,
                             onLeave = { nav.onNotice = false },
                         )
                     }

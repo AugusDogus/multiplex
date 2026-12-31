@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.Opening
+import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.isServerAway
@@ -102,9 +103,10 @@ internal fun LiveTvScreen(viewModel: AppViewModel) {
         }
     }
     val loaded = rememberGuide(server, now) { viewModel.liveTv(server) }
-    when (val g = if (loaded == Guide.None && isServerAway()) Guide.Loading else loaded) {
-        Guide.Loading -> Box(Modifier.fillMaxSize().padding(screenPadding())) { Skeleton(Modifier.fillMaxWidth().height(Multiplex.viewport.height / 3)) }
-        Guide.None -> Message("${server.name} has no Live TV tuner or DVR set up.")
+    val skeleton = @Composable { Box(Modifier.fillMaxSize().padding(screenPadding())) { Skeleton(Modifier.fillMaxWidth().height(Multiplex.viewport.height / 3)) } }
+    when (val g = loaded) {
+        Guide.Loading -> skeleton()
+        Guide.None -> if (isServerAway()) AwayPage(skeleton) else Message("${server.name} has no Live TV tuner or DVR set up.")
         is Guide.Ready -> GuideGrid(g.tv, now, viewModel)
     }
 }
