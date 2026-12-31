@@ -186,11 +186,21 @@ class StreamRecoveryTest {
 
     @Test
     fun `parts a server fails to make have the stream opened anew once nothing is left, but a stream it cannot open is only asked for`() {
-        repeat(5) { assertNotNull("some is left to play", recovery.retryDelayMs(ServerLoss.Failing, opens = false)) }
+        for (tries in 1..5) assertNotNull("some is left to play", recovery.retryDelayMs(ServerLoss.Failing, partTries = tries))
         recovery.ranOut()
-        assertNull(recovery.retryDelayMs(ServerLoss.Failing, opens = false))
+        assertNull(recovery.retryDelayMs(ServerLoss.Failing, partTries = 6))
         assertTrue(recovery.reopens(500, ServerLoss.Failing))
-        repeat(20) { assertNotNull(recovery.retryDelayMs(ServerLoss.Failing, opens = true)) }
+        repeat(20) { assertNotNull(recovery.retryDelayMs(ServerLoss.Failing)) }
+    }
+
+    @Test
+    fun `what failed while the server was away does not count against the stream that is open now`() {
+        recovery.ranOut()
+        repeat(9) { recovery.retryDelayMs(ServerLoss.Failing) }
+        // Before anybody has said that the playlist came: that is noticed on another thread, which can be late.
+        assertEquals(1_000L, recovery.retryDelayMs(ServerLoss.Failing, partTries = 1))
+        assertEquals(2_000L, recovery.retryDelayMs(ServerLoss.Failing, partTries = 2))
+        assertNull(recovery.retryDelayMs(ServerLoss.Failing, partTries = 3))
     }
 
     @Test

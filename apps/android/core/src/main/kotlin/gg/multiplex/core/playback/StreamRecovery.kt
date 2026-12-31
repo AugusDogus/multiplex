@@ -78,12 +78,12 @@ class StreamRecovery(private val nowMs: () -> Long) {
     }
 
     /**
-     * A load failed after [tookMs]. How long to wait before the next try, or null to give up. With
-     * [opens] it was the one that opens a stream, which is the way to find out that the server is back;
-     * without, a part of one that is open, which a server can fail to make for good.
+     * A load failed after [tookMs]. How long to wait before the next try, or null to give up. A part of a
+     * stream that is open, which a server can fail to make for good, has failed [partTries] times now. It
+     * is null for what opens a stream, which is the way to find out that the server is back.
      */
     @Synchronized
-    fun retryDelayMs(why: ServerLoss, tookMs: Long = 0, opens: Boolean = true): Long? {
+    fun retryDelayMs(why: ServerLoss, tookMs: Long = 0, partTries: Int? = null): Long? {
         val now = nowMs()
         loss = why
         val since = ranOutAtMs ?: lostAtMs ?: now.also { lostAtMs = it }
@@ -92,10 +92,11 @@ class StreamRecovery(private val nowMs: () -> Long) {
         // One that went away and came back may have forgotten the stream once more.
         reopenedAtMs = null
         awayAtMs = now
-        if (opens || why == ServerLoss.Silent) forgetReopenings()
+        if (partTries == null || why == ServerLoss.Silent) forgetReopenings()
         if (now - since >= PATIENCE_MS) return null
-        isFailing = !opens && why == ServerLoss.Failing && ranOutAtMs != null && tries >= FAILED_TRIES && failures < REOPENINGS
-        return if (isFailing) null else minOf(tries, 3) * 1_000L
+        // Not by [tries]: that the server sent something in between is heard on another thread, and can be late.
+        isFailing = partTries != null && partTries >= FAILED_TRIES && why == ServerLoss.Failing && ranOutAtMs != null && failures < REOPENINGS
+        return if (isFailing) null else minOf(partTries ?: tries, 3) * 1_000L
     }
 
     /** Somebody else noticed that the server is away, or back, which a film with enough loaded does not. What is being tried already goes on. */

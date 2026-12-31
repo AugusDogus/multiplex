@@ -56,7 +56,7 @@ internal class PatientLoads(private val recovery: StreamRecovery, private val st
     override fun getRetryDelayMsFor(info: LoadErrorInfo): Long {
         generateSequence<Throwable>(info.exception) { it.cause }.filterIsInstance<TooSoon>().firstOrNull()?.let { return it.leftMs }
         val loss = lossIn(info) ?: return if (info.errorCount > super.getMinimumLoadableRetryCount(info.mediaLoadData.dataType)) C.TIME_UNSET else super.getRetryDelayMsFor(info)
-        val delayMs = recovery.retryDelayMs(loss, info.loadEventInfo.loadDurationMs, opens = info.loadEventInfo.dataSpec.uri == stream)
+        val delayMs = recovery.retryDelayMs(loss, info.loadEventInfo.loadDurationMs, partTries = info.errorCount.takeIf { info.loadEventInfo.dataSpec.uri != stream })
         onLoss()
         return delayMs ?: C.TIME_UNSET
     }
