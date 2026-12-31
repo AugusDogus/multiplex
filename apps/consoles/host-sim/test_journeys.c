@@ -1736,11 +1736,14 @@ static void journey_room(void) {
 
 static bool has_shelves(void) { return app()->shelf_count > 0u; }
 static bool demo(void) { return app()->is_demo_mode; }
-static bool complains(void) {
-  return app()->message_ms > app()->now_ms && says("could not be reached");
-}
 
 static bool all_told(void) { return state()->places.count == 0u; }
+
+/* In its own middle, as it has nothing else to show. */
+static bool says_gone(void) {
+  return mpx_app_gone(app()) && says("Cannot reach your Plex server") &&
+         says("Try Again");
+}
 
 static void journey_away(void) {
   puts("The server goes away and comes back");
@@ -1778,7 +1781,7 @@ static void journey_away(void) {
         "with its place kept: %u", (unsigned)app()->item.view_offset_ms);
   CHECK(!all_told(), "which the server has yet to hear");
   go(MPX_MENU_LIBRARY, shows());
-  eventually(complains, "a page says the server is not answering");
+  eventually(says_gone, "a page says the server is not answering");
   server("{\"away\":false}");
   eventually(has_shelves, "and fills in once it does");
   eventually(all_told, "and the server knows where the title stopped");

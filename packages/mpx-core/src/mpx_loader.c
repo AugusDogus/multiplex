@@ -16,6 +16,7 @@ void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
   memcpy(ld->together_url, together, sizeof(together));
   app->is_demo_mode = false;
   app->authenticated = true;
+  app->gone = (MpxReach){.why = MPX_REACH_FIRST};
   app->libraries_load = MPX_LOAD_WANTED;
   app->home_load = MPX_LOAD_WANTED;
   app->home_count = app->shelf_count = 0u;
@@ -52,12 +53,23 @@ static void say_failed(const MpxPlexClient *c, MpxApp *app, MpxStatus st,
   mpx_app_say(app, said);
 }
 
+static void answered(MpxApp *app) {
+  if (mpx_app_gone(app))
+    app->col = 0u; /* Focus was on its buttons. */
+  app->gone = (MpxReach){.why = MPX_REACH_FIRST};
+}
+
 /* Says what failed once, then waits before asking again. */
 static MpxStatus failed(MpxLoader *ld, const MpxPlexClient *c, MpxApp *app,
                         MpxStatus st) {
+  if (st == MPX_OK)
+    answered(app);
   if (st == MPX_OK || st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
     return st;
   ld->retry_ms = app->now_ms + RETRY_MS;
+  app->gone = (MpxReach){
+      .why = unreachable(st) ? MPX_REACH_SERVER : MPX_REACH_ERROR,
+      .next_ms = ld->retry_ms};
   char said[sizeof(app->message)];
   mpx_plex_explain(c, st, "", MPX_ITSELF_TRIES, said, sizeof(said));
   mpx_app_say(app, said);
@@ -122,6 +134,7 @@ static MpxStatus load_rows(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     list->retry_ms = app->now_ms + RETRY_MS;
     return failed(ld, c, app, st);
   }
+  answered(app);
   if (count == 0u && start < total)
     total = start; /* The listing shrank, or holds nothing to show. */
   for (size_t i = 0u; i < count; ++i)
@@ -142,10 +155,12 @@ static MpxStatus load_channels(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   app->has_live_tv = app->guide.channel_count > 0u;
   if (st == MPX_ERR_UNAUTHORIZED)
     return st;
-  if (unreachable(st))
+  if (unreachable(st)) {
     ld->channels_retry_ms = app->now_ms + GUIDE_RETRY_MS;
-  else
+  } else {
+    answered(app);
     app->guide.load = st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
+  }
   return st;
 }
 
@@ -1675,9 +1690,19 @@ MpxStatus mpx_loader_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     *out_event = MPX_LOADER_IDLE;
     return MPX_OK;
   }
+  if (app->gone.again) {
+    /* Try Again does not wait. */
+    app->gone.again = false;
+    ld->retry_ms = ld->channels_retry_ms = 0u;
+    app->grid.list.retry_ms = 0u;
+    for (size_t i = 0u; i < app->shelf_count; ++i)
+      app->shelves[i].list.retry_ms = 0u;
+  }
+  app->gone.trying = app->gone.why != MPX_REACH_FIRST && app->now_ms >= ld->retry_ms;
   MpxStatus st = MPX_OK;
   if (!step(ld, c, app, &st, out_event))
     *out_event = MPX_LOADER_IDLE;
+  app->gone.trying = false;
   if (c->date_unix_s != 0u) {
     app->unix_origin_s =
         (int64_t)c->date_unix_s - (int64_t)(app->now_ms / 1000u);

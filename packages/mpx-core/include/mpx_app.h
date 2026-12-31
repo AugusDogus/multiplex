@@ -677,6 +677,8 @@ typedef struct MpxApp {
   bool new_code; /* Asked for. The runner gets it and clears this. */
   bool authenticated;
   MpxReach reach;
+  /* The same for a page inside the app: why is FIRST while the server answers. */
+  MpxReach gone;
   char profile_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
   bool server_local;    /* It is on this console's own network. */
   uint32_t server_hash; /* Of its machine identifier. */
@@ -999,6 +1001,10 @@ enum { MPX_APP_GUIDE_SHOWN = 8 };
 bool mpx_app_filtered(const MpxApp *app);
 /* What the pages are laid out in, for the TV they are on. */
 MpxLayoutMetrics mpx_app_layout(const MpxApp *app);
+/* The server stopped answering before the open page had anything to show, so that is
+ * what it says, with Try Again. */
+bool mpx_app_gone(const MpxApp *app);
+
 /* Artwork slots. The texture ID is MPX_APP_ART_FIRST_ID plus the slot. */
 size_t mpx_app_art_slots(MpxTier tier);
 void mpx_app_art_reset(MpxApp *app);

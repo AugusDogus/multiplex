@@ -926,7 +926,8 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
     mpx_player_scrubs(app, delta_ms);
   if (app->screen == MPX_SCREEN_PLAYER)
     mpx_page_player_tick(app, pressed, delta_ms);
-  else if (pressed != 0u || app->screen == MPX_SCREEN_SEARCH)
+  else if ((pressed != 0u || app->screen == MPX_SCREEN_SEARCH) &&
+           !(mpx_app_gone(app) && mpx_page_gone_tick(app, pressed)))
     page_of(app->screen).tick(app, pressed);
   if ((pressed & MPX_BTN_DOWN) != 0u && !app->repeating &&
       mpx_music_barred(app) && place == place_of(app))
@@ -944,7 +945,10 @@ MpxStatus mpx_app_render(MpxApp *app, MpxDrawList *list,
   app->want_count = 0u;
   MpxUi ui = mpx_ui_begin(app, list);
   if (!mpx_idle_replaces(app)) {
-    page_of(app->screen).render(&ui);
+    if (mpx_app_gone(app))
+      mpx_page_gone_render(&ui);
+    else
+      page_of(app->screen).render(&ui);
     mpx_ui_song(&ui);
     if (app->panel_depth == 0u)
       mpx_ui_message(&ui);
