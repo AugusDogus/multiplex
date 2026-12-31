@@ -1819,11 +1819,14 @@ public final class AppModel {
     }
 
     /// Server image transcode using explicit physical Retina pixel dimensions (e.g. hero backdrops).
-    public func artwork(_ path: String?, pixelWidth: Int, pixelHeight: Int, from source: VerifiedServer? = nil) -> URL? {
+    /// `isBackground` is for one that stands behind a page.
+    public func artwork(
+        _ path: String?, pixelWidth: Int, pixelHeight: Int, isBackground: Bool = false, from source: VerifiedServer? = nil
+    ) -> URL? {
         guard let server = source ?? server, let path, pixelWidth > 0, pixelHeight > 0 else { return nil }
         let w = min(3840, pixelWidth)
         let h = min(3840, pixelHeight)
-        return try? LibraryClient.imageURL(server, path: path, width: w, height: h)
+        return try? LibraryClient.imageURL(server, path: path, width: w, height: h, isBackground: isBackground)
     }
 
     public func presentNotice(_ problem: Problem) {

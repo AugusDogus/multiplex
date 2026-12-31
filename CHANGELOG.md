@@ -91,7 +91,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The TV guide on iPhone, iPad and Apple TV** is grey, with what is on now lighter. Every channel has a logo you can recognize, with its name and number.
 - **Downloads on iPhone and iPad** are posters, with the size of the file under each. What is still on its way or went wrong has its poster too, with Cancel or Try Again. Apple TV shows the size as well.
 - **Continue Watching on iPad** asks first, as on iPhone: Resume, Start Over or Details. On Apple TV a press opens the title's page with Resume selected, and the remote's Play button plays at once.
-- **Every page on Apple TV** has a picture behind it: that of the selected title, collection, playlist, category or library, or of the album, artist or playlist the page is about. On the page of a film, a show, an album, a collection or a playlist the title stays in its place while the rest scrolls.
+- **Every page on Apple TV** has a picture behind it: that of the selected title, collection, playlist, category or library, or of the album, artist or playlist the page is about. Where Plex only has a mosaic of four posters, as for a playlist, it is blurred. On the page of a film, a show, an album, a collection or a playlist the title stays in its place while the rest scrolls.
 - **When your server is off**, a page on iPhone, iPad and Apple TV that has nothing to show says so in its middle, with Try Again.
 - **A film's page in the web app** shows its art as wide as the page, up to the top, instead of in a box.
 - **Libraries in the web app** take their light from the posters: the page glows in the colors of the one you point at.

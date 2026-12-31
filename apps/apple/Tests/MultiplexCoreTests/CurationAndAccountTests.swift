@@ -387,6 +387,23 @@ struct PlaylistTests {
         #expect(bare.playlistLine(withLength: true).isEmpty)
     }
 
+    @Test func onlyAMosaicBehindAPageIsBlurred() throws {
+        func blur(_ path: String, isBackground: Bool) throws -> String? {
+            query(try LibraryClient.imageURL(Fixtures.server, path: path, width: 1920, height: 1080, isBackground: isBackground))["blur"]
+        }
+        let mosaics = ["/playlists/801/composite/1700000000", "/library/sections/1/composite/1700000000", "/library/collections/9/composite/1700000000"]
+        for mosaic in mosaics {
+            #expect(try blur(mosaic, isBackground: true) == "100")
+            // As a cover or on a tile it is what there is to see.
+            #expect(try blur(mosaic, isBackground: false) == nil)
+        }
+        #expect(try blur("/library/metadata/102/art/1700000000", isBackground: true) == nil)
+        // The two must not stand in for each other on the device.
+        let sharp = try LibraryClient.imageURL(Fixtures.server, path: mosaics[0], width: 10, height: 10)
+        let soft = try LibraryClient.imageURL(Fixtures.server, path: mosaics[0], width: 10, height: 10, isBackground: true)
+        #expect(StableName.picture(sharp) != StableName.picture(soft))
+    }
+
     @Test func aLibraryPrefersItsOwnArtToPlexsStockPicture() {
         func path(_ art: String?, _ composite: String?) -> String? {
             LibrarySection(key: "1", type: "movie", title: "Movies", art: art, composite: composite).picturePath
