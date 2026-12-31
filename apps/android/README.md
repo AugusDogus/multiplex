@@ -110,6 +110,7 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 - **Pictures** are kept by server, path and size (`PictureAddress`), never by an address with a token. A size that is missing is drawn from another one.
 - **An error that the notice already says** is not repeated on the page: ask `isSaid`, and keep the page's skeleton instead, which stands still meanwhile.
 - **A film** plays what it has loaded, then waits ten minutes for the server (`StreamRecovery`, `PatientLoads`). A server that has just started has forgotten its streams, and answers 404 for some seconds also to a new one. So the stream is opened up to four times, 3, 6 and 9 s apart, each time with a new decision. The pause is part of the load: the player never stops in between.
+- **In a room** a seat whose picture stands because its server is away says that it is not ready, reports no place and is not corrected (`RoomFollower.isStill`). Whoever has the picture back first takes the room to where the last picture stopped, if every seat had said so for five seconds (`Standstill` in the core), and only then says that it is ready. Otherwise it joins the room where it is.
 
 ## Emulator notes
 

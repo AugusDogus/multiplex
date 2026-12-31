@@ -316,8 +316,8 @@ class PlaybackService : MediaSessionService() {
         /** How long the film is, where a stream of it could be cut short. */
         const val FILM_LENGTH = "filmLength"
 
-        /** With less than this ahead, a player that buffers waits for the server and not for its decoder. */
-        private const val NOTHING_LEFT_MS = 1_000L
+        /** With less than this ahead, a player that ran dry does not go on, so it waits for the server and not for its decoder. */
+        const val NOTHING_LEFT_MS = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS.toLong()
     }
 }
 

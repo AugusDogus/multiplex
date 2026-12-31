@@ -2463,7 +2463,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
             graph.syncPlayTransport,
             // Statuses are sampled every 250ms; project to now so heartbeats see no sampling lag.
-            localPositionMs = { WatchTogether.measuredPositionMs(engine.status.value, item?.ratingKey, SystemClock.elapsedRealtime()) },
+            localPositionMs = { if (follower?.isStill == true) null else WatchTogether.measuredPositionMs(engine.status.value, item?.ratingKey, SystemClock.elapsedRealtime()) },
         )
     }
 
@@ -2478,7 +2478,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val following = RoomFollower(inside, engine, inRoom.itemRatingKey, System::currentTimeMillis, SystemClock::elapsedRealtime)
         follower = following
         inside.launch { engine.status.collect { following.settle() } }
-        inside.launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey) }
+        inside.launch { WatchTogether.reportReadiness(session, engine.status, inRoom.itemRatingKey, following) { rejoinTimeline(session) } }
         inside.launch { WatchTogether.rejoinDropped(session, SystemClock::elapsedRealtime) { rejoin(inRoom) } }
         inside.launch { WatchTogether.rejoinOnline(session, graph.network.online) { rejoin(inRoom) } }
         inside.launch {
@@ -2606,7 +2606,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val details = _playing.value?.takeIf { it.item.ratingKey == room.itemRatingKey } ?: continue
             val next = details.next ?: continue
             val dismissed = autoPlaySettled == details.item.ratingKey && _goingOn.value !is GoingOn.Failed
-            if (dismissed || away || !playerShown.value || !autoPlayEnabled.value || goingOnJob?.isActive == true) continue
+            if (dismissed || away || follower?.isStill == true || !playerShown.value || !autoPlayEnabled.value || goingOnJob?.isActive == true) continue
             val machine = room.session.state.value.machine
             val durationMs = (engine.status.value as? PlaybackStatus.Active)?.durationMs ?: details.item.duration
             val roomMs = machine.projectedPositionMs(System.currentTimeMillis())

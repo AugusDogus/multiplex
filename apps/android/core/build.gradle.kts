@@ -24,6 +24,7 @@ dependencies {
 val conformanceVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/syncplay.vectors.json")
 val roomVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/room.vectors.json")
 val successionVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/succession.vectors.json")
+val standstillVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/standstill.vectors.json")
 val preferenceVectors = rootProject.layout.projectDirectory.file("../../spec/conformance/playback-preferences.vectors.json")
 val parityContract = rootProject.layout.projectDirectory.file("../../spec/conformance/parity.contract.json")
 
@@ -31,11 +32,13 @@ tasks.test {
     inputs.file(conformanceVectors).withPropertyName("conformanceVectors")
     inputs.file(roomVectors).withPropertyName("roomVectors")
     inputs.file(successionVectors).withPropertyName("successionVectors")
+    inputs.file(standstillVectors).withPropertyName("standstillVectors")
     inputs.file(preferenceVectors).withPropertyName("preferenceVectors")
     inputs.file(parityContract).withPropertyName("parityContract")
     systemProperty("multiplex.vectors", conformanceVectors.asFile.absolutePath)
     systemProperty("multiplex.roomVectors", roomVectors.asFile.absolutePath)
     systemProperty("multiplex.successionVectors", successionVectors.asFile.absolutePath)
+    systemProperty("multiplex.standstillVectors", standstillVectors.asFile.absolutePath)
     systemProperty("multiplex.preferenceVectors", preferenceVectors.asFile.absolutePath)
     systemProperty("multiplex.parityContract", parityContract.asFile.absolutePath)
 }
