@@ -45,7 +45,7 @@ One C11 interface follows [`spec/design/tv.md`](../../spec/design/tv.md) on ever
 | `mpx_loader.c`                                                                                     | Fills the state from Plex                                                                                                                                                                    |
 | `mpx_plex.c`, `mpx_plex_items.c`, `_live.c`, `_info.c`, `_playlists.c`, `_filters.c`, `_account.c` | Requests and parsing                                                                                                                                                                         |
 
-`sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`). Backdrops are 960x540 at 1080p, 640x360 at 720p and 240x136 on SD. Title logos are PNGs with a clear background (`mpx_png.c`), at 720p and 1080p only. A console that defines a smaller `MPX_ART_RGBA_BYTES` also gets a 64 KB answer buffer instead of 256 KB.
+`sources.mk` lists them for every console Makefile. Artwork is asked for while drawing and uploaded one picture per frame; a HAL needs `MPX_ART_POOL_SD`, `_HD` or `_FHD` bytes of texture memory (`mpx_fb_render.h`). Backdrops are 960x540 at 1080p, 640x360 at 720p and 240x136 on SD. Title logos are PNGs with a clear background (`mpx_png.c`), at 720p and 1080p only. Channel logos are too, on every console: 40x40 on SD, where they are put on the color of their box, since not every one of those consoles keeps clear pixels. A console that defines a smaller `MPX_ART_RGBA_BYTES` also gets a 64 KB answer buffer instead of 256 KB.
 
 ### What went wrong
 
@@ -71,7 +71,7 @@ A character that Japan, China and Taiwan write differently takes its shape from 
 
 ## Photos
 
-A photo library is one list of albums, photos and home videos. A video opens and plays like a film. A photo opens as large as the screen, and Left and Right go through the list it was opened from (`mpx_page_photo.c`). The server is asked for all of it as a JPEG of 1920x1080, 1280x720, or 504x378 on SD consoles, whose textures are small: it is decoded from the top in strips, each in the buffer other artwork uses, and those are cut into tiles of 252x64 on SD (`console_artwork.h`). One photo is in memory at a time. Photos do not show on Home or in search.
+A photo library has shelves and a list of albums, photos and home videos. A video opens and plays like a film. A photo opens as large as the screen, and Left and Right go through the list or shelf it was opened from (`mpx_page_photo.c`). The server is asked for all of it as a JPEG of 1920x1080, 1280x720, or 504x378 on SD consoles, whose textures are small: it is decoded from the top in strips, each in the buffer other artwork uses, and those are cut into tiles of 252x64 on SD (`console_artwork.h`). One photo is in memory at a time. Photos do not show on Home or in search.
 
 ## Music
 
