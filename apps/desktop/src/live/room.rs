@@ -319,10 +319,25 @@ mod tests {
         Ok(())
     }
 
+    /// All of a request. With a part of it unread, the connection would be reset as it closes, and
+    /// the answer lost.
+    fn request(stream: &mut std::net::TcpStream) -> std::io::Result<String> {
+        use std::io::{BufRead, BufReader, Read};
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head)? > 0 {}
+        let lower = head.to_ascii_lowercase();
+        let length = lower
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok());
+        reader.read_exact(&mut vec![0; length.unwrap_or(0)])?;
+        Ok(head)
+    }
+
     /// Rooms alone: what was asked of them and what the seat in one said. With `lets_in` false, a
     /// room is made that nobody can take a seat in.
     fn rooms(lets_in: bool) -> std::io::Result<(String, mpsc::Receiver<String>)> {
-        use std::io::{Read, Write};
+        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let origin = format!("http://{}", listener.local_addr()?);
         let (tell, told) = mpsc::channel();
@@ -350,9 +365,7 @@ mod tests {
                     }
                     continue;
                 }
-                let mut head = vec![0; 4096];
-                let read = stream.read(&mut head)?;
-                let head = String::from_utf8_lossy(&head[..read]);
+                let head = request(&mut stream)?;
                 let line: Vec<_> = head.split(' ').take(2).collect();
                 let _ = tell.send(line.join(" "));
                 let body = serde_json::json!({"id":"new","title":"First Light",
