@@ -320,6 +320,14 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
         return playlistMutation(server, operation, path, HttpMethod.PUT)
     }
 
+    /** Puts the entry [id] of a playlist behind the one numbered [after], or first without one. */
+    suspend fun movePlaylistItem(server: VerifiedServer, playlistRatingKey: String, id: Long, after: Long?): PlexResult<Unit> =
+        pmsAction(server, "Move an item in playlist $playlistRatingKey", "/playlists/${encode(playlistRatingKey)}/items/$id/move" + after?.let { "?after=$it" }.orEmpty(), HttpMethod.PUT)
+
+    /** Takes the entry [id] out of a playlist. The title stays in its library. */
+    suspend fun removePlaylistItem(server: VerifiedServer, playlistRatingKey: String, id: Long): PlexResult<Unit> =
+        pmsAction(server, "Remove an item from playlist $playlistRatingKey", "/playlists/${encode(playlistRatingKey)}/items/$id", HttpMethod.DELETE)
+
     /** Deletes [playlist] from the server. Its items stay in their libraries. */
     suspend fun deletePlaylist(server: VerifiedServer, playlist: Playlist): PlexResult<Unit> =
         pmsAction(server, "Delete playlist ${playlist.title}", "/playlists/${encode(playlist.ratingKey)}", HttpMethod.DELETE)

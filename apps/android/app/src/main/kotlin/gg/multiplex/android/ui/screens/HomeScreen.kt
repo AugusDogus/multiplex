@@ -172,16 +172,15 @@ internal fun HubShelf(hub: Hub, viewModel: AppViewModel) {
 }
 
 /**
- * On phones a tap opens the item's options, since Play, Start Over and Details are all likely; wide
- * screens go to its page. A song just plays: there is no place in it to choose.
+ * A tap opens the item's options, since Play, Start Over and Details are all likely. A song just
+ * plays: there is no place in it to choose.
  */
 @Composable
 internal fun ContinueWatchingShelf(items: List<MediaItem>, viewModel: AppViewModel, title: String = CONTINUE_WATCHING) {
     val nav = LocalNavigator.current
     val server = LocalServer.current
-    val compact = !Multiplex.viewport.isExpanded
     MultiplexShelf(title, items, key = { it.ratingKey }) { item ->
-        ItemTile(item, viewModel, onClick = { if (compact && !item.isShortSong) nav.sheet = ItemSheet.ContinueWatching(server, item) else nav.open(server, item) })
+        ItemTile(item, viewModel, onClick = { if (!item.isShortSong) nav.sheet = ItemSheet.ContinueWatching(server, item) else nav.open(server, item) })
     }
 }
 

@@ -27,12 +27,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.primitives.ButtonLabel
 import gg.multiplex.android.ui.primitives.MultiplexBadge
-import gg.multiplex.android.ui.primitives.MultiplexSheet
+import gg.multiplex.android.ui.primitives.MultiplexOptions
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
@@ -40,7 +41,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A phone's Continue Watching options: what it is, how far along, then Resume, Start Over, Details and Remove. */
+/** Continue Watching's options on a touch screen: what it is, how far along, then Resume, Start Over, Details and Remove. */
 @Composable
 internal fun ContinueWatchingSheet(item: MediaItem, viewModel: AppViewModel, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
@@ -50,13 +51,13 @@ internal fun ContinueWatchingSheet(item: MediaItem, viewModel: AppViewModel, onD
     val left = timeLeft(item)
     val progress = item.progress?.takeIf { it > 0f }
     val watched = MediaFacts.lastWatched(item, System.currentTimeMillis()) { SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(it)) }
-    MultiplexSheet(onDismiss) {
+    MultiplexOptions(onDismiss) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter),
             verticalArrangement = Arrangement.spacedBy(spacing.gutter),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter), verticalAlignment = Alignment.CenterVertically) {
-                Poster(item, Multiplex.viewport.width * THUMB_FRACTION)
+                Poster(item, minOf(Multiplex.viewport.width * THUMB_FRACTION, MaxThumb))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(spacing.quarter), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
                         MediaFacts.chips(item).forEach { MultiplexBadge(it) }
@@ -105,3 +106,4 @@ internal fun ContinueWatchingSheet(item: MediaItem, viewModel: AppViewModel, onD
 }
 
 private const val THUMB_FRACTION = 0.2f
+private val MaxThumb = 112.dp

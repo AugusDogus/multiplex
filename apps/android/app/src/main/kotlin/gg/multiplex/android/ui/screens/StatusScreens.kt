@@ -4,13 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -43,6 +46,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -82,6 +86,29 @@ private fun Centered(content: @Composable () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) { content() }
 }
+
+/** A page with nothing else on it: a card with the logo, as signing in has it. */
+@Composable
+private fun LogoCard(content: @Composable ColumnScope.() -> Unit) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(spacing.gutter), Alignment.Center) {
+        Column(
+            // Large text on a small phone scrolls inside the card.
+            Modifier.widthIn(max = CardWidth).fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, palette.surface3, Multiplex.sheetShape)
+                .verticalScroll(rememberScrollState()).padding(spacing.gutter + spacing.half),
+            Arrangement.spacedBy(spacing.half),
+            Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.size(spacing.gutter * 3).clip(Multiplex.tileShape).background(palette.surface3), Alignment.Center) {
+                MultiplexLogo(size = spacing.gutter * 1.5f, tint = palette.textPrimary, contentDescription = null)
+            }
+            content()
+        }
+    }
+}
+
+private val CardWidth = 420.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -179,7 +206,7 @@ private fun LegalLines(modifier: Modifier) {
 private val LegalWidth = 320.dp
 
 @Composable
-internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = Centered {
+internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = LogoCard {
     Text(error.message, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
     ErrorActions(error.details) { Button(onClick = onRetry) { Text("Try Again") } }
 }
@@ -202,25 +229,21 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
     val palette = Multiplex.palette
     val now by rememberClock()
     val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
-    Centered {
+    val wide = Modifier.fillMaxWidth()
+    LogoCard {
         Text(state.title, Modifier.semantics { heading() }, style = type.headlineSmall, color = palette.textPrimary, textAlign = TextAlign.Center)
         Text(state.reason(homeBlocked), style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
         val other = state.failure?.other
         if (other != null) Text("${other.name} answers.", style = type.bodyLarge, color = palette.textPrimary, textAlign = TextAlign.Center)
         TryStatus(state, now)
-        Button(onClick = viewModel::tryAgain, enabled = state.next !is NextTry.Trying) { Text("Try Again") }
-        if (homeBlocked && state.mayBeAtHome) FilledTonalButton(onClick = viewModel::allowHome) { Text(LocalNetwork.ALLOW) }
+        Button(onClick = viewModel::tryAgain, wide, enabled = state.next !is NextTry.Trying) { Text("Try Again") }
+        if (homeBlocked && state.mayBeAtHome) FilledTonalButton(onClick = viewModel::allowHome, wide) { Text(LocalNetwork.ALLOW) }
         if (other != null) {
-            FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }, wide) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        if (onOffline != null) FilledTonalButton(onClick = onOffline) { Text(OPEN_DOWNLOADS) }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.half, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.half),
-        ) {
-            OutlinedButton(onClick = { onChoosing(true) }) { Text("Choose Server") }
-            OutlinedButton(onClick = viewModel::signOut) { Text("Sign Out") }
-        }
+        if (onOffline != null) FilledTonalButton(onClick = onOffline, wide) { Text(OPEN_DOWNLOADS) }
+        OutlinedButton(onClick = { onChoosing(true) }, wide) { Text("Choose Server") }
+        TextButton(onClick = viewModel::signOut, wide) { Text("Sign Out") }
     }
 }
 

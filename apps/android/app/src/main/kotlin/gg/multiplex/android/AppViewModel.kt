@@ -1150,6 +1150,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Changes to playlists reach the server in the order they were made, since each names the entry it goes behind. */
+    private val playlistEdits = Mutex()
+
+    /** Puts [item] of [playlist] behind the entry numbered [after], or first. It is there at once, and goes back if the server refuses. */
+    fun movePlaylistItem(server: VerifiedServer, playlist: MediaItem, item: MediaItem, after: Long?) {
+        val id = item.playlistItemID ?: return
+        val listed = catalog.details(server, playlist).value.children.orEmpty()
+        val before = listed.getOrNull(listed.indexOfFirst { it.playlistItemID == id } - 1)?.playlistItemID
+        fun place(behind: Long?) = catalog.arrange(server, playlist) { list -> list.placed({ it.playlistItemID == id }, { behind != null && it.playlistItemID == behind }) }
+        place(after)
+        viewModelScope.launch {
+            val moved = playlistEdits.withLock { graph.library.movePlaylistItem(server, playlist.ratingKey, id, after) }
+            if (moved is PlexResult.Err) {
+                place(before)
+                notify("${item.title} was not moved.", moved.error)
+            }
+        }
+    }
+
+    /** Takes [item] out of [playlist]; it leaves the page at once and returns if the server refuses. */
+    fun removePlaylistItem(server: VerifiedServer, playlist: MediaItem, item: MediaItem) {
+        val id = item.playlistItemID ?: return
+        val (_, removal) = Removal.take(catalog.details(server, playlist).value.children.orEmpty()) { it.playlistItemID == id } ?: return
+        catalog.arrange(server, playlist) { list -> list.filterNot { it.playlistItemID == id } }
+        viewModelScope.launch {
+            val removed = playlistEdits.withLock { graph.library.removePlaylistItem(server, playlist.ratingKey, id) }
+            if (removed is PlexResult.Err) {
+                catalog.arrange(server, playlist) { list -> removal.restore(list) { a, b -> a.playlistItemID == b.playlistItemID } }
+                notify("${item.title} was not removed from ${playlist.title}.", removed.error)
+            } else {
+                loadPlaylists(server, again = true)
+            }
+        }
+    }
+
     // Libraries on every server
 
     /** Lists each server's libraries for the switcher. The current server's are already here; the others load beside Home. */

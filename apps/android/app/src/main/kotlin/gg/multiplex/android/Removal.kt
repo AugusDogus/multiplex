@@ -1,5 +1,11 @@
 package gg.multiplex.android
 
+/** The list with the first entry matching [match] behind the one matching [after], or first where there is none. */
+fun <T> List<T>.placed(match: (T) -> Boolean, after: (T) -> Boolean): List<T> {
+    val (rest, taken) = Removal.take(this, match) ?: return this
+    return rest.toMutableList().apply { add(rest.indexOfFirst(after) + 1, taken.item) }
+}
+
 /**
  * An entry taken out of a list before the server confirmed it, with where it was, so a refused
  * change can put it back in place.

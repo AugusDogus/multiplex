@@ -1,10 +1,12 @@
 package gg.multiplex.android.ui.primitives
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -13,7 +15,9 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexTokens
 
@@ -42,3 +46,21 @@ fun MultiplexSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() ->
         }
     }
 }
+
+/** Options for one thing: a sheet at the bottom of a phone, and a card in the middle of a screen that is wide or a tablet's. */
+@Composable
+fun MultiplexOptions(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val viewport = Multiplex.viewport
+    if (minOf(viewport.width, viewport.height) < TABLET_WIDTH) return MultiplexSheet(onDismiss, content)
+    Dialog(onDismiss) {
+        Column(
+            Modifier.widthIn(max = CARD_WIDTH).heightIn(max = viewport.height * (MultiplexTokens.Primitive.SheetMaxHeightPct / 100f))
+                .clip(Multiplex.sheetShape).background(Multiplex.palette.surface2).padding(top = Multiplex.spacing.gutter),
+            content = content,
+        )
+    }
+}
+
+/** Android's own line between phones and tablets, for the shorter side. */
+private val TABLET_WIDTH = 600.dp
+private val CARD_WIDTH = 520.dp
