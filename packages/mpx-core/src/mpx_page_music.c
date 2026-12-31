@@ -3,8 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Music: the songs that play behind the pages, the page of an album or of a
- * playlist of songs, the song that plays in large, and the bar with its name. */
+/* Music: the songs that play behind the pages, the page of an album or of any
+ * playlist, the song that plays in large, and the bar with its name. */
 
 /* ---- What plays ----------------------------------------------------------- */
 
@@ -186,7 +186,10 @@ void mpx_page_album_tick(MpxApp *app, uint32_t pressed) {
     if (!mpx_nav_back(app))
       (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
-    mpx_play_list_play(app, &app->item);
+    if (app->row == ROW_SONGS && song != NULL && song->type != MPX_ITEM_TRACK)
+      mpx_nav_act(app, song, MPX_ACTION_PLAY);
+    else
+      mpx_play_list_play(app, &app->item);
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
     const bool song_row = app->row == ROW_SONGS;
     if (!song_row || song != NULL)
@@ -194,7 +197,7 @@ void mpx_page_album_tick(MpxApp *app, uint32_t pressed) {
   } else if (app->row == ROW_ACTIONS) {
     if ((pressed & MPX_BTN_DOWN) != 0u) {
       if (list->total > 0u)
-        app->row = ROW_SONGS;
+        mpx_nav_step_shelf(app, &app->row, 1);
     } else if ((pressed & MPX_BTN_UP) == 0u &&
                !mpx_nav_move_actions(app, &app->item, pressed)) {
       mpx_nav_open_menu(app);
@@ -209,111 +212,190 @@ void mpx_page_album_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
     if (list->focus + 1u < list->total)
       mpx_page_grid_focus(app, list->focus + 1u);
-  } else if ((pressed & MPX_BTN_ACCEPT) != 0u && song != NULL) {
-    mpx_app_play_songs(app, list, app->grid.items, list->focus);
+  } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
+    mpx_app_open_item(app, song);
   }
 }
 
-static void render_song(MpxUi *ui, MpxRect r, uint32_t index, bool focused) {
+/* How the rows of a list are cut. */
+typedef struct Rows {
+  int16_t h, pitch;
+  int16_t art; /* The room for a small poster or still, or 0. */
+} Rows;
+
+/* An album says one line of a song. A playlist's titles are from anywhere, so each
+ * says where, and films and episodes show their picture. */
+static Rows rows_of(const MpxUi *ui) {
   const MpxApp *app = ui->app;
-  const MpxCatalogItem *song =
+  const MpxList *list = &app->grid.list;
+  const int16_t line = mpx_ui_line(ui->font.body);
+  if (app->item.type == MPX_ITEM_ALBUM ||
+      (ui->sd && app->item.kind == MPX_MEDIA_MUSIC)) {
+    const int16_t h = ui->sd ? (int16_t)((line + 4) & ~1) : ui->menu_row;
+    return (Rows){h, (int16_t)(h + (ui->sd ? 0 : ui->gap)), 0};
+  }
+  if (app->item.kind == MPX_MEDIA_MUSIC) {
+    const int16_t h = (int16_t)(mpx_ui_px(ui, 80) & ~1);
+    return (Rows){h, (int16_t)(h + ui->gap), 0};
+  }
+  Rows rows = {.h = ui->sd ? 52 : (int16_t)(mpx_ui_px(ui, 112) & ~1)};
+  rows.pitch = (int16_t)(rows.h + (ui->sd ? 0 : ui->gap));
+  bool still = false;
+  for (uint32_t i = 0u; i < list->total && i < list->cap; ++i) {
+    const MpxCatalogItem *item = mpx_list_at(list, app->grid.items, i);
+    still = still || (item != NULL && item->type == MPX_ITEM_EPISODE);
+  }
+  const int16_t high = (int16_t)(rows.h - (ui->sd ? 10 : mpx_ui_px(ui, 16)));
+  rows.art = (int16_t)((still ? high * 16 / 9 : high * 2 / 3) & ~1);
+  return rows;
+}
+
+/* The small poster of a film or still of an episode, in the middle of its room. */
+static void render_art(MpxUi *ui, MpxRect room, const MpxCatalogItem *item) {
+  const bool still = item->type == MPX_ITEM_EPISODE;
+  MpxRect r = room;
+  r.w = (int16_t)((still ? room.h * 16 / 9 : room.h * 2 / 3) & ~1);
+  r.x = (int16_t)(room.x + (room.w - r.w) / 2);
+  const int16_t radius = ui->radius;
+  if (!mpx_ui_picture(ui, r, still ? item->thumb : item->poster, radius, r))
+    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xFFu), radius);
+  if (item->progress_pct > 0u)
+    mpx_ui_tile_progress(ui, r, radius, item->progress_pct);
+}
+
+/* What stands at the end of a row: how long a title is, or how much is left. */
+static void length_of(const MpxCatalogItem *item, char *out, size_t cap) {
+  out[0] = '\0';
+  if (item->duration_ms == 0u)
+    return;
+  if (item->type == MPX_ITEM_TRACK)
+    (void)mpx_format_clock(item->duration_ms, out, cap);
+  else if (item->progress_pct > 0u && item->view_offset_ms < item->duration_ms)
+    (void)mpx_format_remaining_time(item->duration_ms, item->view_offset_ms, out,
+                                    cap);
+  else
+    (void)mpx_format_duration(item->duration_ms, out, cap);
+}
+
+static void render_row(MpxUi *ui, MpxRect r, const Rows *rows, uint32_t index,
+                       bool focused) {
+  const MpxApp *app = ui->app;
+  const MpxCatalogItem *item =
       mpx_list_at(&app->grid.list, app->grid.items, index);
-  const int16_t pad = ui->sd ? 6 : mpx_ui_px(ui, 20);
-  if (song == NULL) {
+  const int16_t pad = ui->sd ? 6 : mpx_ui_px(ui, 24);
+  if (item == NULL) {
+    const int16_t bone = (int16_t)(ui->font.body & ~1);
     mpx_ui_fill(ui,
-                (MpxRect){(int16_t)(r.x + pad), (int16_t)((r.y + r.h / 4) & ~1),
-                          (int16_t)(r.w / 2), (int16_t)((r.h / 2) & ~1)},
+                (MpxRect){(int16_t)(r.x + pad), (int16_t)((r.y + (r.h - bone) / 2) & ~1),
+                          (int16_t)(r.w / 2), bone},
                 mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xA0u), 4);
     return;
   }
   if (focused)
-    mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, ui->radius);
+    mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(2 * ui->radius));
   const MpxColor ink =
       focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
   const MpxColor quiet =
       focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8;
   const bool album = app->item.type == MPX_ITEM_ALBUM;
-  char number[12], length[24] = "", label[MPX_APP_TITLE_MAX + MPX_APP_SUBTITLE_MAX];
+  const bool song = item->type == MPX_ITEM_TRACK;
+  char number[12], length[32], label[MPX_APP_TITLE_MAX + MPX_APP_SUBTITLE_MAX];
+  char under[MPX_APP_TITLE_MAX + MPX_APP_SUBTITLE_MAX] = "";
   snprintf(number, sizeof(number), "%u",
-           (unsigned)(album && song->episode > 0u ? song->episode : index + 1u));
-  mpx_copy_text(label, sizeof(label), song->title);
-  if (!album)
-    mpx_join_text(label, sizeof(label), song->show_title);
-  const int16_t first = (int16_t)(ui->font.body * 2);
-  mpx_ui_text(ui, (MpxRect){(int16_t)(r.x + pad / 2), r.y, first, r.h}, number,
-              quiet, ui->font.body, MPX_ALIGN_CENTER);
+           (unsigned)(album && item->episode > 0u ? item->episode : index + 1u));
+  mpx_copy_text(label, sizeof(label), item->title);
+  const bool two = !album && !(ui->sd && song);
+  if (item->type == MPX_ITEM_EPISODE) {
+    /* As anywhere else, by its show. */
+    mpx_copy_text(label, sizeof(label), item->show_title);
+    mpx_copy_text(under, sizeof(under), item->title);
+    mpx_join_text(under, sizeof(under), item->subtitle);
+  } else if (two)
+    mpx_ui_song_by(item, under, sizeof(under));
+  else if (!album)
+    mpx_join_text(label, sizeof(label), item->show_title);
+  mpx_ui_text(ui, (MpxRect){(int16_t)(r.x + pad / 2), r.y,
+                            (int16_t)(ui->font.body * 2), r.h},
+              number, quiet, ui->font.caption, MPX_ALIGN_CENTER);
   int16_t right = (int16_t)(r.x + r.w - pad);
-  if (app->music_on && !strcmp(app->playing.rating_key, song->rating_key)) {
-    mpx_ui_icon(ui, (MpxRect){(int16_t)(right - ui->font.body), r.y,
-                              ui->font.body, r.h},
-                MPX_ICON_PLAYING, ink);
+  if (app->music_on && !strcmp(app->playing.rating_key, item->rating_key)) {
     right = (int16_t)(right - ui->font.body);
-  } else if (song->duration_ms > 0u) {
-    (void)mpx_format_clock(song->duration_ms, length, sizeof(length));
-    const int16_t w = mpx_ui_width(ui, length, ui->font.body);
-    mpx_ui_text(ui, (MpxRect){(int16_t)(right - w), r.y, w, r.h}, length, quiet,
-                ui->font.body, MPX_ALIGN_RIGHT);
+    mpx_ui_icon(ui, (MpxRect){right, r.y, ui->font.body, r.h}, MPX_ICON_PLAYING,
+                ink);
+  } else {
+    length_of(item, length, sizeof(length));
+    const int16_t w = mpx_ui_width(ui, length, ui->font.caption);
     right = (int16_t)(right - w);
+    mpx_ui_text(ui, (MpxRect){right, r.y, w, r.h}, length, quiet, ui->font.caption,
+                MPX_ALIGN_RIGHT);
+    if (!song && item->watched && item->progress_pct == 0u) {
+      right = (int16_t)(right - ui->font.body - pad / 2);
+      mpx_ui_icon(ui, (MpxRect){right, r.y, ui->font.body, r.h}, MPX_ICON_CHECK, ink);
+    }
   }
-  const int16_t x = (int16_t)(r.x + pad / 2 + first + pad / 2);
-  mpx_ui_text(ui, (MpxRect){x, r.y, (int16_t)(right - pad - x), r.h}, label, ink,
-              ui->font.body, MPX_ALIGN_LEFT);
+  int16_t x = (int16_t)(r.x + pad / 2 + ui->font.body * 2 + pad / 2);
+  if (rows->art > 0) {
+    const int16_t air = ui->sd ? 4 : mpx_ui_px(ui, 8);
+    render_art(ui, (MpxRect){x, (int16_t)(r.y + air), rows->art,
+                             (int16_t)(r.h - 2 * air)},
+               item);
+    x = (int16_t)(x + rows->art + (ui->sd ? 10 : pad));
+  }
+  const int16_t w = (int16_t)(right - pad - x);
+  const int16_t line = mpx_ui_line(ui->font.body);
+  const int16_t small = two ? mpx_ui_line(ui->font.note) : 0;
+  const int16_t y = (int16_t)((r.y + (r.h - line - small) / 2) & ~1);
+  mpx_ui_text(ui, (MpxRect){x, y, w, line}, label, ink, ui->font.body,
+              MPX_ALIGN_LEFT);
+  mpx_ui_text(ui, (MpxRect){x, (int16_t)(y + line), w, small}, under, quiet,
+              ui->font.note, MPX_ALIGN_LEFT);
 }
 
-/* "Band · 2024 · 4 songs · 9m" without what is after the band. */
-static void drop_year(char *facts) {
-  static const char sep[] = " \xC2\xB7 ";
-  char *from = strstr(facts, sep);
-  const char *to = from != NULL ? strstr(from + 1, sep) : NULL;
-  if (to != NULL && strstr(to + 1, sep) != NULL)
-    memmove(from, to, strlen(to) + 1u);
-}
-
+/* An album, or a playlist of songs, films or episodes: its titles one under
+ * another, below what is said of all of them. */
 void mpx_page_album_render(MpxUi *ui) {
-  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
+  static const MpxHint songs[] = {{MPX_HINT_CONFIRM, "Play"},
+                                  {MPX_HINT_MENU, "More"},
+                                  {MPX_HINT_BACK, "Back"}};
+  static const MpxHint films[] = {{MPX_HINT_CONFIRM, "Select"},
+                                  {MPX_HINT_PLAY, "Play"},
                                   {MPX_HINT_MENU, "More"},
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
   MpxList *list = &app->grid.list;
   const MpxCatalogItem *item = &app->item;
-  mpx_ui_ambient(ui, false);
-  /* As large as the memory for one picture allows on SD. */
-  const int16_t size = ui->sd ? 180 : mpx_ui_px(ui, 560);
-  const MpxRect art = {(int16_t)(ui->x + ui->w - size), ui->top, size, size};
-  mpx_ui_cover(ui, art, item->thumb);
-  const int16_t w = (int16_t)(art.x - ui->x - (ui->sd ? 14 : mpx_ui_px(ui, 60)));
-  if (ui->copy_w > w)
-    ui->copy_w = w;
-  MpxCatalogItem head = mpx_play_list_head(app);
-  if (item->type == MPX_ITEM_ALBUM &&
-      mpx_ui_width(ui, head.metadata, ui->font.body) > ui->copy_w)
-    drop_year(head.metadata);
-  int16_t y = mpx_ui_title_block(ui, &head, ui->top, 0);
-  y = (int16_t)((y + mpx_ui_px(ui, 20)) & ~1);
-  ui->row = ROW_ACTIONS;
-  (void)mpx_ui_actions(ui, item, y, app->row == ROW_ACTIONS);
-  y = (int16_t)((y + ui->action + mpx_ui_px(ui, 24)) & ~1);
-
-  const int16_t h =
-      (int16_t)((mpx_ui_line(ui->font.body) + (ui->sd ? 4 : mpx_ui_px(ui, 24))) &
-                ~1);
-  const uint32_t fit = (uint32_t)((ui->floor - y) / h);
+  mpx_ui_ambient(ui, true);
+  const MpxCatalogItem head = mpx_play_list_head(app);
+  int16_t y = mpx_ui_title_block(ui, &head, ui->page_y, ui->sd ? 1 : 3);
+  /* Focus under the buttons moves its rows up into their place. SD, which has
+   * fewer lines to move, keeps them. */
+  const bool below = app->row == ROW_SONGS;
+  y = ui->sd ? (int16_t)((y + mpx_ui_px(ui, 20)) & ~1) : ui->shelf_y;
+  if (ui->sd || !below) {
+    ui->row = ROW_ACTIONS;
+    (void)mpx_ui_actions(ui, item, y, !below);
+    y = (int16_t)((y + ui->action + mpx_ui_px(ui, ui->sd ? 24 : 32)) & ~1);
+  }
+  const Rows rows = rows_of(ui);
+  const int16_t end = ui->sd ? ui->floor : (int16_t)(ui->hint_y - mpx_ui_px(ui, 8));
+  const uint32_t fit = (uint32_t)((end - y + rows.pitch - rows.h) / rows.pitch);
   const uint32_t total = list->load == MPX_LOAD_READY ? list->total : fit;
   if (total == 0u) {
-    mpx_ui_text(ui, (MpxRect){ui->x, y, w, h}, "Nothing here yet.",
+    mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, rows.h}, "Nothing here yet.",
                 MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
   }
-  /* The focused song stays near the middle while there are more both ways. */
-  uint32_t from = list->focus > fit / 2u ? list->focus - fit / 2u : 0u;
+  /* The one before the focused title stays in view, and on SD some more. */
+  const uint32_t before = ui->sd ? fit / 2u : 1u;
+  uint32_t from = below && list->focus > before ? list->focus - before : 0u;
   if (from + fit > total)
     from = total > fit ? total - fit : 0u;
-  const int16_t pad = ui->sd ? 6 : mpx_ui_px(ui, 20);
+  const int16_t pad = ui->sd ? 6 : mpx_ui_px(ui, 24);
+  y = (int16_t)(y + mpx_ui_slide(ui));
   for (uint32_t i = from; i < total && i < from + fit; ++i) {
-    const MpxRect r = {(int16_t)(ui->x - pad / 2),
-                       (int16_t)(y + (int16_t)(i - from) * h), (int16_t)(w + pad),
-                       (int16_t)(h - 2)};
-    render_song(ui, r, i,
-                app->row == ROW_SONGS && i == list->focus && !app->on_song);
+    const MpxRect r = {(int16_t)(ui->x - pad),
+                       (int16_t)((y + (int16_t)(i - from) * rows.pitch) & ~1),
+                       (int16_t)(ui->w + pad), (int16_t)(rows.h - (ui->sd ? 2 : 0))};
+    render_row(ui, r, &rows, i, below && i == list->focus && !app->on_song);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = r,
                                       .kind = MPX_TOUCH_TILE,
                                       .press = MPX_BTN_ACCEPT,
@@ -323,7 +405,10 @@ void mpx_page_album_render(MpxUi *ui) {
                                       .list = list});
   }
   mpx_ui_rail(ui);
-  mpx_ui_hints(ui, hints, 3u);
+  if (item->kind == MPX_MEDIA_MUSIC)
+    mpx_ui_hints(ui, songs, 3u);
+  else
+    mpx_ui_hints(ui, films, 4u);
 }
 
 /* ---- Now Playing ---------------------------------------------------------- */
@@ -440,76 +525,82 @@ void mpx_page_music_render(MpxUi *ui) {
                                   {MPX_HINT_BACK, "Back"}};
   MpxApp *app = ui->app;
   const MpxCatalogItem *song = &app->playing;
-  mpx_ui_ambient(ui, false);
+  mpx_ui_ambient(ui, true);
+  /* In the middle of the screen, where every television has it. */
   const int16_t size = ui->sd ? 180 : mpx_ui_px(ui, 604);
-  const MpxRect art = {ui->x,
-                       (int16_t)((ui->top + (ui->floor - ui->top - size) / 2) & ~1),
-                       size, size};
+  const MpxRect art = {ui->x, (int16_t)(((ui->vp.h - size) / 2) & ~1), size, size};
   mpx_ui_cover(ui, art, song->thumb);
-  const int16_t x = (int16_t)(art.x + size + (ui->sd ? 20 : mpx_ui_px(ui, 72)));
+  const int16_t x = (int16_t)(art.x + size + (ui->sd ? 20 : mpx_ui_px(ui, 96)));
   const int16_t w = (int16_t)(ui->x + ui->w - x);
-  const int16_t line = mpx_ui_line(ui->font.body), gap = ui->sd ? 14 : mpx_ui_px(ui, 40);
+  const int16_t line = mpx_ui_line(ui->font.body), gap = ui->sd ? 14 : mpx_ui_px(ui, 32);
   const uint8_t face = ui->sd ? ui->font.title : ui->font.display;
-  const int16_t bar = ui->sd ? 6 : mpx_ui_px(ui, 10);
+  const uint8_t second = ui->sd ? ui->font.body : ui->font.title;
+  const int16_t who = mpx_ui_line(second);
+  const int16_t bar = ui->sd ? 6 : mpx_ui_px(ui, 8);
+  const int16_t button_h = ui->sd ? ui->action : mpx_ui_px(ui, 96);
   const char *wrong = trouble(app);
   const int16_t name = mpx_ui_paragraph_h(ui, w, song->title, face, 2);
+  const bool chapter = app->chapter_count > 1u;
   const int16_t words =
-      wrong != NULL ? mpx_ui_paragraph_h(ui, w, wrong, ui->font.body, 6) : 0;
-  const int16_t h = (int16_t)(name + line + gap +
-                              (wrong != NULL ? words : bar + 8 + line) + gap +
-                              ui->action);
-  int16_t y = (int16_t)((ui->top + (ui->floor - ui->top - h) / 2) & ~1);
+      wrong != NULL ? mpx_ui_paragraph_h(ui, w, wrong, ui->font.body, 6)
+                    : (int16_t)(line + (chapter ? line : 0));
+  const int16_t h = (int16_t)(name + who + gap + words + gap + button_h);
+  int16_t y = (int16_t)(((ui->vp.h - h) / 2) & ~1);
   y = (int16_t)((y + mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, song->title,
                                       MPX_COLOR_TEXT_PRIMARY_RGBA8, face, 2)) &
                 ~1);
-  char by[2 * MPX_APP_SUBTITLE_MAX];
-  mpx_ui_song_by(song, by, sizeof(by));
-  mpx_ui_text(ui, (MpxRect){x, y, w, line}, by, MPX_COLOR_TEXT_SECONDARY_RGBA8,
-              ui->font.body, MPX_ALIGN_LEFT);
-  y = (int16_t)((y + line + gap) & ~1);
+  mpx_ui_text(ui, (MpxRect){x, y, w, who}, song->show_title,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, second, MPX_ALIGN_LEFT);
+  y = (int16_t)((y + who + gap) & ~1);
   if (wrong != NULL) {
     mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, wrong,
                      MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 6);
-    y = (int16_t)((y + words + gap) & ~1);
   } else {
-    char at[24], of[24];
+    /* The time, the bar and what is left, on one line. */
+    char at[24], left[24] = "-";
     const uint32_t dur = (uint32_t)app->player_dur_ms;
     const uint64_t now = app->scrubbing ? app->scrub_ms : app->player_pos_ms;
     const uint32_t pos = now > dur ? dur : (uint32_t)now;
     const bool here = app->row == ROW_BAR;
     (void)mpx_format_clock(pos, at, sizeof(at));
-    (void)mpx_format_clock(dur, of, sizeof(of));
-    mpx_ui_progress(ui, (MpxRect){x, y, w, bar}, pos, dur > 0u ? dur : 1u);
+    (void)mpx_format_clock(dur - pos, left + 1, sizeof(left) - 1u);
+    /* As wide as they can get, so the bar keeps its length. */
+    const char *most = dur >= 36000000u  ? "-00:00:00"
+                       : dur >= 3600000u ? "-0:00:00"
+                       : dur >= 600000u  ? "-00:00"
+                                         : "-0:00";
+    const int16_t time = mpx_ui_width(ui, most, ui->font.body);
+    const int16_t air = ui->sd ? 8 : mpx_ui_px(ui, 16);
+    mpx_ui_text(ui, (MpxRect){x, y, time, line}, at, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                ui->font.body, MPX_ALIGN_LEFT);
+    mpx_ui_text(ui, (MpxRect){(int16_t)(x + w - time), y, time, line}, left,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_RIGHT);
+    const MpxRect track = {(int16_t)(x + time + air),
+                           (int16_t)((y + (line - bar) / 2) & ~1),
+                           (int16_t)(w - 2 * (time + air)), bar};
+    mpx_ui_progress(ui, track, pos, dur > 0u ? dur : 1u);
     /* The bar is thin; a line above and below it counts too. */
     mpx_ui_touch(ui, (MpxTouchTarget){
-                         .rect = {x, (int16_t)(y - line), w, (int16_t)(2 * line + bar)},
+                         .rect = {track.x, (int16_t)(y - line), track.w,
+                                  (int16_t)(3 * line)},
                          .kind = MPX_TOUCH_SEEK,
                          .row = -1,
                          .col = -1});
     if (here) {
       const int16_t knob = (int16_t)((ui->sd ? 14 : mpx_ui_px(ui, 28)) & ~1);
-      const int16_t to = (int16_t)(x + (int16_t)((uint64_t)w * pos / (dur > 0u ? dur : 1u)));
+      const int16_t to = (int16_t)(
+          track.x + (int16_t)((uint64_t)track.w * pos / (dur > 0u ? dur : 1u)));
       mpx_ui_fill(ui,
                   (MpxRect){(int16_t)(to - knob / 2),
-                            (int16_t)((y + bar / 2 - knob / 2) & ~1), knob, knob},
+                            (int16_t)((y + (line - knob) / 2) & ~1), knob, knob},
                   MPX_COLOR_ACCENT_RGBA8, (int16_t)(knob / 2));
     }
-    y = (int16_t)((y + bar + 8) & ~1);
-    mpx_ui_text(ui, (MpxRect){x, y, w, line}, at,
-                app->scrubbing ? MPX_COLOR_TEXT_PRIMARY_RGBA8
-                               : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                ui->font.body, MPX_ALIGN_LEFT);
-    if (app->chapter_count > 1u) {
-      const int16_t side = (int16_t)(mpx_ui_width(ui, of, ui->font.body) + 2 * bar);
-      mpx_ui_text(ui, (MpxRect){(int16_t)(x + side), y, (int16_t)(w - 2 * side), line},
+    if (chapter)
+      mpx_ui_text(ui, (MpxRect){track.x, (int16_t)((y + line) & ~1), track.w, line},
                   app->chapters[mpx_player_chapter(app, pos)].title,
-                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
-                  MPX_ALIGN_CENTER);
-    }
-    mpx_ui_text(ui, (MpxRect){x, y, w, line}, of, MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                ui->font.body, MPX_ALIGN_RIGHT);
-    y = (int16_t)((y + line + gap) & ~1);
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_CENTER);
   }
+  y = (int16_t)((y + words + gap) & ~1);
   const bool still = app->player_paused || wrong != NULL;
   const char *const icons[] = {[BUTTON_PREVIOUS] = MPX_ICON_PREVIOUS,
                                [BUTTON_PLAY] = still ? MPX_ICON_PLAY : MPX_ICON_PAUSE,
@@ -519,25 +610,26 @@ void mpx_page_music_render(MpxUi *ui) {
                                [BUTTON_SPEED] = NULL};
   Button buttons[5];
   const size_t n = transport(app, buttons), speed = mpx_app_speed(app);
+  ui->round = true;
   int16_t button = x;
   for (size_t i = 0u; i < n; ++i) {
     const bool busy = buttons[i] == BUTTON_PLAY &&
                       (app->player_waiting || app->player_late);
     /* The others are known by their symbols. */
     const int16_t wide = mpx_ui_button(
-        ui, button, y, ui->action, icons[buttons[i]],
+        ui, button, y, button_h, icons[buttons[i]],
         buttons[i] == BUTTON_CHAPTERS ? "Chapters"
         : buttons[i] != BUTTON_SPEED  ? NULL
         : speed == MPX_APP_SPEED_NORMAL
             ? "Speed"
             : mpx_app_speed_at(speed).label,
         app->col == i && (app->row == ROW_BUTTONS || wrong != NULL), busy);
-    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {button, y, wide, ui->action},
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {button, y, wide, button_h},
                                       .kind = MPX_TOUCH_CELL,
                                       .press = MPX_BTN_ACCEPT,
                                       .row = ROW_BUTTONS,
                                       .col = (int16_t)i});
-    button = (int16_t)(button + wide + mpx_ui_px(ui, 20));
+    button = (int16_t)(button + wide + (ui->sd ? 8 : mpx_ui_px(ui, 32)));
   }
   mpx_ui_hints(ui, hints, 4u);
 }

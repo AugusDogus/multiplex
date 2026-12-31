@@ -42,6 +42,8 @@ typedef struct Row {
   RowAction action;
   uint32_t arg;
   bool checked, locked;
+  const char *heading; /* Over this row and those after it, or NULL. */
+  bool under;          /* Its value has a line of its own, except on SD. */
 } Row;
 
 enum { ROWS_MAX = MPX_LANGUAGES + 1 }; /* The filters are fewer. */
@@ -134,16 +136,11 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
                          .icon = MPX_ICON_CHECK,
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_WATCHED});
-    if (item->watched ? !page : mpx_item_started(item))
+    if (item->watched ? !page : page && mpx_item_started(item))
       add(rows, n, (Row){.label = "Mark Unwatched",
                          .icon = MPX_ICON_CIRCLE,
                          .action = ROW_HISTORY,
                          .arg = MPX_HISTORY_UNWATCHED});
-    if (item->view_offset_ms > 0u)
-      add(rows, n, (Row){.label = "Remove from Continue Watching",
-                         .icon = MPX_ICON_CROSS,
-                         .action = ROW_HISTORY,
-                         .arg = MPX_HISTORY_REMOVE});
   }
   if (song && item->parent_key[0] != '\0')
     add(rows, n, (Row){.label = "Go to Album",
@@ -166,6 +163,11 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
                        .icon = MPX_ICON_INFO,
                        .action = ROW_OPEN,
                        .arg = MPX_PANEL_INFO});
+  if (titled && !app->is_demo_mode && item->view_offset_ms > 0u)
+    add(rows, n, (Row){.label = "Remove from Continue Watching",
+                       .icon = MPX_ICON_CROSS,
+                       .action = ROW_HISTORY,
+                       .arg = MPX_HISTORY_REMOVE});
 }
 
 /* What a panel of choices sets. NULL for any other panel. */
@@ -217,7 +219,8 @@ static void playback_rows(const MpxApp *app, Row *rows, size_t *n) {
     add(rows, n, (Row){.label = panel_title(app, kind),
                        .value = choice_label(app, kind, *setting_of(&now, kind)),
                        .action = ROW_OPEN,
-                       .arg = kind});
+                       .arg = kind,
+                       .under = true});
   add(rows, n, auto_play_row(app));
 }
 
@@ -228,7 +231,7 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   case MPX_PANEL_PROFILE:
     add(rows, &n, (Row){.label = "Switch Profile",
                         .icon = MPX_ICON_PEOPLE,
-                        .value = app->profile_name,
+                        .value = "",
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_PROFILES});
     add(rows, &n, (Row){.label = "Server",
@@ -237,15 +240,19 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_SERVERS});
     add(rows, &n, (Row){.label = "Playback",
+                        .heading = "Settings",
+                        .value = "",
                         .icon = MPX_ICON_PLAY,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_PLAYBACK});
     add(rows, &n, (Row){.label = "About Multiplex",
+                        .value = "",
                         .icon = MPX_ICON_INFO,
                         .action = ROW_OPEN,
                         .arg = MPX_PANEL_ABOUT});
     add(rows, &n, (Row){.label = app->panel_sure ? "Press again to sign out"
                                                  : "Sign Out",
+                        .heading = "Account",
                         .icon = MPX_ICON_LEAVE,
                         .action = ROW_SIGN_OUT});
     break;
@@ -404,13 +411,15 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
 static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
   switch (kind) {
   case MPX_PANEL_PROFILE:
-    return "Profile";
+    return app->profile_name[0] != '\0' ? app->profile_name : "Profile";
   case MPX_PANEL_PROFILES:
     return "Switch Profile";
   case MPX_PANEL_PROFILE_PIN:
-    return "Profile PIN";
+    return app->panel_person < app->people_count
+               ? app->people[app->panel_person].name
+               : "Profile PIN";
   case MPX_PANEL_SERVERS:
-    return "Server";
+    return "Choose Server";
   case MPX_PANEL_ITEM:
   case MPX_PANEL_SUMMARY:
     return app->panel_item.title;
@@ -419,7 +428,7 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
                ? app->libraries[app->panel_library].title
                : "";
   case MPX_PANEL_SORT:
-    return "Sort";
+    return "Sort By";
   case MPX_PANEL_INFO:
     return "Get Info";
   case MPX_PANEL_PLAYLISTS:
@@ -474,6 +483,8 @@ static const char *panel_note(MpxPanelKind kind) {
     return "On the same network as your server";
   case MPX_PANEL_QUALITY_AWAY:
     return "Everywhere else";
+  case MPX_PANEL_PROFILE_PIN:
+    return "Enter this profile's PIN.";
   default:
     return NULL;
   }
@@ -918,22 +929,14 @@ static void render_pin_pad(MpxUi *ui, MpxRect area) {
   const int16_t gap = ui->sd ? 6 : 12;
   size_t len = strlen(app->panel_pin);
   int16_t dot = (int16_t)(ui->font.body & ~1);
-  /* In the middle, and what went wrong right above the digits it is about. */
-  const int16_t wide = (int16_t)(3 * (size + gap) - gap);
-  const int16_t high = (int16_t)(2 * dot + 4 * (size + gap) - gap);
+  /* What went wrong is right above the digits it is about. */
   const char *said = app->now_ms < app->message_ms ? app->message : "";
   const int16_t words =
       mpx_ui_paragraph_h(ui, area.w, said, ui->font.body, PIN_LINES);
-  int16_t y = (int16_t)(area.y + (area.h - high) / 2);
-  if (y < area.y + words + dot)
-    y = (int16_t)(area.y + words + dot);
-  y = (int16_t)(y & ~1);
-  mpx_ui_centered(ui,
-                  (MpxRect){area.x, (int16_t)((y - words - dot) & ~1), area.w, 0},
-                  said, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, PIN_LINES);
-  const int16_t dots = (int16_t)(area.x + (area.w - 7 * dot) / 2);
-  area.x = (int16_t)(area.x + (area.w - wide) / 2);
-  area.y = y;
+  mpx_ui_paragraph(ui, (MpxRect){area.x, area.y, area.w, 0}, said,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, PIN_LINES);
+  area.y = (int16_t)((area.y + (words > 0 ? words + dot : 0)) & ~1);
+  const int16_t dots = area.x;
   for (int16_t i = 0; i < 4; ++i) {
     MpxRect d = {(int16_t)(dots + i * 2 * dot), area.y, dot, dot};
     mpx_ui_fill(ui, d,
@@ -963,12 +966,12 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
                        bool on) {
   const int16_t x = area.x, y = area.y, w = area.w, row_h = area.h;
   const MpxRequestKind busy = ui->app->request.kind;
-  const int16_t inset = (int16_t)(row_h / 3);
+  const int16_t inset = ui->sd ? (int16_t)(row_h / 3) : mpx_ui_px(ui, 26);
   /* The words line up with the title, and focus reaches out around them. */
   MpxRect r = {(int16_t)(x - inset), y, (int16_t)(w + inset), row_h};
   touch_row(ui, r, index);
   if (on)
-    mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, ui->radius);
+    mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(2 * ui->radius));
   const MpxColor ink =
       on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
   const int16_t mark = (int16_t)(ui->font.body + 2);
@@ -992,6 +995,8 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
                   ink);
     right = (int16_t)(right - inset / 2);
   }
+  else if (row->value == NULL)
+    right = (int16_t)(x + w - 6); /* A long name has the whole row. */
   int16_t start = x;
   if (row->icon != NULL) {
     mpx_ui_icon(ui, (MpxRect){x, y, mark, row_h}, row->icon, ink);
@@ -1000,15 +1005,24 @@ static void render_row(MpxUi *ui, const Row *row, MpxRect area, uint32_t index,
   int16_t label = mpx_ui_width(ui, row->label, ui->font.body);
   if (label > right - start)
     label = (int16_t)(right - start);
+  const MpxColor quiet =
+      on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8;
+  if (row->under && !ui->sd) {
+    const int16_t line = mpx_ui_line(ui->font.body), small = mpx_ui_line(ui->font.note);
+    const int16_t top = (int16_t)((y + (row_h - line - small) / 2) & ~1);
+    mpx_ui_text(ui, (MpxRect){start, top, label, line}, row->label, ink,
+                ui->font.body, MPX_ALIGN_LEFT);
+    mpx_ui_text(ui, (MpxRect){start, (int16_t)(top + line), (int16_t)(right - start), small},
+                row->value, quiet, ui->font.note, MPX_ALIGN_LEFT);
+    return;
+  }
   mpx_ui_text(ui, (MpxRect){start, y, label, row_h}, row->label, ink,
               ui->font.body, MPX_ALIGN_LEFT);
   if (row->value != NULL && row->value[0] != '\0')
     mpx_ui_text(ui,
                 (MpxRect){(int16_t)(start + label + inset), y,
                           (int16_t)(right - start - label - inset), row_h},
-                row->value,
-                on ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                ui->font.caption, MPX_ALIGN_RIGHT);
+                row->value, quiet, ui->font.caption, MPX_ALIGN_RIGHT);
 }
 
 /* In place of a list without rows: that it has none, or did not load. */
@@ -1028,7 +1042,7 @@ static uint32_t first_line(uint32_t at, uint32_t fit, uint32_t total) {
 
 static void render_chapters(MpxUi *ui, MpxRect area, uint32_t at) {
   const MpxApp *app = ui->app;
-  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
+  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 0;
   const uint32_t total = (uint32_t)app->chapter_count;
   const uint32_t fit = (uint32_t)((ui->hint_y - area.y) / (row_h + gap));
   const uint32_t first = first_line(at, fit, total);
@@ -1049,7 +1063,7 @@ static void render_chapters(MpxUi *ui, MpxRect area, uint32_t at) {
 
 static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
   const MpxApp *app = ui->app;
-  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
+  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 0;
   if (app->value_total == 0u) {
     if (mpx_nav_busy(app, MPX_REQUEST_VALUES))
       mpx_ui_spinner(ui, (MpxRect){area.x, area.y, row_h, row_h},
@@ -1084,8 +1098,9 @@ static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
 /* Up and Down scroll it, by rows. */
 static void render_info(MpxUi *ui, MpxRect area, size_t first) {
   MpxApp *app = ui->app;
-  const int16_t small = mpx_ui_line(ui->font.caption);
-  const int16_t line = mpx_ui_line(ui->font.body), gap = (int16_t)(line / 3);
+  const int16_t small = mpx_ui_line(ui->font.note);
+  const int16_t line = mpx_ui_line(ui->font.caption);
+  const int16_t gap = ui->sd ? (int16_t)(line / 3) : mpx_ui_px(ui, 32);
   const int16_t end = (int16_t)(ui->safe.y + ui->safe.h - line);
   int16_t y = area.y;
   if (app->info_count == 0u) {
@@ -1101,35 +1116,34 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
   for (; i < app->info_count; ++i) {
     const MpxInfoRow *row = &app->info[i];
     const bool heading = row->label[0] == '\0';
-    const int16_t h = mpx_ui_paragraph_h(ui, area.w, row->value, ui->font.body, 3);
+    const uint8_t px = heading ? ui->font.body : ui->font.caption;
+    const int16_t h = mpx_ui_paragraph_h(ui, area.w, row->value, px, 3);
     const int16_t above = heading && i > first ? gap : 0;
     /* SD has few lines, and words as large in both. */
     const bool beside =
         ui->sd && !heading &&
-        mpx_ui_width(ui, row->label, ui->font.body) + line +
-                mpx_ui_width(ui, row->value, ui->font.body) <=
+        mpx_ui_width(ui, row->label, ui->font.caption) + line +
+                mpx_ui_width(ui, row->value, ui->font.caption) <=
             area.w;
     if (y + above + (heading || beside ? 0 : small) + h > end)
       break;
     y = (int16_t)((y + above + 1) & ~1);
     if (beside) {
       mpx_ui_text(ui, (MpxRect){area.x, y, area.w, line}, row->label,
-                  MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
+                  MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
       mpx_ui_text(ui, (MpxRect){area.x, y, area.w, line}, row->value,
-                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_RIGHT);
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, MPX_ALIGN_RIGHT);
       y = (int16_t)((y + line + 1) & ~1);
       continue;
     }
     if (!heading) {
       mpx_ui_text(ui, (MpxRect){area.x, y, area.w, small}, row->label,
-                  MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.note, MPX_ALIGN_LEFT);
       y = (int16_t)(y + small);
     }
     mpx_ui_paragraph(ui, (MpxRect){area.x, y, area.w, 0}, row->value,
-                     heading ? MPX_COLOR_TEXT_PRIMARY_RGBA8
-                             : MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                     ui->font.body, 3);
-    y = (int16_t)((y + h + gap / 2 + 1) & ~1);
+                     MPX_COLOR_TEXT_PRIMARY_RGBA8, px, 3);
+    y = (int16_t)((y + h + (ui->sd ? gap / 2 : mpx_ui_px(ui, 14)) + 1) & ~1);
   }
   app->info_end = i == app->info_count;
   if (!app->info_end)
@@ -1166,14 +1180,14 @@ void mpx_ui_panel(MpxUi *ui) {
    * the way. SD and 720p step straight to the end. */
   int16_t shift = 0;
   uint64_t age = app->now_ms - app->panel_ms;
-  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 40);
+  const int16_t pad = ui->sd ? 14 : mpx_ui_px(ui, 56);
   if (ui->glass && age < MPX_MOTION_SHEET_MS)
     shift = (int16_t)mpx_lerp_i32_q16(
         pad, 0,
         mpx_ease_out_cubic_q16(
             (mpx_q16_t)(age * MPX_Q16_ONE / MPX_MOTION_SHEET_MS)));
   const int16_t edge = (int16_t)(ui->safe.x + ui->safe.w);
-  const int16_t rest = (int16_t)(edge - ui->panel_w);
+  const int16_t rest = (int16_t)((ui->sd ? edge : ui->vp.w) - ui->panel_w);
   const int16_t left = (int16_t)(rest + shift);
   /* Solid on every tier: without a blur, the page's words show through glass. */
   const MpxColor face = mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu);
@@ -1181,11 +1195,18 @@ void mpx_ui_panel(MpxUi *ui) {
   mpx_ui_touch_only(ui, sheet);
   mpx_ui_fade(ui, sheet, face, face, face, face);
   const int16_t x = (int16_t)(rest + pad), w = (int16_t)(edge - x);
-  int16_t y = (int16_t)((ui->safe.y + (ui->sd ? 4 : pad / 2)) & ~1);
+  int16_t y = ui->sd ? (int16_t)((ui->safe.y + 4) & ~1) : ui->head_y;
   const int16_t head = mpx_ui_line(ui->font.title);
   mpx_ui_text(ui, (MpxRect){x, y, w, head}, panel_title(app, level->kind),
               MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
-  y = (int16_t)((y + head + pad / 2) & ~1);
+  y = (int16_t)(y + head);
+  const char *note = panel_note(level->kind);
+  if (note != NULL) {
+    mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, note,
+                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 4);
+    y = (int16_t)(y + mpx_ui_paragraph_h(ui, w, note, ui->font.caption, 4));
+  }
+  y = (int16_t)((y + (ui->sd ? pad / 2 : mpx_ui_px(ui, 32))) & ~1);
 
   if (level->kind == MPX_PANEL_PROFILE_PIN) {
     render_pin_pad(
@@ -1228,7 +1249,7 @@ void mpx_ui_panel(MpxUi *ui) {
   }
   Row rows[ROWS_MAX];
   size_t n = panel_rows(app, level->kind, rows);
-  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 4;
+  const int16_t row_h = ui->menu_row, gap = ui->sd ? 2 : 0;
   const MpxRequestKind busy = app->request.kind;
   if (n == 0u) {
     bool waiting = busy == MPX_REQUEST_PROFILES ||
@@ -1243,13 +1264,6 @@ void mpx_ui_panel(MpxUi *ui) {
                       : "Nothing to choose from on this account.");
     return;
   }
-  const char *note = panel_note(level->kind);
-  if (note != NULL) {
-    mpx_ui_paragraph(ui, (MpxRect){x, y, w, 0}, note,
-                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 4);
-    y = (int16_t)((y + mpx_ui_paragraph_h(ui, w, note, ui->font.caption, 4) +
-                   pad / 2) & ~1);
-  }
   const size_t fit = (size_t)((ui->hint_y - y) / (row_h + gap));
   size_t first = level->focus + 2u > fit ? level->focus + 2u - fit : 0u;
   if (first + fit > n)
@@ -1257,8 +1271,16 @@ void mpx_ui_panel(MpxUi *ui) {
   first = mpx_pointer_first(ui->app, &ui->app->pointer.panel_first, first,
                             level->focus, fit, n);
   for (size_t i = first; i < n && i < first + fit; ++i) {
-    render_row(ui, &rows[i], (MpxRect){x, y, w, row_h}, (uint32_t)i,
+    if (rows[i].heading != NULL && !ui->sd) {
+      const int16_t line = mpx_ui_line(ui->font.caption);
+      y = (int16_t)((y + mpx_ui_px(ui, 24)) & ~1);
+      mpx_ui_text(ui, (MpxRect){x, y, w, line}, rows[i].heading,
+                  MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+      y = (int16_t)((y + line + mpx_ui_px(ui, 8)) & ~1);
+    }
+    const int16_t h = rows[i].under && !ui->sd ? mpx_ui_px(ui, 80) : row_h;
+    render_row(ui, &rows[i], (MpxRect){x, y, w, (int16_t)(h & ~1)}, (uint32_t)i,
                i == level->focus);
-    y = (int16_t)(y + row_h + gap);
+    y = (int16_t)(y + (h & ~1) + gap);
   }
 }

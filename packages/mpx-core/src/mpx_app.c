@@ -732,17 +732,26 @@ uint32_t mpx_app_page_key(const MpxApp *app) {
   return hash;
 }
 
-/* A collection's own picture, or that of the first title in it that has one. */
+/* What stands behind a page about item: its artwork, or else its poster, cover or
+ * photo. */
+static const char *backdrop_of(const MpxCatalogItem *item) {
+  if (item->art[0] != '\0')
+    return item->art;
+  return item->poster[0] != '\0' && item->type != MPX_ITEM_PHOTO ? item->poster
+                                                                 : item->thumb;
+}
+
+/* A list's own picture, or that of the first title in it that has one. */
 static const char *art_of_list(const MpxApp *app) {
   const MpxGrid *grid = &app->grid;
-  if (app->item.art[0] != '\0')
-    return app->item.art;
+  if (*backdrop_of(&app->item) != '\0')
+    return backdrop_of(&app->item);
   for (uint32_t i = 0u; i < grid->list.total && i < grid->list.cap; ++i) {
     const MpxCatalogItem *item = mpx_list_at(&grid->list, grid->items, i);
     if (item == NULL)
       break;
-    if (item->art[0] != '\0')
-      return item->art;
+    if (*backdrop_of(item) != '\0')
+      return backdrop_of(item);
   }
   /* Scrolled away, or still on its way. */
   return app->page_opened ? "" : app->ambient_next;
@@ -761,15 +770,18 @@ static void follow_focus(MpxApp *app) {
                         app->item.type == MPX_ITEM_PERSON;
     const MpxCatalogItem *item =
         person ? mpx_nav_shelf_item(app) : mpx_app_focused_item(app);
-    if (!person && (app->screen == MPX_SCREEN_DETAIL ||
-                    app->screen == MPX_SCREEN_ALBUM))
-      art = app->item.art;
+    /* With focus on a library's tabs or chips, the tile it goes back to. */
+    if (item == NULL && app->screen == MPX_SCREEN_LIBRARY &&
+        app->tab != MPX_TAB_RECOMMENDED)
+      item = mpx_list_at(&app->grid.list, app->grid.items, app->grid.list.focus);
+    if (!person && app->screen == MPX_SCREEN_DETAIL)
+      art = backdrop_of(&app->item);
     else if (mpx_play_list_open(app) != NULL)
       art = art_of_list(app);
     else if (item != NULL)
-      art = item->art;
+      art = backdrop_of(item);
     else if (app->screen == MPX_SCREEN_SEASON)
-      art = app->item.art; /* Its show's, until its episodes are there. */
+      art = backdrop_of(&app->item); /* Until its episodes are there. */
     else if (!app->page_opened)
       art = app->ambient_next; /* Still loading, or not on an item. */
   }
@@ -1108,11 +1120,18 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   mpx_copy_text(app->profile_name, sizeof(app->profile_name), "Augie");
   mpx_copy_text(app->server_name, sizeof(app->server_name), "Offline Demo");
 
-  static const MpxLibrary libraries[] = {
-      {"1", "Movies", MPX_ITEM_MOVIE, MPX_MEDIA_MOVIE, true, MPX_CJK_FORM_JAPAN,
-       MPX_KEYS_LATIN},
-      {"2", "TV Shows", MPX_ITEM_SHOW, MPX_MEDIA_TV, true, MPX_CJK_FORM_JAPAN,
-       MPX_KEYS_LATIN}};
+  static const MpxLibrary libraries[] = {{.key = "1",
+                                          .title = "Movies",
+                                          .type = MPX_ITEM_MOVIE,
+                                          .kind = MPX_MEDIA_MOVIE,
+                                          .pinned = true,
+                                          .art = "#1102"},
+                                         {.key = "2",
+                                          .title = "TV Shows",
+                                          .type = MPX_ITEM_SHOW,
+                                          .kind = MPX_MEDIA_TV,
+                                          .pinned = true,
+                                          .art = "#1201"}};
   memcpy(app->libraries, libraries, sizeof(libraries));
   app->library_count = sizeof(libraries) / sizeof(libraries[0]);
   app->has_live_tv = false;

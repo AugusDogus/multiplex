@@ -205,7 +205,7 @@ static void detail_fixture(MpxApp *app) {
   d->load = MPX_LOAD_READY;
   d->watchlist = MPX_WATCHLIST_OFF;
   d->watchlist_asked = true;
-  strcpy(d->ratings, "Critics 89% \xC2\xB7 Audience 84%");
+  strcpy(d->score, "84%");
   strcpy(d->director, "Directed by Mara Voss");
   strcpy(d->picture, "1080p");
   d->part_id = 1u;
@@ -907,7 +907,7 @@ static void movie_bare(MpxApp *app) {
   movie_page(app);
   mpx_copy_text(app->item.title, sizeof(app->item.title), awkward[1]);
   app->item.metadata[0] = app->item.summary[0] = app->item.art[0] = '\0';
-  app->detail.ratings[0] = app->detail.director[0] = '\0';
+  app->detail.score[0] = app->detail.director[0] = '\0';
   app->detail.picture[0] = '\0';
   app->detail.stream_count = 0u;
   app->shelf_count = 0u;

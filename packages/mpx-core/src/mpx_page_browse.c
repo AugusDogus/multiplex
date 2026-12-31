@@ -81,7 +81,7 @@ void mpx_page_home_render(MpxUi *ui) {
     mpx_ui_empty(ui, "Nothing here yet",
                  "Add something to a library on this server to see it here.");
   } else {
-    mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->sd ? ui->title_y : ui->top,
+    mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->sd ? ui->title_y : ui->page_y,
                        ui->sd ? 2 : 3);
     if (app->home_row < app->home_count) {
       MpxShelf *here = &app->home[app->home_row];
@@ -318,7 +318,7 @@ void mpx_page_library_tick(MpxApp *app, uint32_t pressed) {
     } else if ((pressed & MPX_BTN_DOWN) != 0u) {
       app->row = ROW_GRID;
     } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-      mpx_panel_open(app, app->col == 0u ? MPX_PANEL_SORT : MPX_PANEL_FILTER);
+      mpx_panel_open(app, app->col == 0u ? MPX_PANEL_FILTER : MPX_PANEL_SORT);
     }
     return;
   }
@@ -371,29 +371,37 @@ static const char *filtered_by(const MpxApp *app, char *out, size_t cap) {
   return out;
 }
 
-/* Sort and filter, then how many there are. Returns the y below. */
+/* Filter and sort, then how many there are. Returns the y below. */
 static int16_t render_chips(MpxUi *ui, int16_t y) {
-  static const char *const sorts[] = {"Title", "Date Added", "Year", "Rating"};
+  static const char *const sorts[] = {"By Title", "By Date Added", "By Year",
+                                      "By Rating"};
   const MpxApp *app = ui->app;
-  const int16_t h = (int16_t)((ui->font.body + (ui->sd ? 8 : 16)) & ~1);
+  const int16_t h = ui->sd ? (int16_t)((ui->font.body + 8) & ~1) : ui->tab_h;
   const bool here = app->row == ROW_CHIPS;
+  /* The first letter first, but the newest and the best. */
+  const bool falls = app->sort_back != (app->sort != 0u);
   int16_t x = ui->x;
   char which[64];
+  ui->chips = true;
   for (int16_t i = 0; i < 2; ++i) {
-    const char *label = i == 0 ? sorts[app->sort & 3u]
-                               : filtered_by(app, which, sizeof(which));
+    const char *label = i == 0 ? filtered_by(app, which, sizeof(which))
+                               : sorts[app->sort & 3u];
     /* A studio's name can take the whole line. */
     if (mpx_ui_width(ui, label, ui->font.body) > ui->w / 2)
       label = "Filtered";
-    const int16_t w = mpx_ui_button(ui, x, y, h, i == 0 ? MPX_ICON_SORT : NULL,
+    const int16_t w = mpx_ui_button(ui, x, y, h,
+                                    i == 0  ? MPX_ICON_FILTER
+                                    : falls ? MPX_ICON_DOWN
+                                            : MPX_ICON_UP,
                                     label, here && app->col == i, false);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, h},
                                       .kind = MPX_TOUCH_CELL,
                                       .press = MPX_BTN_ACCEPT,
                                       .row = ROW_CHIPS,
                                       .col = i});
-    x = (int16_t)(x + w + (i == 0 ? 8 : 16));
+    x = (int16_t)(x + w + (ui->sd ? 8 : mpx_ui_px(ui, i == 0 ? 16 : 32)));
   }
+  ui->chips = false;
   if (app->grid.list.load == MPX_LOAD_READY) {
     char count[24];
     (void)mpx_format_item_count(app->grid.list.total, count, sizeof(count));
@@ -427,8 +435,10 @@ static void render_letters(MpxUi *ui, int16_t top) {
     if (first + fit > count)
       first = count - fit;
   }
-  if (step > 2 * ui->font.caption)
-    step = (int16_t)(2 * ui->font.caption);
+  const int16_t most = ui->sd ? (int16_t)(2 * ui->font.caption) : mpx_ui_px(ui, 36);
+  if (step > most && most >= least)
+    step = most;
+  top = (int16_t)((top + (room - (int16_t)fit * step) / 2) & ~1);
   for (size_t i = first; i < count && i < first + fit; ++i) {
     MpxRect r = {x, (int16_t)((top + (int16_t)(i - first) * step) & ~1), w,
                  (int16_t)(step & ~1)};
@@ -445,13 +455,16 @@ static void render_letters(MpxUi *ui, int16_t top) {
                   MPX_COLOR_TEXT_TERTIARY_RGBA8);
       continue;
     }
-    if (i == at && here)
-      mpx_ui_fill(ui, r, MPX_COLOR_ACCENT_RGBA8, (int16_t)(r.h / 4));
+    if (i == at && (here || !ui->sd))
+      mpx_ui_fill(ui, r,
+                  here ? MPX_COLOR_ACCENT_RGBA8
+                       : mpx_ui_surface(ui, MPX_COLOR_SURFACE4_RGBA8, 0xFFu),
+                  (int16_t)(r.h / 2));
     mpx_ui_text(ui, r, app->letters[i].label,
                 i == at && here ? MPX_COLOR_ON_ACCENT_RGBA8
                 : i == at       ? MPX_COLOR_TEXT_PRIMARY_RGBA8
-                                : MPX_COLOR_TEXT_TERTIARY_RGBA8,
-                ui->font.caption, MPX_ALIGN_CENTER);
+                                : MPX_COLOR_TEXT_SECONDARY_RGBA8,
+                ui->font.note, MPX_ALIGN_CENTER);
   }
 }
 
@@ -477,7 +490,7 @@ static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
   const MpxCatalogItem *lead = mpx_list_at(list, app->grid.items, focus);
   const bool runs_on =
       grid->focused && lead != NULL &&
-      mpx_ui_width(ui, mpx_ui_tile_name(list->shape, lead), ui->font.body) >
+      mpx_ui_width(ui, mpx_ui_tile_name(ui, list->shape, lead), ui->font.caption) >
           (end ? tile.w : most);
   if (item == NULL || (runs_on && (end ? i + 1u == focus : i == focus + 1u) &&
                        i / columns == focus / columns))
@@ -494,11 +507,14 @@ static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
                  here && runs_on && end ? MPX_ALIGN_RIGHT : MPX_ALIGN_LEFT);
 }
 
+/* top is where its first tiles are, and on SD where they may lift to. */
 static void render_grid(MpxUi *ui, int16_t top, bool focused) {
   MpxApp *app = ui->app;
   MpxList *list = &app->grid.list;
   const int16_t letters =
-      has_letters(app) ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift) : 0;
+      !has_letters(app) ? 0
+      : ui->sd          ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift)
+                        : mpx_ui_px(ui, 64);
   const int16_t room = (int16_t)(ui->w - (letters > 0 ? letters : mpx_ui_frame(ui)));
   const bool poster = list->shape != MPX_SHAPE_CARD;
   Grid grid = {.size = mpx_ui_tile_size(ui, list->shape),
@@ -512,27 +528,30 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
         : ui->glass ? (int16_t)MPX_FOCUS_GLOW_RADIUS_PX
                     : 6)) &
       ~1);
-  if (!poster && grid.columns > 3) {
-    /* Pictures of what is in them. */
+  if (!poster) {
     grid.size.w =
         (int16_t)((room - (grid.columns - 1) * grid.gap) / grid.columns);
     grid.size.h = (int16_t)((grid.size.w * (int32_t)MPX_TILE_STILL_ASPECT_H /
                              (int32_t)MPX_TILE_STILL_ASPECT_W) &
                             ~1);
+    if (app->screen == MPX_SCREEN_LIBRARIES)
+      grid.size.h = ui->sd ? (int16_t)(ui->action + 6) : mpx_ui_px(ui, 96);
   }
-  grid.top = (int16_t)((top + reach) & ~1);
+  grid.top = (int16_t)((ui->sd ? top + reach : top) & ~1);
   grid.drop = mpx_ui_name_drop(ui, grid.size);
-  const int16_t end = ui->floor;
+  /* Posters go on under the hints on other televisions, and melt here. */
+  const int16_t end =
+      ui->sd ? ui->floor : (int16_t)((ui->hint_y - mpx_ui_px(ui, 6)) & ~1);
   /* A name under every poster, and what it is where there are lines for it. */
   const int16_t caption =
       !poster ? 0
-              : (int16_t)(grid.drop + mpx_ui_line(ui->font.body) +
-                          (ui->glass ? mpx_ui_line(ui->font.caption) : 0));
+              : (int16_t)(grid.drop + mpx_ui_line(ui->font.caption) +
+                          (ui->glass ? mpx_ui_line(ui->font.note) : 0));
   if (poster) {
     /* The columns are the rule, and the posters give. */
     const int16_t wide =
         (int16_t)((room - (grid.columns - 1) * grid.gap) / grid.columns);
-    if (grid.size.w > wide)
+    if (!ui->sd || grid.size.w > wide)
       grid.size.w = wide;
     grid.size.h =
         list->shape == MPX_SHAPE_ALBUM
@@ -605,20 +624,42 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
     ui->status = mpx_draw_clip_pop(ui->list, ui->layer);
 }
 
-/* The name of a collection or a playlist, what is in it, and Play. Returns the y
- * below. */
+/* The name of a collection or an album of photos, what is in it, and Play. Returns
+ * where its grid goes. As on every page, focus under the buttons moves up what has
+ * it, and SD, which has fewer lines to move, keeps them. */
 static int16_t render_head(MpxUi *ui, const MpxCatalogItem *list) {
   MpxApp *app = ui->app;
   MpxItemAction actions[5];
   const MpxCatalogItem head = mpx_play_list_head(app);
-  int16_t y = mpx_ui_title_block(ui, &head, ui->top, ui->sd ? 1 : 2);
+  int16_t y = mpx_ui_title_block(ui, &head, ui->page_y, ui->sd ? 1 : 3);
+  if (!ui->sd && app->row > 0u)
+    return (int16_t)(ui->shelf_y + mpx_ui_px(ui, 24));
+  y = ui->sd ? (int16_t)((y + mpx_ui_px(ui, 20)) & ~1) : ui->shelf_y;
   if (mpx_nav_actions(app, list, actions) > 0u) {
-    y = (int16_t)((y + mpx_ui_px(ui, 20)) & ~1);
     ui->row = 0;
     (void)mpx_ui_actions(ui, list, y, app->row == 0u);
-    y = (int16_t)(y + ui->action);
   }
-  return (int16_t)(y + mpx_ui_px(ui, 12));
+  return (int16_t)(y + ui->action + mpx_ui_px(ui, ui->sd ? 12 : 32));
+}
+
+/* A small title and, beside it, how much there is. */
+static void render_title(MpxUi *ui, const char *title, uint32_t items) {
+  const int16_t h = mpx_ui_line(ui->font.title);
+  char count[24] = "";
+  if (items > 0u)
+    (void)mpx_format_item_count(items, count, sizeof(count));
+  const int16_t beside = mpx_ui_width(ui, count, ui->font.caption);
+  int16_t w = mpx_ui_width(ui, title, ui->font.title);
+  if (w > ui->w - beside - ui->gap)
+    w = (int16_t)(ui->w - beside - ui->gap);
+  mpx_ui_text(ui, (MpxRect){ui->x, ui->head_y, w, h}, title,
+              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+  mpx_ui_text(ui,
+              (MpxRect){(int16_t)(ui->x + w + ui->gap),
+                        (int16_t)((ui->head_y + (ui->sd ? 0 : mpx_ui_px(ui, 6))) & ~1),
+                        beside, h},
+              count, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
+              MPX_ALIGN_LEFT);
 }
 
 void mpx_page_library_render(MpxUi *ui) {
@@ -629,7 +670,7 @@ void mpx_page_library_render(MpxUi *ui) {
       library ? app->row == ROW_GRID && app->tab != MPX_TAB_RECOMMENDED
               : app->row > 0u || mpx_play_list_open(app) == NULL;
   const MpxCatalogItem *list = library ? NULL : mpx_play_list_open(app);
-  mpx_ui_ambient(ui, list != NULL || (library && app->tab == MPX_TAB_RECOMMENDED));
+  mpx_ui_ambient(ui, true);
   if (library) {
     uint8_t tabs[MPX_TAB_COUNT];
     const char *labels[MPX_TAB_COUNT];
@@ -668,18 +709,24 @@ void mpx_page_library_render(MpxUi *ui) {
       }
     }
   } else {
-    int16_t y = library ? (int16_t)(ui->top + ui->tab_h + mpx_ui_px(ui, 16))
-                        : ui->top;
+    int16_t y;
     if (list != NULL) {
       y = render_head(ui, list);
     } else if (!library) {
-      int16_t h = mpx_ui_line(ui->font.title);
-      mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h}, app->grid.list.heading,
-                  MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+      render_title(ui, app->grid.list.heading,
+                   app->grid.list.load == MPX_LOAD_READY ? app->grid.list.total : 0u);
       /* The outline of the first row stays clear of it. */
-      y = (int16_t)(y + h + mpx_ui_px(ui, 12));
-    } else if (app->tab == MPX_TAB_LIBRARY) {
-      y = render_chips(ui, y);
+      y = ui->sd ? (int16_t)(ui->head_y + mpx_ui_line(ui->font.title) +
+                             mpx_ui_px(ui, 12))
+                 : mpx_ui_px(ui, 150);
+    } else {
+      const bool chips = app->tab == MPX_TAB_LIBRARY;
+      y = ui->sd ? (int16_t)(ui->top + ui->tab_h + mpx_ui_px(ui, 16))
+                 : mpx_ui_px(ui, 99);
+      if (chips)
+        y = render_chips(ui, (int16_t)(y & ~1));
+      if (!ui->sd)
+        y = (int16_t)(y + mpx_ui_px(ui, 24));
     }
     y = (int16_t)(y & ~1);
     if (app->grid.list.load == MPX_LOAD_READY && app->grid.list.total == 0u)
@@ -690,7 +737,7 @@ void mpx_page_library_render(MpxUi *ui) {
     else
       render_grid(ui, y, on_grid);
     if (has_letters(app))
-      render_letters(ui, (int16_t)(y + 12));
+      render_letters(ui, (int16_t)(y + (ui->sd ? 12 : 0)));
   }
   mpx_ui_rail(ui);
   const bool on_tile =
@@ -710,19 +757,25 @@ void mpx_page_libraries_tick(MpxApp *app, uint32_t pressed) {
     else
       mpx_nav_open_menu(app);
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
-    app->panel_library = (uint16_t)app->grid.list.focus;
-    mpx_panel_open(app, MPX_PANEL_LIBRARY);
+    /* Live TV, after them, has no options. */
+    if (app->grid.list.focus < app->library_count) {
+      app->panel_library = (uint16_t)app->grid.list.focus;
+      mpx_panel_open(app, MPX_PANEL_LIBRARY);
+    }
   } else {
     (void)tick_grid(app, pressed);
   }
 }
 
 void mpx_page_libraries_render(MpxUi *ui) {
-  mpx_ui_ambient(ui, false);
-  int16_t h = mpx_ui_line(ui->font.title);
-  mpx_ui_text(ui, (MpxRect){ui->x, ui->top, ui->w, h}, "All Libraries",
-              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
-  render_grid(ui, (int16_t)(ui->top + h), true);
+  const MpxApp *app = ui->app;
+  mpx_ui_ambient(ui, true);
+  render_title(ui, "All Libraries", 0u);
+  const int16_t h = mpx_ui_line(ui->font.title);
+  const int16_t y = ui->sd ? (int16_t)(ui->head_y + h + 4) : mpx_ui_px(ui, 142);
+  mpx_ui_text(ui, (MpxRect){ui->x, y, ui->w, h}, app->server_name,
+              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
+  render_grid(ui, ui->sd ? (int16_t)(y + h) : mpx_ui_px(ui, 206), true);
   mpx_ui_rail(ui);
-  render_hints(ui, ui->app->library_count > 0u, true, false);
+  render_hints(ui, app->grid.list.focus < app->library_count, true, false);
 }

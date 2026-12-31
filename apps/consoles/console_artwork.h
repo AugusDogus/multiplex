@@ -4,6 +4,7 @@
 #include "mpx_jpeg.h"
 #include "mpx_plex.h"
 #include "mpx_png.h"
+#include "../../packages/tokens/generated/mpx_tokens.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +68,19 @@ static inline bool mpx_artwork_reads(const uint8_t *rgba, size_t pixels) {
     light += p[3] > 127u && p[0] * 2u + p[1] * 5u + p[2] > 96u * 8u;
   }
   return solid > 0u && light * 4u >= solid;
+}
+
+/* Puts a picture on a ground of one color, for renderers that keep no clear
+ * pixels. */
+static inline void mpx_artwork_ground(uint8_t *rgba, size_t pixels,
+                                      uint32_t color) {
+  for (uint8_t *p = rgba; p < rgba + pixels * 4u; p += 4) {
+    for (int i = 0; i < 3; ++i) {
+      const uint32_t under = color >> (24 - 8 * i) & 0xFFu;
+      p[i] = (uint8_t)((p[i] * p[3] + under * (255u - p[3]) + 127u) / 255u);
+    }
+    p[3] = 255u;
+  }
 }
 
 /* A free slot, or the one unseen for longest. Never one on screen. */
@@ -235,16 +249,27 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   size_t len = 0u;
   MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba)
                      ? MPX_ERR_CAPACITY
-                     : mpx_plex_fetch_artwork(plex, want.path, want.logo, want.w,
+                     : mpx_plex_fetch_artwork(plex, want.path, want.form != MPX_ART_FILLS, want.w,
                                               want.h, plex->io_buf, plex->io_cap,
                                               &len);
   if (st == MPX_ERR_CANCELLED)
     return;
-  if (st == MPX_OK && want.logo) {
+  bool dark = false, clear = false;
+  if (st == MPX_OK && want.form != MPX_ART_FILLS) {
     st = mpx_png_decode_rgba(plex->io_buf, len, art->rgba, sizeof(art->rgba),
                              want.w, want.h, &w, &h);
-    if (st == MPX_OK && !mpx_artwork_reads(art->rgba, (size_t)w * h))
+    const size_t pixels = st == MPX_OK ? (size_t)w * h : 0u;
+    for (size_t i = 0u; i < pixels && !clear; ++i)
+      clear = art->rgba[i * 4u + 3u] < 128u;
+    /* A dark square is a logo with its own ground. */
+    dark = pixels > 0u && (clear || want.form == MPX_ART_TITLE) &&
+           !mpx_artwork_reads(art->rgba, pixels);
+    if (dark && want.form == MPX_ART_TITLE)
       st = MPX_ERR_UNSUPPORTED;
+    if (st == MPX_OK && app->tier == MPX_TIER_4)
+      mpx_artwork_ground(art->rgba, pixels,
+                         dark ? MPX_COLOR_TEXT_PRIMARY_RGBA8
+                              : MPX_COLOR_SURFACE2_RGBA8);
   } else if (st == MPX_OK)
     st = mpx_jpeg_decode_rgba(&art->jpeg, plex->io_buf, len, art->rgba, want.w,
                               want.h, &w, &h);
@@ -259,6 +284,8 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   /* A picture that failed is remembered, so it is not asked for every frame. */
   slot->hash = want.hash;
   slot->ready = st == MPX_OK;
+  slot->dark = dark;
+  slot->clear = clear;
   slot->w = (uint16_t)w;
   slot->h = (uint16_t)h;
   slot->ready_ms = app->now_ms;

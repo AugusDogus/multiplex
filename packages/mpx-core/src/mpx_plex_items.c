@@ -272,7 +272,6 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
     break;
   default:
     mpx_join_text(under, under_cap, code[0] ? code : year);
-    mpx_join_text(under, under_cap, length);
     mpx_join_text(facts, facts_cap, code[0] ? code : year);
     if (item.type == MPX_ITEM_SHOW) {
       char count[32] = "";
@@ -525,6 +524,9 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
     read_text(arr.xml, obj, "title", lib.title, sizeof(lib.title));
     if (!lib.title[0])
       memcpy(lib.title, lib.key, sizeof(lib.key));
+    /* Its own picture, or the server's mosaic of what is in it. */
+    if (!path_text(arr.xml, obj, "art", lib.art))
+      (void)path_text(arr.xml, obj, "composite", lib.art);
     char language[16];
     read_text(arr.xml, obj, "language", language, sizeof(language));
     lib.form = form_of(language);
@@ -692,26 +694,34 @@ static void join_tags(MpxStrSlice item, const char *key, const char *prefix,
 }
 
 /* "8.4" to "84%" or "8.4", as the source prints it. */
-static void join_rating(MpxStrSlice item, const char *key, const char *image,
-                        const char *label, char *out, size_t cap) {
+/* "87%", as every app says what people think of a title. */
+static bool read_score(MpxStrSlice item, const char *key, char *out, size_t cap) {
   MpxStrSlice value;
-  char source[48], shown[24];
   if (mpx_json_find_value(item, key, &value) != MPX_OK || !value.len ||
-      value.len > 4 || value.ptr[0] < '0' || value.ptr[0] > '9')
-    return;
-  read_text(false, item, image, source, sizeof(source));
-  unsigned whole = 0, tenth = 0;
-  char number_text[8] = "";
-  memcpy(number_text, value.ptr, value.len);
-  if (sscanf(number_text, "%u.%u", &whole, &tenth) < 1 || whole > 10)
-    return;
-  if (tenth > 9)
-    tenth /= 10;
-  if (strstr(source, "rottentomatoes"))
-    snprintf(shown, sizeof(shown), "%s %u%%", label, whole * 10 + tenth);
-  else
-    snprintf(shown, sizeof(shown), "%s %u.%u", label, whole, tenth);
-  mpx_join_text(out, cap, shown);
+      value.len > 7)
+    return false;
+  uint32_t score = 0, places = 0;
+  bool point = false;
+  for (size_t i = 0; i < value.len; ++i) {
+    const char c = value.ptr[i];
+    if (c == '.' && !point) {
+      point = true;
+      continue;
+    }
+    if (c < '0' || c > '9')
+      return false;
+    score = score * 10 + (uint32_t)(c - '0');
+    places += point;
+  }
+  /* Of ten, in hundredths. */
+  for (; places < 2; ++places)
+    score *= 10;
+  for (; places > 2; --places)
+    score /= 10;
+  if (!score || score > 1000)
+    return false;
+  snprintf(out, cap, "%" PRIu32 "%%", (score + 5) / 10);
+  return true;
 }
 
 static bool says_commentary(MpxStrSlice stream, const char *key) {
@@ -908,10 +918,8 @@ MpxStatus mpx_plex_load_detail(MpxPlexClient *c, const char *key,
   }
   if (detail) {
     MpxDetail d = {.load = MPX_LOAD_READY, .watchlist = detail->watchlist};
-    join_rating(obj, "rating", "ratingImage", "Critics", d.ratings,
-                sizeof(d.ratings));
-    join_rating(obj, "audienceRating", "audienceRatingImage", "Audience",
-                d.ratings, sizeof(d.ratings));
+    if (!read_score(obj, "audienceRating", d.score, sizeof(d.score)))
+      (void)read_score(obj, "rating", d.score, sizeof(d.score));
     join_tags(obj, "Director", "Directed by ", d.director, sizeof(d.director));
     join_tags(obj, "Genre", "", d.genres, sizeof(d.genres));
     MpxStrSlice deck, next;

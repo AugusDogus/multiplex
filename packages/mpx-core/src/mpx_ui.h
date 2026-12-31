@@ -12,7 +12,10 @@
 /* ---- Drawing ------------------------------------------------------------ */
 
 typedef struct MpxFont {
-  uint8_t caption, body, title, display;
+  uint8_t note;    /* The second line under a tile. */
+  uint8_t caption; /* Facts, summaries, tabs and the names under tiles. */
+  uint8_t body;    /* What controls say. */
+  uint8_t title, display;
 } MpxFont;
 
 /* One frame being drawn. The first failure sticks and turns every later call
@@ -30,19 +33,24 @@ typedef struct MpxUi {
   uint8_t layer;
   int16_t x, w;    /* Content column. */
   int16_t rail_x, rail; /* Rail icons. */
-  int16_t top;     /* First line of a page: tabs, or the title without them. */
-  int16_t tab_h, title_y, shelf_y, tile_y, hint_y, hint_h;
+  /* The first line of a page: its tabs, a small title such as All Libraries, or
+   * the title block. title_y is that block under tabs. */
+  int16_t top, head_y, page_y, title_y;
+  int16_t tab_h, shelf_y, tile_y, hint_y, hint_h;
   int16_t floor; /* Where tiles end, which leaves the hints air of their own. */
   int16_t gap, rim, lift, radius, stroke;
   int16_t copy_w, action, menu_w, menu_row, panel_w;
   int16_t hint_end; /* Where the drawn button hints stop. */
-  int16_t picture_end; /* Where the backdrop does, above a grid. 0 is its own. */
   int16_t row; /* The page row a tap on what is drawn next selects, or -1. */
   bool unnamed; /* The next shelf draws no heading: something else names it. */
   int16_t logo_h;     /* The room for a title drawn as its logo. */
   const char *logo;   /* The next title block's, before its item's, or NULL. */
-  const char *genres; /* Go with the facts of the next title block, or NULL. */
+  /* Go with the facts of the next title block, or NULL. */
+  const char *genres, *score;
+  bool chips; /* Buttons are the small ones over a grid. */
+  bool round; /* Buttons with only a symbol are circles. */
   bool uncaptioned; /* Nor names under its tiles, which the title block has. */
+  int16_t leading; /* Air between the lines of a paragraph. */
 } MpxUi;
 
 MpxUi mpx_ui_begin(MpxApp *app, MpxDrawList *list);
@@ -80,8 +88,8 @@ MpxColor mpx_ui_mix(MpxColor from, MpxColor to, uint32_t t_q16);
 MpxColor mpx_ui_surface(const MpxUi *ui, MpxColor opaque, uint8_t glass_alpha);
 void mpx_ui_progress(MpxUi *ui, MpxRect track, uint32_t done, uint32_t total);
 
-/* The canvas tinted by the focused item's artwork, with the picture behind the
- * title block or, on pages of tiles and keys, without it. */
+/* The canvas tinted by the focused item's artwork, with the picture in its top
+ * right corner. Pages without either leave the picture out. */
 void mpx_ui_ambient(MpxUi *ui, bool picture);
 /* The canvas color at a height, for fades that end in it. */
 MpxColor mpx_ui_backdrop_at(const MpxUi *ui, int32_t x, int32_t y);
@@ -107,11 +115,16 @@ int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
 /* A tile the edge of its row cuts is not whole, and shows only its picture. */
 void mpx_ui_tile(MpxUi *ui, MpxRect r, MpxTileShape shape,
                  const MpxCatalogItem *item, bool focused, bool whole);
+/* How far a title was watched, along the bottom edge of its picture. */
+void mpx_ui_tile_progress(MpxUi *ui, MpxRect r, int16_t radius, uint32_t pct);
+/* How far what focus stepped to still is from its place, on its way there. */
+int16_t mpx_ui_slide(const MpxUi *ui);
 /* Tells an album and a video from the photos they lie among. */
 void mpx_ui_kind_badge(MpxUi *ui, MpxRect r, const MpxCatalogItem *item);
 /* From a tile's bottom to the name under it, past the outline when lifted. */
 int16_t mpx_ui_name_drop(const MpxUi *ui, MpxRect size);
-const char *mpx_ui_tile_name(MpxTileShape shape, const MpxCatalogItem *item);
+const char *mpx_ui_tile_name(const MpxUi *ui, MpxTileShape shape,
+                             const MpxCatalogItem *item);
 /* The name under a tile, from at.y and as wide as at.w, and what it is. */
 void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
                     const MpxCatalogItem *item, bool focused,
@@ -120,10 +133,12 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
  * has loaded. */
 bool mpx_ui_picture(MpxUi *ui, MpxRect r, const char *path, int16_t radius,
                     MpxRect ask);
-/* A header and one row of tiles, across [x, x + w). */
+/* A channel's logo, whole, in the middle of a box. */
+void mpx_ui_logo(MpxUi *ui, MpxRect box, const char *path);
 /* The shelf that has focus and, where there is room under it, the top of the next
  * one. next is NULL for the last. True when it shows. */
 bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused);
+/* A header and one row of tiles, across [x, x + w). */
 void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused);
 void mpx_ui_empty(MpxUi *ui, const char *title, const char *text);
@@ -196,6 +211,7 @@ bool mpx_nav_move_shelf(MpxApp *app, MpxList *list, uint32_t pressed);
 int mpx_nav_grid_columns(const MpxApp *app);
 /* The title that focus is on in the shelves of a page, or NULL. */
 const MpxCatalogItem *mpx_nav_shelf_item(const MpxApp *app);
+const char *mpx_nav_library_icon(MpxItemType type);
 /* Something can be done with it besides opening it. */
 bool mpx_nav_has_options(const MpxCatalogItem *item);
 

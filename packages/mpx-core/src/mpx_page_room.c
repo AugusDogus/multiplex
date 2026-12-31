@@ -147,12 +147,6 @@ void mpx_page_room_render(MpxUi *ui) {
                                   {MPX_HINT_BACK, "Leave Room"}};
   MpxApp *app = ui->app;
   mpx_ui_ambient(ui, true);
-  const int16_t line = mpx_ui_line(ui->font.body);
-  const int16_t title_y = (int16_t)((ui->top + line) & ~1);
-  /* Nothing comes under the people, so they need not make room for it. */
-  const int16_t down = (int16_t)((ui->sd ? line : ui->vp.h - ui->floor) & ~1);
-  ui->shelf_y = (int16_t)(ui->shelf_y + down);
-  ui->tile_y = (int16_t)(ui->tile_y + down);
   char status[2 * MPX_APP_NAME_MAX + 64];
   if (!app->room_linked)
     mpx_copy_text(status, sizeof(status), "Opening the room");
@@ -166,38 +160,27 @@ void mpx_page_room_render(MpxUi *ui) {
     mpx_copy_text(status, sizeof(status), "Playing now");
   else
     lobby_hint(app, status, sizeof(status));
-  /* Two long names take a second line, and that one from the summary. */
-  const int16_t wide = ui->sd ? ui->w : (int16_t)(ui->w / 2);
-  const int16_t high = mpx_ui_paragraph_h(ui, wide, status, ui->font.body, 2);
-  mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(title_y - line), ui->w, line},
-              "Watch Together", MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body,
-              MPX_ALIGN_LEFT);
   const int16_t under = mpx_ui_title_block(
-      ui, app->playing.title[0] != '\0' ? &app->playing : NULL, title_y,
-      ui->sd ? 0 : high > line ? 2 : 3);
-
-  int16_t y = (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
-  int16_t status_y = (int16_t)((y - high - mpx_ui_px(ui, 14)) & ~1);
-  if (status_y < under) {
-    /* An episode of a show with a long name, on SD. */
-    const int16_t more = (int16_t)((under - status_y + 1) & ~1);
-    ui->shelf_y = (int16_t)(ui->shelf_y + more);
-    ui->tile_y = (int16_t)(ui->tile_y + more);
-    y = (int16_t)(y + more);
-    status_y = (int16_t)(status_y + more);
-  }
+      ui, app->playing.title[0] != '\0' ? &app->playing : NULL, ui->page_y,
+      ui->sd ? 0 : 3);
+  /* The buttons, what the room waits for, and who is in it. */
+  const int16_t y = ui->sd ? (int16_t)((under + 10) & ~1) : ui->shelf_y;
+  const int16_t status_y =
+      (int16_t)((y + ui->action + (ui->sd ? 8 : mpx_ui_px(ui, 30))) & ~1);
+  /* Two long names take a second line. */
+  const int16_t wide = ui->sd ? ui->w : (int16_t)(ui->w * 3 / 4);
+  const int16_t high = mpx_ui_paragraph_h(ui, wide, status, ui->font.caption, 2);
   int16_t text_x = ui->x;
   if (!app->room_linked || app->next.opening) {
-    mpx_ui_spinner(ui,
-                   (MpxRect){ui->x, (int16_t)((status_y + 2) & ~1),
-                             ui->font.body, (int16_t)(ui->font.body & ~1)},
+    const int16_t size = (int16_t)(ui->font.caption & ~1);
+    mpx_ui_spinner(ui, (MpxRect){ui->x, (int16_t)((status_y + 2) & ~1), size, size},
                    MPX_COLOR_TEXT_PRIMARY_RGBA8);
-    text_x = (int16_t)(ui->x + ui->font.body + 10);
+    text_x = (int16_t)(ui->x + size + 10);
   }
   mpx_ui_paragraph(
       ui,
       (MpxRect){text_x, status_y, (int16_t)(ui->x + wide - text_x), high},
-      status, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, 2);
+      status, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 2);
 
   static const char *const icons[] = {MPX_ICON_PLAY, MPX_ICON_INVITE,
                                       MPX_ICON_LEAVE, MPX_ICON_PLAY};
@@ -211,8 +194,7 @@ void mpx_page_room_render(MpxUi *ui) {
                                    : "Resume")
                         : actions[i] == LOBBY_NEXT
                             ? (app->next.gone ? "Follow" : "Next Episode")
-                        : actions[i] == LOBBY_INVITE ? "Invite Friends"
-                                                     : "Leave Room";
+                        : actions[i] == LOBBY_INVITE ? "Invite" : "Leave";
     const int16_t w =
         mpx_ui_button(ui, x, y, ui->action, icons[actions[i]], label,
                       i == (app->col < n ? app->col : n - 1u), false);
@@ -224,53 +206,54 @@ void mpx_page_room_render(MpxUi *ui) {
     x = (int16_t)(x + mpx_ui_px(ui, 16) + w);
   }
 
-  /* Who is here, as the cast row of any other page. */
-  const MpxRect seat = mpx_ui_tile_size(ui, MPX_SHAPE_AVATAR);
-  const int16_t size = (int16_t)((seat.w * 3 / 4) & ~1);
-  const int16_t step = (int16_t)(size + ui->gap + (ui->sd ? 10 : 0));
-  mpx_ui_text(ui,
-              (MpxRect){ui->x, ui->shelf_y, ui->w, mpx_ui_line(ui->font.title)},
-              "In the Room", MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
+  const int16_t head_y =
+      (int16_t)((status_y + high + (ui->sd ? 6 : mpx_ui_px(ui, 32))) & ~1);
+  mpx_ui_text(ui, (MpxRect){ui->x, head_y, ui->w, mpx_ui_line(ui->font.title)},
+              "Participants", MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
               MPX_ALIGN_LEFT);
-  int16_t seat_x = ui->x;
+  const int16_t size = ui->sd ? 72 : mpx_ui_px(ui, 144);
+  const int16_t step = ui->sd ? 122 : mpx_ui_px(ui, 192);
+  const int16_t rim = ui->sd ? 4 : 3, line = mpx_ui_line(ui->font.caption);
+  const int16_t seat_y =
+      (int16_t)((head_y + mpx_ui_line(ui->font.title) + (ui->sd ? 4 : mpx_ui_px(ui, 28))) &
+                ~1);
   for (size_t i = 0u; i < app->seat_count && i < MPX_APP_ROOM_USERS; ++i) {
     const MpxRoomSeat *person = &app->seats[i];
-    if (seat_x + size > ui->safe.x + ui->safe.w)
+    const int16_t left = (int16_t)(ui->x + (int16_t)i * step);
+    if (left + step > ui->safe.x + ui->safe.w)
       break;
     char name[MPX_APP_NAME_MAX];
     first_name(person->display_name, name, sizeof(name));
     const bool here = person->participant.is_present;
-    MpxRect r = {seat_x, ui->tile_y, size, size};
-    mpx_ui_avatar(ui, r, name);
-    if (here) {
-      /* On the rim at the lower right, in a hole cut for it. */
-      const int16_t mark = (int16_t)((ui->font.body + 8) & ~1);
-      const int16_t rim = (int16_t)(size * 6 / 7 - mark / 2);
-      const MpxRect badge = {(int16_t)(r.x + rim), (int16_t)((r.y + rim) & ~1),
-                             mark, mark};
-      mpx_ui_fill(ui, badge, mpx_ui_backdrop_at(ui, badge.x, badge.y),
-                  (int16_t)(mark / 2));
-      mpx_ui_icon(ui, badge,
-                  person->ready ? MPX_ICON_CHECK_ON : MPX_ICON_MORE,
-                  person->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8
-                                : MPX_COLOR_WARNING_RGBA8);
-    }
-    int16_t text_y = (int16_t)((r.y + size + 8) & ~1);
-    const int16_t wide = (int16_t)(size + ui->gap);
-    const int16_t left = (int16_t)(r.x - ui->gap / 2);
-    mpx_ui_text(ui, (MpxRect){left, text_y, wide, line},
-                name, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body,
+    const MpxColor state = !here           ? MPX_COLOR_TEXT_TERTIARY_RGBA8
+                           : person->ready ? MPX_COLOR_SYNC_ACTIVE_RGBA8
+                                           : MPX_COLOR_WARNING_RGBA8;
+    /* A ring of that color, a gap, and who it is. */
+    const MpxRect ring = {(int16_t)(left + (step - size) / 2), seat_y, size, size};
+    const int16_t in = (int16_t)(2 * rim);
+    mpx_ui_fill(ui, ring, state, (int16_t)(size / 2));
+    mpx_ui_fill(ui,
+                (MpxRect){(int16_t)(ring.x + rim), (int16_t)(ring.y + rim & ~1),
+                          (int16_t)(size - 2 * rim), (int16_t)(size - 2 * rim)},
+                mpx_ui_backdrop_at(ui, ring.x, ring.y), (int16_t)(size / 2 - rim));
+    mpx_ui_avatar(ui,
+                  (MpxRect){(int16_t)(ring.x + in), (int16_t)(ring.y + in),
+                            (int16_t)(size - 2 * in), (int16_t)(size - 2 * in)},
+                  name);
+    const int16_t name_y = (int16_t)((seat_y + size + (ui->sd ? 4 : 8)) & ~1);
+    mpx_ui_text(ui, (MpxRect){(int16_t)(left + 4), name_y, (int16_t)(step - 8), line},
+                name, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
                 MPX_ALIGN_CENTER);
-    mpx_ui_text(ui,
-                (MpxRect){left,
-                          (int16_t)((text_y + line) & ~1), wide,
-                          mpx_ui_line(ui->font.caption)},
-                !here           ? "Invited"
-                : person->ready ? "Ready"
-                                : "Preparing",
-                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption,
-                MPX_ALIGN_CENTER);
-    seat_x = (int16_t)(seat_x + step);
+    const char *is = !here ? "Invited" : person->ready ? "Ready" : "Preparing";
+    const int16_t dot = (int16_t)((ui->font.note * 2 / 3) & ~1);
+    const int16_t words = mpx_ui_width(ui, is, ui->font.note);
+    const int16_t from = (int16_t)(left + (step - words - dot - 8) / 2);
+    const int16_t is_y = (int16_t)((name_y + line + (ui->sd ? 0 : 6)) & ~1);
+    const int16_t is_h = mpx_ui_line(ui->font.note);
+    mpx_ui_fill(ui, (MpxRect){from, (int16_t)((is_y + (is_h - dot) / 2) & ~1), dot, dot},
+                state, (int16_t)(dot / 2));
+    mpx_ui_text(ui, (MpxRect){(int16_t)(from + dot + 8), is_y, words, is_h}, is,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.note, MPX_ALIGN_LEFT);
   }
   mpx_ui_hints(ui, hints, 2u);
 }

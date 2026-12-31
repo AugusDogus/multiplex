@@ -55,9 +55,9 @@ SPECIAL_CODEPOINTS: List[int] = [0x00B7, 0x2026, 0x2022, 0x25B6, 0x2318, 0x203A]
 ICONS = [
     "search", "home", "library", "tv", "person", "people", "check", "bookmark",
     "bookmark_on", "more", "pause", "subtitles", "settings", "cross", "circle",
-    "square", "triangle", "delete", "space", "lock", "grid", "server", "leave",
-    "invite", "check_on", "sort", "left", "right", "up", "down", "film", "screen",
-    "info", "again", "text", "music", "next", "previous", "playing", "missing",
+    "square", "star", "delete", "space", "lock", "grid", "server", "leave",
+    "invite", "check_on", "filter", "left", "right", "up", "down", "film", "screen",
+    "info", "again", "text", "music", "next", "previous", "playing", "pin", "missing",
 ]
 ICON_BASE = 0xE000
 
@@ -196,8 +196,6 @@ def draw_icon(name: str, px: int) -> Image.Image:
         ring(12, 12, 7.5)
     elif name == "square":
         box(5, 5, 19, 19, 0.5)
-    elif name == "triangle":
-        line(12, 4, 20.5, 18.5, 3.5, 18.5, 12, 4)
     elif name == "delete":
         line(8, 5, 21, 5, 21, 19, 8, 19, 2.5, 12, 8, 5)
         line(11.5, 9.5, 16.5, 14.5)
@@ -225,12 +223,10 @@ def draw_icon(name: str, px: int) -> Image.Image:
     elif name == "check_on":
         dot(12, 12, 10)
         line(7.5, 12.5, 10.8, 15.8, 16.8, 8.6, fill=0)
-    elif name == "sort":
-        line(7, 4, 7, 20)
-        line(3.5, 16.5, 7, 20, 10.5, 16.5)
-        line(14, 6.5, 21, 6.5)
-        line(14, 12, 19, 12)
-        line(14, 17.5, 17, 17.5)
+    elif name == "filter":
+        line(3.5, 7, 20.5, 7)
+        line(7, 12, 17, 12)
+        line(10.5, 17, 13.5, 17)
     elif name == "left":
         line(14.5, 6, 8.5, 12, 14.5, 18)
     elif name == "right":
@@ -271,6 +267,18 @@ def draw_icon(name: str, px: int) -> Image.Image:
     elif name == "playing":
         for x, top in ((4.5, 12), (9.5, 5), (14.5, 9), (19.5, 14)):
             line(x, top, x, 19)
+    elif name == "star":
+        d.polygon(
+            [
+                ((12 + r * math.sin(math.radians(36 * i))) * k, (12.8 - r * math.cos(math.radians(36 * i))) * k)
+                for i, r in enumerate((10.5, 4.6) * 5)
+            ],
+            fill=255,
+        )
+    elif name == "pin":
+        solid(8, 3, 16, 5.5, 0.5)
+        d.polygon([(9.5 * k, 5 * k), (14.5 * k, 5 * k), (15 * k, 10.5 * k), (18 * k, 14.5 * k), (6 * k, 14.5 * k), (9 * k, 10.5 * k)], fill=255)
+        line(12, 14.5, 12, 20.5)
     elif name == "missing":
         box(7, 5, 17, 19, 1)
     else:

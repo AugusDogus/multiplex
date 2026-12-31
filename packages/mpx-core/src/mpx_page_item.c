@@ -50,21 +50,6 @@ static const char *action_label(const MpxApp *app, const MpxCatalogItem *item,
   return which;
 }
 
-/* Where the actions end when the widest of them says what it does. */
-static int16_t actions_end(const MpxUi *ui, const MpxCatalogItem *item) {
-  MpxItemAction actions[5];
-  const size_t n = mpx_nav_actions(ui->app, item, actions);
-  int16_t most = ui->action;
-  for (size_t i = 0u; i < n; ++i) {
-    char which[48];
-    const int16_t w = mpx_ui_button_w(
-        ui, ui->action, true, action_label(ui->app, item, actions[i], which));
-    most = w > most ? w : most;
-  }
-  return (int16_t)(ui->x + most +
-                   ((int16_t)n - 1) * (ui->action + mpx_ui_px(ui, 16)));
-}
-
 int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                        bool focused) {
   MpxApp *app = ui->app;
@@ -112,9 +97,24 @@ bool mpx_nav_move_actions(MpxApp *app, const MpxCatalogItem *item,
   return true;
 }
 
-/* Where the actions sit on an item page. */
-static int16_t actions_y(const MpxUi *ui) {
-  return (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
+/* Where the actions sit on an item page: where any other page has its first shelf,
+ * with the page's own shelf below. That moves up into their place once it has focus.
+ * Here it is only a glimpse, so it gives way for its tiles to end over the hints. */
+static int16_t actions_y(MpxUi *ui, const MpxShelf *shelf) {
+  if (ui->sd)
+    return (int16_t)((ui->shelf_y - ui->action - mpx_ui_px(ui, 20)) & ~1);
+  const int16_t head = mpx_ui_line(ui->font.title);
+  const int16_t high =
+      shelf != NULL ? mpx_ui_tile_size(ui, shelf->list.shape).h : 0;
+  int16_t y = ui->shelf_y;
+  int16_t tile = (int16_t)(y + ui->action + mpx_ui_px(ui, 96));
+  if (tile + high > ui->floor)
+    tile = (int16_t)(ui->floor - high);
+  if (y > tile - head - ui->action - mpx_ui_px(ui, 12))
+    y = (int16_t)(tile - head - ui->action - mpx_ui_px(ui, 12));
+  ui->shelf_y = (int16_t)((tile - head) & ~1);
+  ui->tile_y = (int16_t)(tile & ~1);
+  return (int16_t)(y & ~1);
 }
 
 /* ---- Movie, episode, show ------------------------------------------------- */
@@ -139,15 +139,10 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
     mpx_nav_act(app, person ? mpx_nav_shelf_item(app) : &app->item,
                 MPX_ACTION_PLAY);
   } else if ((pressed & MPX_BTN_UP) != 0u) {
-    /* The first shelf is in view under the actions already, and does not move. */
-    if (app->row > 1u)
-      mpx_nav_step_shelf(app, &app->row, -1);
-    else if (!person)
-      app->row = 0u;
+    if (app->row > 1u || !person)
+      mpx_nav_step_shelf(app, &app->row, app->row > 0u ? -1 : 0);
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
-    if (app->row == 0u && app->shelf_count > 0u)
-      app->row = 1u;
-    else if (app->row < app->shelf_count)
+    if (app->row < app->shelf_count)
       mpx_nav_step_shelf(app, &app->row, 1);
   } else if (shelf == NULL) {
     if (!mpx_nav_move_actions(app, &app->item, pressed))
@@ -161,42 +156,66 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
-/* Picture, audio and subtitle facts, beside the actions, where they stay when
- * focus makes one of those wider. SD has no room for that and puts them at the
- * right edge. */
-static void render_tracks(MpxUi *ui, int16_t left, int16_t y) {
-  const MpxDetail *detail = &ui->app->detail;
-  const MpxTracks tracks = mpx_app_tracks(ui->app);
-  const char *facts[3] = {
-      detail->picture, tracks.audio != NULL ? tracks.audio->label : NULL,
-      tracks.subtitle != NULL ? tracks.subtitle->label : NULL};
+/* Picture, audio and subtitle facts, at the right end of the actions, as many as fit
+ * beside them, picture first. */
+static void render_tracks(MpxUi *ui, const char *const facts[3], int16_t left,
+                          int16_t y) {
   const int16_t h = (int16_t)((ui->font.caption + (ui->sd ? 10 : 12)) & ~1);
-  const int16_t pad = (int16_t)(h / 3);
+  const int16_t pad = (int16_t)(h / 4), gap = ui->sd ? pad : mpx_ui_px(ui, 16);
   int16_t widths[3] = {0, 0, 0};
   int32_t total = 0;
   size_t shown = 0u;
-  /* As many as fit, picture first. */
   for (size_t i = 0u; i < 3u; ++i) {
     if (facts[i] != NULL && facts[i][0] != '\0')
       widths[i] =
           (int16_t)(mpx_ui_width(ui, facts[i], ui->font.caption) + 2 * pad);
     if (left + total + widths[i] > ui->safe.x + ui->safe.w)
       break;
-    total += widths[i] > 0 ? widths[i] + pad : 0;
+    total += widths[i] > 0 ? widths[i] + gap : 0;
     shown = i + 1u;
   }
-  int16_t x = ui->sd ? (int16_t)(ui->safe.x + ui->safe.w - total + pad) : left;
+  int16_t x = (int16_t)(ui->safe.x + ui->safe.w - total + gap);
   for (size_t i = 0u; i < shown; ++i) {
     if (widths[i] == 0)
       continue;
     MpxRect r = {x, (int16_t)((y + (ui->action - h) / 2) & ~1), widths[i], h};
     /* Solid: a bright picture may be behind it. */
-    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE1_RGBA8, 0xFFu),
+    mpx_ui_fill(ui, r, mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xFFu),
                 (int16_t)(h / 4));
-    mpx_ui_text(ui, r, facts[i], MPX_COLOR_TEXT_SECONDARY_RGBA8,
-                ui->font.caption, MPX_ALIGN_CENTER);
-    x = (int16_t)(x + widths[i] + pad);
+    mpx_ui_text(ui, r, facts[i], MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption,
+                MPX_ALIGN_CENTER);
+    x = (int16_t)(x + widths[i] + gap);
   }
+}
+
+/* Everything somebody is in. The shelves say who, since the title block follows
+ * focus, as it does on Home. */
+static void render_person(MpxUi *ui) {
+  static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"},
+                                  {MPX_HINT_PLAY, "Play"},
+                                  {MPX_HINT_BACK, "Back"}};
+  MpxApp *app = ui->app;
+  if (app->shelf_count == 0u) {
+    char text[MPX_APP_NAME_MAX + MPX_APP_TITLE_MAX + 32];
+    snprintf(text, sizeof(text), "%s has nothing with %s in it.",
+             app->server_name[0] != '\0' ? app->server_name : "This server",
+             app->item.title);
+    mpx_ui_empty(ui, app->item.title, text);
+    mpx_ui_rail(ui);
+    mpx_ui_hints(ui, hints + 2, 1u);
+    return;
+  }
+  const size_t shelf = app->row > 0u ? app->row - 1u : 0u;
+  MpxShelf *next =
+      shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u] : NULL;
+  (void)mpx_ui_title_block(ui, mpx_nav_shelf_item(app),
+                           ui->sd ? ui->title_y : ui->page_y, ui->sd ? 2 : 3);
+  ui->row = (int16_t)(shelf + 1u);
+  const bool peeks = mpx_ui_shelves(ui, &app->shelves[shelf], next, true);
+  mpx_ui_rail(ui);
+  mpx_ui_hints(ui, hints, 3u);
+  if (!peeks && next != NULL)
+    mpx_ui_below(ui, next->list.heading);
 }
 
 void mpx_page_item_render(MpxUi *ui) {
@@ -207,68 +226,55 @@ void mpx_page_item_render(MpxUi *ui) {
   const MpxCatalogItem *item = &app->item;
   const MpxDetail *detail = &app->detail;
   mpx_ui_ambient(ui, true);
-  if (item->type == MPX_ITEM_PERSON && app->shelf_count == 0u) {
-    char text[MPX_APP_NAME_MAX + MPX_APP_TITLE_MAX + 32];
-    snprintf(text, sizeof(text), "%s has nothing with %s in it.",
-             app->server_name[0] != '\0' ? app->server_name : "This server",
-             item->title);
-    mpx_ui_empty(ui, item->title, text);
-    mpx_ui_rail(ui);
-    mpx_ui_hints(ui, hints + 2, 1u);
+  if (item->type == MPX_ITEM_PERSON) {
+    render_person(ui);
     return;
   }
-  const int16_t y = actions_y(ui);
-  const int16_t line = mpx_ui_line(ui->font.body);
-  char credit[128] = "";
-  mpx_join_text(credit, sizeof(credit), detail->ratings);
-  mpx_join_text(credit, sizeof(credit), detail->director);
-  if (detail->ratings[0] != '\0' &&
-      mpx_ui_width(ui, credit, ui->font.body) > ui->copy_w)
-    mpx_copy_text(credit, sizeof(credit), detail->ratings);
-  /* The credits line keeps its place above the actions; the title block takes
-   * what is left. It starts where Home's does, so opening a title from there
-   * leaves the name where it was. */
-  const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
-  int16_t top = ui->top;
-  const int16_t end = credit[0] != '\0' ? credit_y : y;
-  const int16_t name = mpx_ui_has_logo(ui, item)
-                           ? (int16_t)(ui->logo_h + mpx_ui_px(ui, 20))
-                           : mpx_ui_line(ui->font.display);
-  const int lines =
-      (end - top - name - line -
-       (ui->sd ? 2 : 4 + line / 4)) /
-      line;
-  /* An artist without a text has the name right above the buttons. */
-  if (item->type == MPX_ITEM_ARTIST && item->summary[0] == '\0' &&
-      credit[0] == '\0')
-    top = (int16_t)((y - name - line -
-                     (item->metadata[0] != '\0' ? line : 0)) &
-                    ~1);
-  if (item->type == MPX_ITEM_PERSON)
-    top = (int16_t)((ui->shelf_y - name - mpx_ui_px(ui, 20)) & ~1);
+  const size_t shelf = app->row > 0u ? app->row - 1u : 0u;
+  /* SD has fewer lines to move, and keeps the actions over the shelf. */
+  const bool acts = ui->sd || app->row == 0u;
+  const int16_t line = mpx_ui_line(ui->font.caption);
+  int16_t y = ui->shelf_y;
+  if (acts)
+    y = actions_y(ui, shelf < app->shelf_count ? &app->shelves[shelf] : NULL);
+  const char *credit = detail->director;
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
-  (void)mpx_ui_title_block(ui, item, top, lines > 3 ? 3 : lines);
-  ui->genres = NULL;
-  mpx_ui_text(ui, (MpxRect){ui->x, credit_y, ui->copy_w, line}, credit,
-              MPX_COLOR_TEXT_TERTIARY_RGBA8, ui->font.body, MPX_ALIGN_LEFT);
-  ui->row = 0;
-  int16_t x = mpx_ui_actions(ui, item, y, app->row == 0u);
-  if (!ui->sd)
-    x = (int16_t)(actions_end(ui, item) + mpx_ui_px(ui, 32));
-  render_tracks(ui, x, y);
-  size_t shelf = app->row > 0u ? app->row - 1u : 0u;
+  ui->score = detail->score[0] != '\0' ? detail->score : NULL;
+  int lines = 3;
+  /* On SD the credits line keeps its place above the actions, and the title block
+   * takes what is left. */
+  const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
+  if (ui->sd) {
+    lines = ((credit[0] != '\0' ? credit_y : y) - ui->page_y -
+             mpx_ui_line(ui->font.display) - line - 2) /
+            line;
+    lines = lines > 3 ? 3 : lines;
+  }
+  const int16_t under = mpx_ui_title_block(ui, item, ui->page_y, lines);
+  ui->genres = ui->score = NULL;
+  const int16_t at = ui->sd ? credit_y : (int16_t)((under + mpx_ui_px(ui, 10)) & ~1);
+  if (at + line <= y)
+    mpx_ui_text(ui, (MpxRect){ui->x, at, ui->copy_w, line}, credit,
+                MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, MPX_ALIGN_LEFT);
+  if (acts) {
+    ui->row = 0;
+    const int16_t x = mpx_ui_actions(ui, item, y, app->row == 0u);
+    const MpxTracks tracks = mpx_app_tracks(app);
+    const char *facts[3] = {
+        detail->picture, tracks.audio != NULL ? tracks.audio->label : NULL,
+        tracks.subtitle != NULL ? tracks.subtitle->label : NULL};
+    render_tracks(ui, facts, x, y);
+  }
   ui->row = (int16_t)(shelf + 1u);
-  const bool peeks =
-      shelf < app->shelf_count &&
-      mpx_ui_shelves(
-          ui, &app->shelves[shelf],
-          shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u] : NULL,
-          app->row > 0u);
+  MpxShelf *next =
+      shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u] : NULL;
+  const bool peeks = shelf < app->shelf_count &&
+                     mpx_ui_shelves(ui, &app->shelves[shelf], next, app->row > 0u);
   mpx_ui_rail(ui);
   mpx_ui_hints(ui, hints, 3u);
   /* The first shelf is already in view under the actions. */
-  if (!peeks && app->row > 0u && app->row < app->shelf_count)
-    mpx_ui_below(ui, app->shelves[app->row].list.heading);
+  if (!peeks && app->row > 0u && next != NULL)
+    mpx_ui_below(ui, next->list.heading);
 }
 
 /* ---- Season --------------------------------------------------------------- */
@@ -381,13 +387,17 @@ void mpx_page_season_render(MpxUi *ui) {
     ui->row = SEASON_EPISODES;
     /* The selected tab names the season. SD gives that line to the summary. */
     ui->unnamed = ui->sd;
+    if (episodes->list.load == MPX_LOAD_READY)
+      snprintf(episodes->list.heading, sizeof(episodes->list.heading), "%u episode%s",
+               (unsigned)episodes->list.total, episodes->list.total == 1u ? "" : "s");
     mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
                  ui->shelf_y, app->row == SEASON_EPISODES);
     ui->unnamed = false;
     if (episode != NULL) {
       MpxRect still = mpx_ui_tile_size(ui, MPX_SHAPE_STILL);
-      int16_t y = (int16_t)((ui->tile_y + still.h + ui->rim + ui->lift +
-                             mpx_ui_px(ui, 24)) &
+      int16_t y = (int16_t)((ui->tile_y + still.h +
+                             (ui->sd ? ui->rim + ui->lift : 0) +
+                             mpx_ui_px(ui, ui->sd ? 24 : 40)) &
                             ~1);
       int16_t last = (int16_t)((ui->floor - ui->action) & ~1);
       ui->row = SEASON_ACTIONS;
