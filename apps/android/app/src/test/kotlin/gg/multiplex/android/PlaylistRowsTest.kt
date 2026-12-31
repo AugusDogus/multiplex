@@ -5,6 +5,7 @@ import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.plateFor
 import gg.multiplex.android.ui.screens.LocalCopy
 import gg.multiplex.android.ui.screens.canArrange
+import gg.multiplex.android.ui.screens.contentsLine
 import gg.multiplex.android.ui.screens.isFilmList
 import gg.multiplex.android.ui.screens.linesWith
 import gg.multiplex.android.ui.screens.rowLine
@@ -15,6 +16,7 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.PlexError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +40,18 @@ class PlaylistRowsTest {
     fun `under its own name an episode has its show and number, a film its year`() {
         assertEquals(listOf("Silo · S1 · E1", "1995"), listOf(episode, film).map(::rowLine))
         assertEquals("a song says who it is by", "The Oscillators", rowLine(song.copy(grandparentTitle = "The Oscillators")))
+    }
+
+    @Test
+    fun `a playlist and a collection say how much is in them and how long it takes, once that is known`() {
+        val hour = film.copy(duration = 3_600_000)
+        assertEquals("2 items · 1h 40m", contentsLine(ItemDetails(playlist, listOf(hour, episode.copy(duration = 2_400_000)))))
+        assertEquals("2 songs · 8m", contentsLine(ItemDetails(playlist, listOf(song, song).map { it.copy(duration = 240_000) })))
+        assertNull("not here yet", contentsLine(ItemDetails(playlist)))
+        assertNull("an album has a heading of its own", contentsLine(ItemDetails(playlist.copy(type = "album"), listOf(song))))
+        val collection = playlist.copy(type = "collection")
+        assertEquals("1 item · 1h", contentsLine(ItemDetails(collection, listOf(hour))))
+        assertEquals("a show gives the length of an episode", "2 items", contentsLine(ItemDetails(collection, listOf(hour, hour.copy(type = "show")))))
     }
 
     @Test

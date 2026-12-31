@@ -34,10 +34,13 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: on a tablet, pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.
 - Web: a page that has nothing to show while your server does not answer says so in its middle, with Try Again.
 - Android phones and tablets: a playlist of films or episodes is a list with small pictures, how long each title is and how far you are. Drag a title by its handle to another place, or remove it from its menu. A playlist that fills itself stays as it is.
+- Android phones and TV: a playlist and a collection say under their title how much is in them and how long it takes, and phones no longer say it twice.
+- Android phones and TV: the mosaic of posters behind a playlist, or behind a library without a picture of its own, is a soft blur, so the title over it can be read.
 - Android TV: a playlist of films or episodes shows small pictures, lengths and how far you are too. Long playlists and albums scroll by whole rows, and end on a full page.
 - Android phones and tablets: every channel in the TV guide has a logo large enough to recognize, in a box of one size. A dark logo gets a light box. Android TV shows them the same way.
 - Android TV: the picture of the selected title, collection, playlist, category or library stands behind the page everywhere, also in All Libraries, Downloads, Search and the music player.
 - Android phones and TV: a finished download shows the size of its file. One that is under way or has failed is a poster too, with how far it is, Cancel and Try Again. Offline Downloads shows posters instead of a list.
+- Android TV: the letters beside a library have a dark ground of their own, so they can be read over a light picture.
 - Android tablets: pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.
 - Android phones and tablets: signing in, connecting and a server that does not answer at the start are a card with the logo.
 - Android phones and TV: a page that has nothing to show while your server does not answer says so in its middle, with Try Again.

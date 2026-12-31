@@ -179,7 +179,7 @@ private const val SAMPLE_HEIGHT = 18
 @Composable
 internal fun TvBackdrop(stage: TvStage?) {
     val server = stage?.server?.let { LocalKnownServers.current[it.machineIdentifier] ?: it }
-    TvBackdrop { width, height -> stage?.art?.let { path -> server?.let { LibraryClient.imageUrl(it, path, width, height) } } }
+    TvBackdrop { width, height -> stage?.art?.let { path -> server?.let { LibraryClient.backdropUrl(it, path, width, height) } } }
 }
 
 /** [picture] gives the address of the artwork for a size in pixels. A page with text over the artwork has it [dimmed]. */

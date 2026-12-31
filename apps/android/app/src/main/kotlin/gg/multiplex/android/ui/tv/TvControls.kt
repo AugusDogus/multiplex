@@ -150,7 +150,7 @@ internal fun TvTabs(tabs: List<TvTab>, selected: String, onSelect: (String) -> U
     Row(
         modifier
             .widthIn(max = Multiplex.viewport.width - Tv.inset - Tv.safeX)
-            .background(palette.surface1.copy(alpha = TAB_PILL_ALPHA), CircleShape)
+            .background(palette.surface1.copy(alpha = PILL_ALPHA), CircleShape)
             .horizontalScroll(rememberScrollState())
             .padding(pad),
         horizontalArrangement = Arrangement.spacedBy(pad),
@@ -173,7 +173,8 @@ internal fun TvTabs(tabs: List<TvTab>, selected: String, onSelect: (String) -> U
     }
 }
 
-private const val TAB_PILL_ALPHA = 0.8f
+/** The ground of tabs and letters, over whatever picture is behind the page. */
+internal const val PILL_ALPHA = 0.8f
 
 /** A line of a side panel or a list. */
 @Composable
