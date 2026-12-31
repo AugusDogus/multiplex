@@ -902,7 +902,7 @@ void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
   const int16_t before = first > 0u ? mark : 0, after = last < count ? mark : 0;
   MpxRect pill = {ui->x, ui->top, (int16_t)(total + before + after + 2 * inset),
                   ui->tab_h};
-  mpx_ui_fill(ui, pill, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xB0u),
+  mpx_ui_fill(ui, pill, mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xE0u),
               (int16_t)(pill.h / 2));
   MpxRect tab = {(int16_t)(pill.x + inset), even(pill.y + inset), before,
                  (int16_t)(pill.h - 2 * inset)};
@@ -967,7 +967,7 @@ int16_t mpx_ui_button(MpxUi *ui, int16_t x, int16_t y, int16_t h,
       focused ? MPX_COLOR_ON_ACCENT_RGBA8 : MPX_COLOR_TEXT_PRIMARY_RGBA8;
   mpx_ui_fill(ui, r,
               focused ? MPX_COLOR_ACCENT_RGBA8
-                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xC0u),
+                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xFFu),
               (int16_t)(h / 2));
   if (marked) {
     MpxRect at = label == NULL ? r : (MpxRect){(int16_t)(x + pad), y, mark, h};
@@ -993,7 +993,7 @@ static void tile_library(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
   const MpxApp *app = ui->app;
   mpx_ui_fill(ui, r,
               focused ? MPX_COLOR_ACCENT_RGBA8
-                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xD0u),
+                      : mpx_ui_surface(ui, MPX_COLOR_SURFACE2_RGBA8, 0xFFu),
               (int16_t)(2 * ui->radius));
   if (item == NULL)
     return;
