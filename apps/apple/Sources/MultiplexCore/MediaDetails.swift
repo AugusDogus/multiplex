@@ -111,10 +111,10 @@ extension MediaItem {
         art ?? grandparentArt ?? posterPath
     }
 
-    /// `2010`, or `S1 · E1 · Pilot` for an episode, whose show stands above it, then the length unless that
-    /// stands apart, and how much is left.
+    /// `2010`, or `Orbital · S1 · E1` for an episode, whose own title stands above it, then the length unless
+    /// that stands apart, and how much is left.
     public func playlistLine(withLength: Bool) -> String {
-        let own = type == "episode" ? [episodeCode, detailSubtitle] : [year.map(String.init)]
+        let own = type == "episode" ? [grandparentTitle, episodeCode] : [year.map(String.init)]
         return (own + [withLength ? runtimeLabel : nil, timeLeft]).compactMap { $0 }.joined(separator: " · ")
     }
 

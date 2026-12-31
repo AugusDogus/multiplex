@@ -14,25 +14,14 @@ struct TVCuratedPage: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        TVPage(resting: spotlight, isPinned: true) { _ in
-            ScrollView {
-                VStack(alignment: .leading, spacing: theme.gap * 1.5) {
-                    VStack(alignment: .leading, spacing: theme.gap) {
-                        TVTitleBlock(spotlight: spotlight)
-                            .frame(minHeight: TVFrame.shelfTop + TVFrame.gap - TVFrame.inset, alignment: .topLeading)
-                            .padding(.top, TVFrame.inset)
-                        TVListActions(list: PlayList(items.value ?? []), isLoading: items.isLoading) {
-                            if case .playlist = list {
-                                Button("Delete Playlist", systemImage: "trash") { confirmingDelete = true }
-                            }
-                        }
-                    }
-                    .padding(.leading, TVFrame.inset)
-                    contents
+        TVTitledPage(spotlight: spotlight) {
+            TVListActions(list: PlayList(items.value ?? []), isLoading: items.isLoading) {
+                if case .playlist = list {
+                    Button("Delete Playlist", systemImage: "trash") { confirmingDelete = true }
                 }
-                .padding(.bottom, TVFrame.inset)
             }
-            .scrollIndicators(.hidden)
+        } content: {
+            contents
         }
         .task(id: app.readings) { await load() }
         .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {

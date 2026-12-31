@@ -11,6 +11,7 @@ public struct TVShell: View {
     @State private var isMusicOpen = false
     /// How far down the notice about the server reaches.
     @State private var noticeBottom: CGFloat = 0
+    @State private var musicBarRoom: CGFloat = 0
     /// The entry that has been open for a moment. The keyboard of the search page comes later than the page, and
     /// the notice would take the focus from it.
     @State private var settledOn: TVDestination?
@@ -36,6 +37,7 @@ public struct TVShell: View {
         }
         .task(id: app.session?.user.thumb) { photo = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb)) }
         .environment(\.serverNoticeBottom, !app.hasServerNotice || isOnKeyboard ? 0 : noticeBottom)
+        .environment(\.musicBarRoom, isMusicShown ? musicBarRoom : 0)
         // Right of the title block, one press up from the first row. On the search page the keyboard is there.
         .overlay(alignment: isOnKeyboard ? .bottom : .topTrailing) {
             ServerNotice()
@@ -50,10 +52,11 @@ public struct TVShell: View {
                 .ignoresSafeArea()
         }
         .overlay(alignment: .bottomTrailing) {
-            if case .music = app.player.presentation {
+            if isMusicShown {
                 MiniPlayer { isMusicOpen = true }
                     .frame(maxWidth: TVFrame.panel)
                     .multiplexGlass(in: Capsule())
+                    .onGeometryChange(for: CGFloat.self) { TVFrame.screenHeight - $0.frame(in: .global).minY } action: { musicBarRoom = $0 }
                     .padding(theme.edgeInset)
                     .focusSection()
             }
@@ -135,6 +138,10 @@ public struct TVShell: View {
 
     private func dismissedPlayer() {
         if case .video = app.player.presentation { app.closePlayer() }
+    }
+
+    private var isMusicShown: Bool {
+        if case .music = app.player.presentation { true } else { false }
     }
 
     private var isOnKeyboard: Bool { app.router.destination == .search && app.router.path(for: .search).isEmpty }

@@ -43,6 +43,8 @@ enum TVFrame {
 extension EnvironmentValues {
     /// How far down the notice about the server reaches on the right; 0 without one.
     @Entry var serverNoticeBottom: CGFloat = 0
+    /// How much of the bottom the small music player takes; 0 without music.
+    @Entry var musicBarRoom: CGFloat = 0
 }
 
 /// What a page's title block and backdrop describe: the focused item, or the page's own.
@@ -88,6 +90,8 @@ final class TVStage {
     @ObservationIgnored var lastFocused: ObjectIdentifier?
     /// The shelf with focus, which its page scrolls into place.
     var shelf: String?
+    /// The row of a list with focus.
+    @ObservationIgnored var row: String?
     /// Every tile on screen answers a new request with `offer`.
     private(set) var focusRequests = 0
     @ObservationIgnored private var offers: [Offer] = []

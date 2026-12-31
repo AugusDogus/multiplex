@@ -43,6 +43,73 @@ struct TVShelfPage<Shelves: View>: View {
     }
 }
 
+/// A page about one thing: its title stays where it is, and all below it scrolls, a shelf at a time into the
+/// place shelves have on every page. Nothing gets under the system's sidebar button, or over the picture.
+struct TVTitledPage<Actions: View, Content: View>: View {
+    let spotlight: TVSpotlight
+    var showsCredit = false
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        TVPage(resting: spotlight, isPinned: true) { _ in
+            TVTitleBlock(spotlight: spotlight, showsCredit: showsCredit)
+                .padding(.leading, TVFrame.inset)
+                .padding(.top, TVFrame.inset)
+            TVBelowTitle(actions: actions, content: content)
+        }
+    }
+}
+
+private struct TVBelowTitle<Actions: View, Content: View>: View {
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let content: () -> Content
+    @FocusState private var isOnActions: Bool
+    @Environment(TVStage.self) private var stage: TVStage?
+    @Environment(\.musicBarRoom) private var musicBarRoom
+    @Environment(\.multiplexTheme) private var theme
+
+    private static var top: String { "top" }
+
+    var body: some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                VStack(alignment: .leading, spacing: theme.gap * 1.5) {
+                    actions()
+                        .padding(.horizontal, TVFrame.inset)
+                        .focused($isOnActions)
+                        // Its lift, and air under the title.
+                        .padding(.top, theme.gap * 2)
+                        .id(Self.top)
+                    content()
+                }
+                // The last shelf also scrolls all the way up.
+                .padding(.bottom, TVFrame.poster)
+            }
+            .scrollIndicators(.hidden)
+            // Whatever has focus rests above the small music player.
+            .contentMargins(.bottom, musicBarRoom, for: .scrollContent)
+            .modifier(HoldsShelfInPlace(scroller: scroller))
+            .onChange(of: isOnActions) { _, now in if now { stage?.shelf = Self.top } }
+            .onChange(of: musicBarRoom) {
+                if let row = stage?.row { withAnimation { scroller.scrollTo(row, anchor: .center) } }
+            }
+            .contentMargins(.top, edge, for: .scrollContent)
+            .frame(width: TVFrame.screenWidth, height: TVFrame.screenHeight - TVFrame.shelfTop + edge)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: edge)
+                    Color.black
+                }
+            }
+        }
+        .offset(y: TVFrame.shelfTop - edge)
+    }
+
+    /// Where what scrolls away fades, just above the place of a shelf.
+    private var edge: CGFloat { theme.gap / 2 }
+}
+
 /// Keeps the shelf with focus where the first one starts, also when a shelf appears above it.
 private struct HoldsShelfInPlace: ViewModifier {
     let scroller: ScrollViewProxy

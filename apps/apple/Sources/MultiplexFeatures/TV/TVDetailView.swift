@@ -26,45 +26,27 @@ struct TVDetailView: View {
     }
 
     private static let maxCast = 18
-    /// The actions sit right above the first shelf's place, so the top of the next row shows.
-    private static let headerHeight = TVFrame.shelfTop + TVFrame.gap
 
     private var shown: MediaItem { app.placed(full ?? item) }
 
     var body: some View {
-        let spotlight = app.spotlight(for: shown)
-        TVPage(resting: spotlight, isPinned: true) { _ in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: theme.gap * 1.5) {
-                    header(spotlight)
-                    contents
-                }
-                .padding(.bottom, TVFrame.inset)
-            }
-            .scrollIndicators(.hidden)
-        }
+        TVTitledPage(spotlight: app.spotlight(for: shown), showsCredit: true) { actions } content: { contents }
         .task(id: LoadKey(ratingKey: item.ratingKey, revision: app.readings)) { await load() }
         // It opens with what its tile knew, which is not all of it.
         .gap(full == nil)
     }
 
-    private func header(_ spotlight: TVSpotlight) -> some View {
-        VStack(alignment: .leading, spacing: theme.gap) {
-            TVTitleBlock(spotlight: spotlight, showsCredit: true)
-                .frame(minHeight: Self.headerHeight - TVFrame.inset, alignment: .topLeading)
-                .padding(.top, TVFrame.inset)
-            if ["artist", "album"].contains(item.type) {
-                TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading)
-            } else if item.type != "photoalbum" {
-                HStack(spacing: theme.gap) {
-                    TVItemActions(item: shown, target: target)
-                    Spacer(minLength: 0)
-                    technicalFacts
-                }
-                .focusSection()
+    @ViewBuilder private var actions: some View {
+        if ["artist", "album"].contains(item.type) {
+            TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading)
+        } else if item.type != "photoalbum" {
+            HStack(spacing: theme.gap) {
+                TVItemActions(item: shown, target: target)
+                Spacer(minLength: 0)
+                technicalFacts
             }
+            .focusSection()
         }
-        .padding(.horizontal, TVFrame.inset)
     }
 
     private var technicalFacts: some View {
@@ -175,6 +157,8 @@ struct TVTrackList: View {
     let tracks: [MediaItem]
     /// A playlist has songs by anybody, and numbers of its own.
     var isPlaylist = false
+    @FocusState private var focused: Int?
+    @Environment(TVStage.self) private var stage: TVStage?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -203,14 +187,18 @@ struct TVTrackList: View {
                 }
                 .buttonStyle(TVRowStyle())
                 .modifier(OffersFocus())
+                .focused($focused, equals: offset)
                 .contextMenu { MediaItemMenu(app: app, item: track) }
+                .id(Self.row(offset))
             }
         }
-        // Leaves the right side to the picture and, once something plays, to its controls.
-        .frame(width: TVFrame.copyWidth + TVFrame.poster / 2)
-        .padding(.leading, TVFrame.inset - theme.gap * 0.75)
+        // The words stand on the page's margins, and the ground of the focused row reaches past them.
+        .padding(.horizontal, TVFrame.inset - theme.gap * 0.75)
         .focusSection()
+        .onChange(of: focused) { _, now in stage?.row = now.map(Self.row) }
     }
+
+    private static func row(_ offset: Int) -> String { "row \(offset)" }
 
     @ViewBuilder private func names(of song: MediaItem) -> some View {
         Text(song.title).font(theme.font(.caption).weight(.semibold))
@@ -231,7 +219,7 @@ private struct TVFilmLabel: View {
         PlaylistPicture(item: item, poster: TVFrame.menuItem, still: TVFrame.menuItem * 2, hasStills: hasStills)
             .padding(.vertical, theme.gap / 4)
         VStack(alignment: .leading, spacing: 0) {
-            Text(item.detailTitle).font(theme.font(.caption).weight(.semibold))
+            Text(item.title).font(theme.font(.caption).weight(.semibold))
             HStack(spacing: theme.gap / 4) {
                 Text(item.playlistLine(withLength: false))
                 if item.isWatched {

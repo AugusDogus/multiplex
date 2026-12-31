@@ -381,7 +381,7 @@ struct PlaylistTests {
         #expect(film.playlistLine(withLength: false) == "2010 · 10m left")
         #expect(film.downloadLine(byteCount: 147_000_000).hasPrefix("2010 · 147"))
         let episode = try item(#"{"ratingKey":"2","key":"/2","type":"episode","title":"Pilot","grandparentTitle":"Orbit","parentIndex":1,"index":2,"year":2024,"duration":60000}"#)
-        #expect(episode.playlistLine(withLength: true) == "S1 · E2 · Pilot · 1m")
+        #expect(episode.playlistLine(withLength: true) == "Orbit · S1 · E2 · 1m")
         #expect(episode.downloadLine(byteCount: 5_000_000).hasPrefix("S1 · E2 · 5"))
         let bare = try item(#"{"ratingKey":"3","key":"/3","type":"movie","title":"Bare"}"#)
         #expect(bare.playlistLine(withLength: true).isEmpty)
