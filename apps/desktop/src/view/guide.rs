@@ -2,26 +2,28 @@
 use gstreamer::glib;
 use mpx_core_rs::GuideWindow;
 use mpx_protocol::{EpgAiring, LiveTvChannel, MediaItem};
-use mpx_tokens::{Rgba8, TypeRole};
-use rune::{El, col, el, icon, row, text};
+use mpx_tokens::TypeRole;
+use rune::{El, SurfaceFit, col, el, icon, row, text};
 
 use super::{
     ART, a, awaited, browse, c,
-    controls::{Art, Tone, art_box, button, card_shadow},
+    controls::{Art, Tone, button, card_shadow},
     font,
     icons::*,
     note, server_skeleton, spinner,
 };
 use crate::{
-    artwork::{ArtSlot, ArtSource},
+    artwork::{ArtSlot, ArtSource, Ink},
     state::{DesktopState, GUIDE_HOURS},
     tokens::{self, palette as p, space, veil},
 };
 
-const CHANNEL_W: f32 = space::XL * 8.0;
+const CHANNEL_W: f32 = space::XL * 10.0;
 const ROW_H: f32 = space::XL * 2.0 + space::LG;
 const HEADER_H: f32 = space::XL + space::SM;
-const LOGO: f32 = space::XL + space::LG;
+/// Every channel's logo has a box of this size, whatever its own shape.
+const LOGO_W: f32 = space::XL * 3.0;
+const LOGO_H: f32 = space::XL * 2.0;
 /// Programs narrower than this share of the grid have no room to be seen or pressed.
 const MIN_SPAN: f32 = 0.003;
 
@@ -34,11 +36,6 @@ fn local(at: u64) -> Option<glib::DateTime> {
 fn clock(at: u64) -> String {
     let time = local(at).and_then(|time| time.format("%-I:%M %p").ok());
     time.map(Into::into).unwrap_or_default()
-}
-
-fn program_tint(channel: usize, program: usize) -> Rgba8 {
-    let tints = [ART.host, ART.sync_active, ART.live, ART.warning];
-    tints[(channel + program) % tints.len()]
 }
 
 pub(super) fn page(s: &DesktopState, width: f32) -> El {
@@ -118,20 +115,19 @@ fn grid(
             ),
         )
         .children(channels.iter().map(|channel| channel_button(s, channel)));
-    let lineup =
-        col()
-            .w(track)
-            .pb(space::XS)
-            .child(hours)
-            .children(channels.iter().enumerate().map(|(i, channel)| {
-                let airings = s
-                    .guide
-                    .iter()
-                    .filter(|airing| airing.channel_key == channel.channel_key);
-                let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
-                let now_x = window.now(now).map(|at| at * track);
-                programs(i, channel, airings, window, track, now_x, tuning)
-            }));
+    let lineup = col()
+        .w(track)
+        .pb(space::XS)
+        .child(hours)
+        .children(channels.iter().map(|channel| {
+            let airings = s
+                .guide
+                .iter()
+                .filter(|airing| airing.channel_key == channel.channel_key);
+            let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
+            let now_x = window.now(now).map(|at| at * track);
+            programs(channel, airings, window, track, now_x, tuning)
+        }));
     let mut guide = row()
         .key("guide-grid")
         .role("grid")
@@ -189,19 +185,30 @@ fn channel_button(s: &DesktopState, channel: &LiveTvChannel) -> El {
             ArtSource::Server,
         )
     });
+    let ground = match s.art.ink(&channel.channel_key, ArtSlot::Tile) {
+        Some(Ink::Dark) => ART.text_primary,
+        Some(Ink::Light) => ART.surface3,
+        None => p().surface3,
+    };
+    let plate = el()
+        .size(LOGO_W, LOGO_H)
+        .radius(space::XS)
+        .center()
+        .fill(c(ground));
     let logo = match logo {
-        Some(art @ Art::Image(_)) => art_box(&art, LOGO, LOGO).radius(space::XS),
-        _ => el()
-            .size(LOGO, LOGO)
-            .radius(space::XS)
-            .center()
-            .fill(c(p().surface3))
-            .child(
-                text(channel.number.clone())
-                    .font(font(TypeRole::Caption, 300.0))
-                    .color(c(p().text_secondary))
-                    .truncate(),
-            ),
+        Some(Art::Image(pixels)) => plate
+            .padding(space::XS)
+            .child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit)),
+        _ => plate.px(space::XS).child(
+            text(if channel.call_sign.is_empty() {
+                channel.number.clone()
+            } else {
+                channel.call_sign.clone()
+            })
+            .font(font(TypeRole::Caption, 300.0))
+            .color(c(p().text_secondary))
+            .truncate(),
+        ),
     };
     let key = channel.channel_key.clone();
     row()
@@ -240,7 +247,6 @@ fn channel_button(s: &DesktopState, channel: &LiveTvChannel) -> El {
 }
 
 fn programs<'a>(
-    row_index: usize,
     channel: &LiveTvChannel,
     airings: impl Iterator<Item = &'a EpgAiring>,
     window: GuideWindow,
@@ -266,8 +272,7 @@ fn programs<'a>(
         );
     }
     lane.children(now_x.map(|x| now_line(x, 0.0)))
-        .children(shown.into_iter().enumerate().map(|(i, (airing, span))| {
-            let ink = c(ART.text_primary);
+        .children(shown.into_iter().map(|(airing, span)| {
             let code = airing
                 .season_number
                 .zip(airing.episode_number)
@@ -288,11 +293,17 @@ fn programs<'a>(
             .collect::<Vec<_>>()
             .join(", ");
             let key = channel.channel_key.clone();
-            let tint = program_tint(row_index, i);
             let gap = space::LINE * 2.0;
             let left = span.left * track + gap;
             let w = (span.width * track - gap * 2.0).max(gap);
             let now = now_x.map(|x| x - left).filter(|x| (0.0..w).contains(x));
+            // What is on now stands out from what comes later.
+            let (ink, rest, hover) = if now.is_some() {
+                (p().text_primary, veil::RAISED, veil::TRACK)
+            } else {
+                (p().text_secondary, veil::FAINT, veil::SOFT)
+            };
+            let ink = c(ink);
             col()
                 .key(format!("airing-{}", airing.airing_id))
                 .role("button")
@@ -306,9 +317,9 @@ fn programs<'a>(
                 .clip_rounded(space::XS)
                 .radius(space::XS)
                 .padding(space::SM)
-                // The tint sits over black, so white text reads on it in either appearance.
-                .fill(tokens::mix(ART.canvas, tint, veil::GLASS))
-                .hover_fill(tokens::mix(ART.canvas, tint, veil::SCRIM))
+                // Solid, so that the line behind does not strike through the title.
+                .fill(tokens::mix(p().surface1, p().text_primary, rest))
+                .hover_fill(tokens::mix(p().surface1, p().text_primary, hover))
                 // It starts below the title, which it would strike through.
                 .children(now.map(|x| now_line(x, WORDS_H)))
                 .child(

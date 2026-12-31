@@ -1,9 +1,9 @@
 //! Taking in what the worker reports, a connected server's catalog first.
 use super::{
-    Cinema, DesktopState, Downloads, FocusTarget, LibraryPivot, LibraryTab, LibraryView, Menu,
-    Mode, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer, TransportControl,
-    WatchTogetherState, browse::hubs_unread, library_rank, media_item_duration_ms,
-    sign_in::HAS_TO_WAIT,
+    Cinema, DesktopState, Downloads, Failed, FocusTarget, LibraryPivot, LibraryTab, LibraryView,
+    Menu, Mode, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer,
+    TransportControl, WatchTogetherState, browse::hubs_unread, library_rank,
+    media_item_duration_ms, sign_in::HAS_TO_WAIT,
 };
 use crate::{
     catalog::Catalog,
@@ -143,7 +143,7 @@ impl DesktopState {
                         self.art.extend(art);
                     }
                 }
-                Update::Downloads(scope, rows) => {
+                Update::Downloads(scope, rows, posters) => {
                     if self.downloads.scope.as_ref() != Some(&scope) {
                         if self.is_offline() {
                             self.close_local();
@@ -151,14 +151,16 @@ impl DesktopState {
                         self.downloads = Downloads {
                             scope: Some(scope),
                             rows,
+                            posters,
                             ..Default::default()
                         };
                     }
                 }
-                Update::Progress(scope, title, step, control) => {
+                Update::Progress(scope, wanted, step, control) => {
                     if self.downloads.scope.as_ref() == Some(&scope) {
+                        self.forget_download(&wanted.key);
                         self.downloads.transfer = Some(Transfer {
-                            title,
+                            wanted,
                             step,
                             control,
                         });
@@ -166,10 +168,21 @@ impl DesktopState {
                 }
                 Update::Downloaded(scope, result) => {
                     if self.downloads.scope.as_ref() == Some(&scope) {
-                        self.downloads.transfer = None;
-                        match result {
-                            Ok(saved) => self.downloads.rows.push(saved),
-                            Err(e) => self.status = e.to_string(),
+                        let transfer = self.downloads.transfer.take();
+                        match (result, transfer) {
+                            (Ok(saved), _) => self.downloads.rows.push(saved),
+                            (Err(e), Some(Transfer { wanted, .. })) if !e.is_canceled() => {
+                                let why = e.to_string();
+                                // Its page says it already.
+                                let is_seen = self.pages.is_empty()
+                                    && self.screen == Screen::Library(LibraryTab::Downloads);
+                                if !is_seen {
+                                    self.status =
+                                        format!("{} was not downloaded. {why}", wanted.title);
+                                }
+                                self.downloads.failed.push(Failed { wanted, why });
+                            }
+                            (Err(e), _) => self.status = e.to_string(),
                         }
                     }
                 }

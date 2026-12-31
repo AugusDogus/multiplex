@@ -606,7 +606,41 @@ pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 struct Image {
     pixels: Pixels,
+    ink: Option<Ink>,
     drawn: Cell<u64>,
+}
+
+/// How bright a picture is whose ground can be seen through, such as a channel's logo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ink {
+    Dark,
+    Light,
+}
+
+impl Ink {
+    /// `None` for a picture that brings its own ground.
+    fn of(rgba: &[u8]) -> Option<Self> {
+        let (mut drawn, mut light) = (0_u64, 0_u64);
+        let mut count = 0_u64;
+        for px in rgba.as_chunks::<4>().0 {
+            count += 1;
+            if px[3] >= 128 {
+                drawn += 1;
+                // Rec. 709 weights, in 1/256.
+                light +=
+                    (u64::from(px[0]) * 54 + u64::from(px[1]) * 183 + u64::from(px[2]) * 19) / 256;
+            }
+        }
+        // Rounded corners alone do not count as see-through.
+        if drawn == 0 || drawn * 10 > count * 9 {
+            return None;
+        }
+        Some(if light / drawn < 96 {
+            Self::Dark
+        } else {
+            Self::Light
+        })
+    }
 }
 
 impl Image {
@@ -644,11 +678,12 @@ impl ArtworkCache {
             return false;
         };
         let rgba = decoded.into_rgba8();
+        let ink = Ink::of(&rgba);
         let pixels = Pixels::from_rgba(rgba.width(), rgba.height(), rgba.into_raw());
         let drawn = Cell::new(self.clock.get());
         self.images
             .borrow_mut()
-            .insert((item_key.to_owned(), slot), Image { pixels, drawn });
+            .insert((item_key.to_owned(), slot), Image { pixels, ink, drawn });
         true
     }
 
@@ -734,6 +769,9 @@ impl ArtworkCache {
         self.clock.set(self.clock.get() + 1);
         image.drawn.set(self.clock.get());
         Some(image.pixels.clone())
+    }
+    pub(crate) fn ink(&self, key: &str, slot: ArtSlot) -> Option<Ink> {
+        self.images.borrow().get(&(key.to_owned(), slot))?.ink
     }
     pub(crate) fn extend(&self, other: Self) {
         let arrived = other.images.into_inner();
@@ -888,6 +926,16 @@ pub(crate) fn discover_key(id: &str) -> String {
     format!("discover:{id}")
 }
 
+pub(crate) fn from_server(
+    session: &Session,
+    kind: MediaKind,
+    slot: ArtSlot,
+    path: &str,
+) -> crate::net::Result<Vec<u8>> {
+    let (w, h) = Artwork::fetch_size(slot, kind);
+    session.fetch_image(path, w, h, kind == MediaKind::LiveTv)
+}
+
 /// Loads a few images at a time. Failures keep their icon until they are asked for again.
 pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache {
     let mut failed = HashMap::new();
@@ -896,16 +944,16 @@ pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache 
             .iter()
             .map(|r| {
                 let download = scope.spawn(move || {
-                    let (w, h) = Artwork::fetch_size(r.slot, r.kind);
+                    let server = |session: &Session| from_server(session, r.kind, r.slot, &r.path);
                     match &r.source {
-                        ArtSource::Server => session.fetch_image(&r.path, w, h),
-                        ArtSource::Machine(machine) => session
-                            .switched(
+                        ArtSource::Server => server(session),
+                        ArtSource::Machine(machine) => server(
+                            &session.switched(
                                 session
                                     .server_index(machine)
                                     .ok_or(crate::net::Error::Discovery)?,
-                            )?
-                            .fetch_image(&r.path, w, h),
+                            )?,
+                        ),
                         ArtSource::Public => session.fetch_public_image(&r.path),
                     }
                 });
@@ -935,11 +983,10 @@ fn fetch_batch(session: &Session, requests: &[(&str, MediaKind, ArtSlot, &String
             let downloads: Vec<_> = batch
                 .iter()
                 .map(|&(item, kind, slot, path)| {
-                    let (w, h) = Artwork::fetch_size(slot, kind);
                     (
                         item,
                         slot,
-                        scope.spawn(move || session.fetch_image(path, w, h)),
+                        scope.spawn(move || from_server(session, kind, slot, path)),
                     )
                 })
                 .collect();
@@ -1078,6 +1125,7 @@ mod tests {
         for key in 0..100_u32 {
             let arrived = ArtworkCache::default();
             let image = Image {
+                ink: None,
                 pixels: pixels.clone(),
                 drawn: Cell::new(0),
             };
@@ -1090,6 +1138,16 @@ mod tests {
         let kept = cache.images.borrow().len();
         assert!(kept * 1920 * 1080 * 4 <= 256 << 20, "{kept} backdrops kept");
         assert!(cache.loaded("99", ArtSlot::Backdrop).is_some());
+    }
+
+    #[test]
+    fn a_logo_says_which_ground_it_needs() {
+        let logo = |ink: [u8; 4]| [ink, [0; 4], [0; 4], [0; 4]].concat();
+        assert_eq!(Ink::of(&logo([10, 10, 40, 255])), Some(Ink::Dark));
+        assert_eq!(Ink::of(&logo([250, 250, 250, 255])), Some(Ink::Light));
+        // A square with its own ground, and one that nothing is drawn in.
+        assert_eq!(Ink::of(&[10, 10, 40, 255].repeat(4)), None);
+        assert_eq!(Ink::of(&[0; 16]), None);
     }
 
     #[test]

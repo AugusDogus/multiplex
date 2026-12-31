@@ -166,3 +166,58 @@ fn the_volume_set_on_a_download_reaches_the_next_stream() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_download_that_failed_keeps_its_poster_and_can_be_tried_again() -> TestResult {
+    use crate::{
+        downloads::{About, DownloadError, Step, Wanted},
+        net::Error,
+    };
+    let (mut rt, commands, updates) = online()?;
+    let scope = Saved::for_tests("101", "Heat")?.scope;
+    updates.send(Update::Downloads(scope.clone(), vec![], Default::default()))?;
+    rt.state.open_downloads();
+    let begin = |percent| {
+        let wanted = Wanted {
+            key: "101".into(),
+            kind: MediaKind::Movie,
+            title: "Heat".into(),
+            about: About::default(),
+        };
+        let step = Step {
+            percent,
+            is_waiting: false,
+            size: 2 << 30,
+        };
+        Update::Progress(scope.clone(), wanted, step, Control::default())
+    };
+    let end = |error| Update::Downloaded(scope.clone(), Err(Error::Download(error)));
+    updates.send(begin(42))?;
+    rt.frame(0.);
+    rt.frame(0.);
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Downloading Heat, 42% of 2.0 GB"), "{tree}");
+    updates.send(end(DownloadError::Verification))?;
+    rt.frame(0.);
+    rt.frame(0.);
+    assert!(rt.find("download-transfer").is_none() && rt.state.status.is_empty());
+    rt.click("retry-download-0");
+    let mut sent = commands.try_iter();
+    assert!(sent.any(|cmd| matches!(cmd, Command::DownloadAgain(key) if key == "101")));
+    // It is one download, however often it is tried. Canceling it leaves nothing.
+    updates.send(begin(0))?;
+    rt.frame(0.);
+    rt.frame(0.);
+    assert!(rt.state.downloads.failed.is_empty() && rt.find("cancel-download").is_some());
+    updates.send(end(DownloadError::Canceled))?;
+    rt.frame(0.);
+    assert!(rt.state.downloads.failed.is_empty() && rt.state.downloads.transfer.is_none());
+    // Somewhere else in the app, a message says it.
+    rt.state.open_home();
+    rt.state.status.clear();
+    updates.send(begin(1))?;
+    updates.send(end(DownloadError::Verification))?;
+    rt.frame(0.);
+    assert!(rt.state.status.starts_with("Heat was not downloaded."));
+    Ok(())
+}

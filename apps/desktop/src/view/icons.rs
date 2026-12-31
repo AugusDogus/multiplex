@@ -309,6 +309,11 @@ pub(super) static ICON_UPLOAD: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub(super) static ICON_GRIP: Icon = Icon {
+    name: "grip-vertical",
+    view: 24.0,
+    body: r#"<g fill="currentColor"><circle cx="9" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="15" cy="19" r="1.5"/></g>"#,
+};
 pub(super) static ICON_PENCIL: Icon = Icon {
     name: "pencil",
     view: 24.0,

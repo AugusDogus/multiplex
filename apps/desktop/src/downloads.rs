@@ -1,6 +1,8 @@
 //! Only complete, verified direct parts are published. No account tokens,
 //! remote playlists or PMS URLs are saved with the file.
 use crate::{
+    artwork::{ArtSlot, ArtworkCache, take_staged},
+    metadata::Metadata,
     net::{Error, Result, Session},
     places::{Known, Place},
     playback::{PlaybackTelemetry, counts_as_watched, reached},
@@ -83,7 +85,7 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {
 
 mod partial;
 pub(crate) use partial::Partial;
-pub use partial::{Control, Step};
+pub use partial::{Control, Step, Wanted};
 
 const BLOCK: usize = 64 * 1024;
 
@@ -223,16 +225,54 @@ impl Scope {
             if !entry.file_type()?.is_file() || !path.extension().is_some_and(|v| v == "json") {
                 continue;
             }
-            let saved: Saved = serde_json::from_reader(File::open(&path)?)
+            let mut saved: Saved = serde_json::from_reader(File::open(&path)?)
                 .map_err(|_| DownloadError::Verification)?;
             if saved.scope != *self || saved.manifest(dir) != path || !saved.valid_filename() {
                 return Err(DownloadError::Verification);
             }
+            // A video removed by hand still has its row, to delete.
+            saved.size = fs::metadata(dir.join(&saved.file)).map_or(0, |file| file.len());
             rows.push(saved);
         }
         rows.sort_by(|a, b| a.title.cmp(&b.title));
         Ok(rows)
     }
+}
+
+/// What a tile says of a download beside its title. Files from before this was kept have none.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct About {
+    /// The film, or the show an episode is of.
+    pub heading: String,
+    /// The year, or which episode it is.
+    pub detail: Option<String>,
+    /// The key and the path of its poster on the server.
+    pub poster: Option<(String, String)>,
+}
+
+impl About {
+    fn new(item: &mpx_protocol::MediaItem) -> Self {
+        let item = Metadata::from(item);
+        let (key, path) = item.poster();
+        Self {
+            heading: item.heading().to_owned(),
+            detail: item
+                .episode_code()
+                .or_else(|| item.year.map(|year| year.to_string())),
+            poster: path.map(|path| (key.to_owned(), path.to_owned())),
+        }
+    }
+}
+
+/// Posters of downloads, kept beside the videos so that they show without a server.
+pub(crate) fn posters(rows: &[Saved]) -> ArtworkCache {
+    for saved in rows {
+        let file = saved.scope.dir().map(|dir| saved.poster(&dir));
+        if let Some(bytes) = file.ok().and_then(|file| fs::read(file).ok()) {
+            crate::artwork::insert_encoded(&saved.key, ArtSlot::Tile, &bytes);
+        }
+    }
+    take_staged()
 }
 
 // Each rating key has its own atomic manifest so independent transfers and
@@ -253,6 +293,11 @@ pub struct Saved {
     at_ms: Option<u64>,
     #[serde(default)]
     known: Option<Known>,
+    #[serde(default)]
+    pub about: About,
+    /// Bytes on disk, read there.
+    #[serde(skip)]
+    pub size: u64,
 }
 impl Saved {
     #[cfg(test)]
@@ -266,6 +311,9 @@ impl Saved {
     }
     fn manifest(&self, dir: &Path) -> PathBuf {
         dir.join(format!("{}.json", identifier(&[&self.key])))
+    }
+    fn poster(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}.poster", identifier(&[&self.key])))
     }
     fn valid_filename(&self) -> bool {
         self.file
@@ -282,7 +330,7 @@ impl Saved {
     }
     fn delete_in(&self, dir: &Path) -> LocalResult<()> {
         // The video may already be gone, removed by hand. Its row must still go.
-        for path in [dir.join(&self.file), self.manifest(dir)] {
+        for path in [dir.join(&self.file), self.poster(dir), self.manifest(dir)] {
             match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}

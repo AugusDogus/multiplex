@@ -1619,6 +1619,14 @@ impl Session {
         Ok(())
     }
 
+    /// Takes an item out of a playlist. The title itself stays in the library.
+    pub fn remove_playlist_item(&self, key: &str, item: &str) -> Result<()> {
+        validate_key(key)?;
+        validate_key(item)?;
+        self.pms_request("DELETE", &format!("/playlists/{key}/items/{item}"))?;
+        Ok(())
+    }
+
     /// Plex answers with three of each kind unless asked for more, and leaves collections out unless
     /// asked for them.
     pub fn search(&self, query: &str) -> Result<SearchPage> {
@@ -1856,56 +1864,27 @@ fn play_first(children: &[Metadata]) -> Option<Metadata> {
 }
 
 impl PlaybackDetails {
-    /// How long before the end a room offers its next episode, and counts down to it. All apps have
-    /// the same, so that everybody in a room sees it together.
-    const ROOM_COUNTDOWN_MS: u64 = 5_000;
+    /// How long before the end the next title is offered, and counted down to. All apps have the
+    /// same, so that everybody in a room sees it together.
+    pub(crate) const COUNTDOWN_MS: u64 = 5_000;
 
-    /// Whether a room offers the next episode by now: from the credits, or shortly before the end.
-    pub(crate) fn offers_next(&self, t: &crate::playback::PlaybackTelemetry) -> bool {
+    /// Whether the next title is offered by now: from the credits, or shortly before the end.
+    pub(crate) fn is_ending(&self, t: &crate::playback::PlaybackTelemetry) -> bool {
         let credits = self.markers.iter().filter(|m| m.kind == "credits");
         let credits = credits.map(|m| m.start_time_offset).min();
-        self.next.is_some()
-            && t.duration_ms > 0
+        t.duration_ms > 0
             && (t.state == crate::playback::TransportState::Idle
-                || t.position_ms + Self::ROOM_COUNTDOWN_MS >= t.duration_ms
+                || t.position_ms + Self::COUNTDOWN_MS >= t.duration_ms
                 || credits.is_some_and(|start| t.position_ms >= start))
     }
 
-    /// Seconds until a room goes on by itself, in the last ones, and not while it is paused there.
-    pub(crate) fn room_countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
+    /// Seconds until the next title plays by itself: only in the last ones, since a film can go on
+    /// during and after its credits, and not while it is paused there.
+    pub(crate) fn countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
         let left = t.duration_ms.saturating_sub(t.position_ms);
         let counts = t.state == crate::playback::TransportState::Playing
-            && (1..=Self::ROOM_COUNTDOWN_MS).contains(&left);
+            && (1..=Self::COUNTDOWN_MS).contains(&left);
         counts.then(|| left.div_ceil(1000))
-    }
-
-    /// Drive the countdown from the media clock so pausing and seeking also
-    /// pause and reposition Up Next. Without credits use the last ten seconds.
-    pub(crate) fn countdown(&self, t: &crate::playback::PlaybackTelemetry) -> Option<u64> {
-        if t.duration_ms == 0 {
-            return None;
-        }
-        let start = self
-            .markers
-            .iter()
-            .filter(|m| {
-                m.kind == "credits"
-                    && m.start_time_offset < m.end_time_offset
-                    && m.start_time_offset < t.duration_ms
-            })
-            .map(|m| m.start_time_offset)
-            .max()
-            .unwrap_or_else(|| t.duration_ms.saturating_sub(10_000));
-        if t.position_ms < start {
-            return None;
-        }
-        Some(
-            start
-                .saturating_add(10_000)
-                .min(t.duration_ms)
-                .saturating_sub(t.position_ms)
-                .div_ceil(1000),
-        )
     }
 }
 
@@ -1913,6 +1892,39 @@ impl PlaybackDetails {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_next_title_is_offered_from_the_credits_and_counted_down_to_at_the_end()
+    -> serde_json::Result<()> {
+        use crate::playback::{
+            PlaybackBackend,
+            TransportState::{Idle, Paused, Playing},
+        };
+        let credits = serde_json::from_value(json!(
+            {"type": "credits", "startTimeOffset": 90_000, "endTimeOffset": 140_000}
+        ))?;
+        let with_credits = PlaybackDetails {
+            markers: vec![credits],
+            ..Default::default()
+        };
+        let without = PlaybackDetails::default();
+        let mut tel = crate::state::DesktopState::demo().video.telemetry();
+        tel.duration_ms = 140_000;
+        let mut at = |position_ms, state| {
+            (tel.position_ms, tel.state) = (position_ms, state);
+            let shown = [&with_credits, &without].map(|details| details.is_ending(&tel));
+            (shown, without.countdown(&tel))
+        };
+        assert_eq!(at(89_000, Playing), ([false, false], None));
+        // The credits play on: nothing counts yet.
+        assert_eq!(at(95_000, Playing), ([true, false], None));
+        assert_eq!(at(134_999, Playing), ([true, false], None));
+        assert_eq!(at(135_000, Playing), ([true, true], Some(5)));
+        assert_eq!(at(139_500, Playing), ([true, true], Some(1)));
+        assert_eq!(at(137_000, Paused), ([true, true], None));
+        assert_eq!(at(140_000, Idle), ([true, true], None));
+        Ok(())
+    }
 
     #[test]
     fn section_metadata_preserves_folders_and_empty_lists() -> serde_json::Result<()> {

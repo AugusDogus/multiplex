@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     catalog::{Catalog, Collection, Watchlist},
-    live::{Installed, ListSource, Opening, SectionContent, Update},
+    live::{Installed, LibraryCommand, ListSource, Opening, SectionContent, Update},
     servers::ServerLibrary,
 };
 use rune::Key;
@@ -146,7 +146,6 @@ fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() ->
     for words in [
         "Cannot reach Haus",
         "It does not answer.",
-        "What is missing here comes as soon as it is back.",
         "Trying again in 3 s",
         "Choose Server",
     ] {
@@ -198,7 +197,7 @@ fn a_server_that_is_gone_is_said_once_and_its_page_fills_in_when_it_is_back() ->
 }
 
 #[test]
-fn a_page_with_nothing_on_it_keeps_its_placeholder_until_the_server_is_back() -> TestResult {
+fn a_page_with_nothing_on_it_says_in_its_middle_that_the_server_is_gone() -> TestResult {
     let (mut rt, commands, updates) = online()?;
     deliver(&mut rt, &updates, installed(0, 1, None))?;
     let lost = || crate::net::Error::Transport("/library".into());
@@ -228,7 +227,11 @@ fn a_page_with_nothing_on_it_keeps_its_placeholder_until_the_server_is_back() ->
         rt.state.library_pivot = pivot;
         rt.update(|_, _| {});
         rt.frame(0.);
-        assert!(shows(&rt, "Waiting for Haus to show"), "{pivot:?} is blank");
+        let (x, y) = rt.find("gone-title").ok_or("nothing is said")?;
+        let (w, h) = crate::DEFAULT_WINDOW_SIZE;
+        assert!(x > w / 2. && y > h / 3., "{pivot:?} says it at {x}, {y}");
+        assert!(rt.find("gone-again").is_some() && rt.find("library-tabs").is_some());
+        assert!(!shows(&rt, "Waiting for Haus to show"), "{pivot:?}");
         assert!(rt.find("retry-library").is_none());
     }
     let season = Metadata::named(crate::metadata::Kind::Season, "7", "Season 1");
@@ -600,6 +603,75 @@ fn a_playlist_has_the_same_header_and_keeps_its_rows() -> TestResult {
     ] {
         assert!(rt.find(key).is_some(), "{key}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_playlist_of_videos_is_reordered_and_shortened_in_its_list() -> TestResult {
+    let (mut rt, commands, _updates) = online()?;
+    let open = |rt: &mut rune::Runtime<DesktopState>, smart: bool| -> TestResult {
+        let playlist = serde_json::from_value(serde_json::json!({
+            "ratingKey": "31", "playlistType": "video", "title": "Friday", "smart": smart
+        }))?;
+        let items = ["11", "12", "13"].map(|id| {
+            let film = serde_json::json!({
+                "ratingKey": id, "type": "movie", "title": format!("Film {id}"), "year": 1995,
+                "duration": 5_400_000, "viewOffset": 1_800_000, "playlistItemID": id
+            });
+            serde_json::from_value(film)
+        });
+        let items = items.into_iter().collect::<Result<Vec<_>, _>>()?;
+        rt.update(|state, _| {
+            state.show_page(Page::Playlist {
+                playlist,
+                rename: Box::default(),
+                list: Listing::ready(items),
+                landing: None,
+            });
+        });
+        rt.frame(0.);
+        Ok(())
+    };
+    let sent = || -> Vec<_> {
+        let changes = commands.try_iter().filter_map(|cmd| match cmd {
+            Command::Library(_, LibraryCommand::MovePlaylistItem(_, id, after)) => {
+                Some((id, after))
+            }
+            Command::Library(_, LibraryCommand::RemovePlaylistItem(_, id)) => {
+                Some((id, Some("gone".into())))
+            }
+            _ => None,
+        });
+        changes.collect()
+    };
+    let change = |id: &str, after: &str| vec![(id.to_owned(), Some(after.to_owned()))];
+
+    open(&mut rt, false)?;
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Film 11, 1995, 1h 30m, 1h left"), "{tree}");
+    let (x, y) = rt.find("playlist-move-0").ok_or("no handle")?;
+    let (_, below) = rt.find("playlist-item-1").ok_or("no row")?;
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    for step in 1..=8 {
+        rt.pointer_move(x, y + (below + 12. - y) * step as f32 / 8.);
+        rt.frame(0.02);
+    }
+    assert!(rt.find("playlist-landing").is_some());
+    rt.pointer_up(x, below + 12.);
+    rt.frame(0.02);
+    assert!(rt.find("playlist-landing").is_none());
+    assert_eq!(sent(), change("11", "12"));
+    // It opened no title on the way.
+    assert!(matches!(rt.state.page(), Some(Page::Playlist { .. })));
+    rt.click("playlist-remove-0");
+    rt.frame(0.02);
+    assert_eq!(sent(), change("12", "gone"));
+    assert!(rt.find("playlist-item-1").is_some() && rt.find("playlist-item-2").is_none());
+
+    open(&mut rt, true)?;
+    assert!(rt.find("playlist-item-2").is_some());
+    assert!(rt.find("playlist-move-0").is_none() && rt.find("playlist-remove-0").is_none());
     Ok(())
 }
 

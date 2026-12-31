@@ -54,6 +54,8 @@ const TABS_BESIDE_W: f32 = space::XL * 34.0;
 const TABS_AND_FIELD_W: f32 = space::XL * 48.0;
 /// Narrowest page column. A smaller window scrolls its edge out of view instead of overlapping.
 const MIN_PAGE_W: f32 = space::XL * 10.0;
+/// Lines of a message in the middle of a page.
+const MESSAGE_W: f32 = space::XL * 18.0;
 
 const fn kind_icon(kind: MediaKind) -> &'static Icon {
     match kind {
@@ -233,7 +235,11 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
                 .h(space::LINE)
                 .fill(a(p().text_primary, veil::SOFT)),
         )
-        .children(notice::card(s, width))
+        .children(
+            (!notice::fills_page(s))
+                .then(|| notice::card(s, width))
+                .flatten(),
+        )
         .child(page(s, width));
     if player::has_dock(s) {
         inset = inset.child(
@@ -272,6 +278,9 @@ fn page(s: &DesktopState, width: f32) -> El {
     let body = col().key("multiplex-body").w_full().grow(1.0).min_h(0.0);
     // Every page starts this far in, and rows of tiles run past it to the edge.
     let column = width - browse::INSET * 2.0;
+    if notice::fills_page(s) {
+        return body.children(notice::page(s));
+    }
     body.child(match (s.page(), s.screen) {
         (Some(Page::Item(_)), _) => detail::page(s, width),
         (
@@ -286,7 +295,7 @@ fn page(s: &DesktopState, width: f32) -> El {
         (Some(Page::Person { .. }), _) => person::page(s, width),
         (Some(Page::Playlist { .. }), _) => library::playlist_page(s, column),
         (None, Screen::Home) => browse::home(s, width),
-        (None, Screen::Library(LibraryTab::Downloads)) => downloads::page(s),
+        (None, Screen::Library(LibraryTab::Downloads)) => downloads::page(s, width),
         (None, Screen::Library(LibraryTab::Catalog)) if s.is_guide() => guide::page(s, column),
         (None, Screen::Library(LibraryTab::Catalog)) => library::page(s, width),
         (None, Screen::Rooms) => lobby::page(s, column),
@@ -666,6 +675,30 @@ fn note(message: impl Into<String>) -> El {
         .wrap()
         .font(font(TypeRole::Caption, 0.0))
         .color(c(p().text_secondary))
+}
+
+/// [`failure`] of a page that has nothing else to show, in the middle of it.
+fn whole_page_failure(
+    message: &str,
+    key: &'static str,
+    retry: impl Fn(&mut DesktopState) + 'static,
+) -> El {
+    col().w_full().h_full().center().px(browse::INSET).child(
+        col()
+            .role("alert")
+            .label(message.to_owned())
+            .max_w(MESSAGE_W)
+            .items_center()
+            .gap(space::LG)
+            .child(note(message).wrap().align(rune::Align::Center))
+            .child(controls::button(
+                key,
+                "Try Again",
+                Some(&ICON_REFRESH),
+                controls::Tone::Primary,
+                retry,
+            )),
+    )
 }
 
 /// Why something could not be shown, with a button to try again. While the notice over the page says

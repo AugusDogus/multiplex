@@ -10,9 +10,9 @@ use super::{
     controls::{
         Art, art_box, card_shadow, enabled, floating, icon_button, progress_bar, square_button,
     },
-    focus_ring, font, heading,
+    failure, focus_ring, font, heading,
     icons::*,
-    initials, kind_icon, note, server_skeleton, spinner,
+    initials, kind_icon, note, server_skeleton, spinner, whole_page_failure,
 };
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource, Artwork, discover_key},
@@ -23,7 +23,7 @@ use crate::{
 
 /// Poster width, as on Web. Rows show more of them as the window grows.
 pub(super) const POSTER_W: f32 = space::XL * 6.0 + space::LG;
-const GAP: f32 = space::LG;
+pub(super) const GAP: f32 = space::LG;
 /// Space beside a row's first tile, inside the page's own margin.
 pub(super) const INSET: f32 = space::XL + space::SM;
 /// Title and one caption line under a poster.
@@ -318,7 +318,7 @@ pub(super) fn bottom_scrim(height: f32) -> El {
 }
 
 /// Progress near the bottom of a poster, as far from its sides as from its edge.
-fn poster_progress(percent: u8) -> Vec<El> {
+pub(super) fn poster_progress(percent: u8) -> Vec<El> {
     if percent == 0 {
         return vec![];
     }
@@ -747,7 +747,7 @@ fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -
 
 /// Columns of a poster grid on a page `width` points wide, as far apart as on the shelves, and how
 /// wide each is. Together they fill the page, as on Web.
-fn columns(width: f32) -> (usize, f32) {
+pub(super) fn columns(width: f32) -> (usize, f32) {
     let track = width - INSET * 2.0;
     let across = (((track + GAP) / (POSTER_W + GAP)).floor() as usize).max(1);
     let gaps = GAP * (across - 1) as f32;
@@ -839,7 +839,11 @@ pub(super) fn listing(
         Load::Loading => grid_skeleton(s, what, kind, width),
         Load::Ready => note(format!("Nothing in {what} yet.")).px(INSET),
         Load::Failed(_) if s.awaited_server().is_some() => grid_skeleton(s, what, kind, width),
-        Load::Failed(error) => note(error.clone()).px(INSET),
+        Load::Failed(error) => {
+            row()
+                .px(INSET)
+                .child(failure(error, "retry-list", DesktopState::read_again))
+        }
     }
 }
 
@@ -859,7 +863,12 @@ pub(super) fn titles(
         .map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
     });
     let Some(collection) = collection else {
-        return scroller(grid);
+        return match &list.load {
+            Load::Failed(why) if list.items.is_empty() && s.awaited_server().is_none() => {
+                whole_page_failure(why, "retry-list", DesktopState::read_again)
+            }
+            _ => scroller(grid),
+        };
     };
     let header = super::detail::list_hero(s, collection, list, None, vec![], width - INSET * 2.0);
     scroller(

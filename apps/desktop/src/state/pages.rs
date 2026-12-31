@@ -124,6 +124,8 @@ pub enum Page {
         playlist: Playlist,
         rename: Box<rune::TextEdit>,
         list: Listing,
+        /// The gap that a dragged row would land in, counted from the top.
+        landing: Option<usize>,
     },
     Watchlist,
 }
@@ -338,6 +340,7 @@ impl DesktopState {
             playlist,
             rename: Box::default(),
             list,
+            landing: None,
         });
     }
 
@@ -382,7 +385,7 @@ impl DesktopState {
         self.read_again();
     }
 
-    fn read_again(&mut self) {
+    pub(crate) fn read_again(&mut self) {
         match (self.pages.last(), self.screen) {
             (Some(Page::Item(key)), _) => {
                 if let Some(view) = self.item_views.get_mut(key)
@@ -429,6 +432,31 @@ impl DesktopState {
             None => return self.library.has_failures(),
         };
         matches!(load, Some(Load::Failed(_)))
+    }
+
+    /// Whether the page on screen has nothing at all to show, not even what it is about.
+    pub(crate) fn page_is_bare(&self) -> bool {
+        match (self.pages.last(), self.screen) {
+            (
+                Some(Page::Titles {
+                    collection: None,
+                    list,
+                    ..
+                }),
+                _,
+            ) => list.items.is_empty() && self.page_lacks() == Some(true),
+            (Some(_), _) => false,
+            (None, Screen::Library(LibraryTab::Catalog)) if self.is_guide() => {
+                self.live_unread && self.shelves[self.selection.0].items.is_empty()
+            }
+            (None, Screen::Library(LibraryTab::Catalog)) => {
+                self.library_lacks()
+                    && (self.library_pivot != super::LibraryPivot::Library
+                        || self.library.grid.items.is_empty())
+            }
+            (None, Screen::Home) => self.home_rows().is_empty(),
+            (None, _) => false,
+        }
     }
 
     /// Whether something of the page on screen is missing, or `None` for one that is not the server's.
@@ -499,18 +527,64 @@ impl DesktopState {
         self.library_command(LibraryCommand::RenamePlaylist(key, title));
     }
 
-    /// Moves a playlist row one place up or down.
-    pub(crate) fn move_playlist_item(&mut self, index: usize, up: bool) {
+    /// Moves a playlist row into the gap above row `gap`, or below the last one.
+    pub(crate) fn move_playlist_item(&mut self, index: usize, gap: usize) {
         let Some(Page::Playlist { playlist, list, .. }) = self.pages.last_mut() else {
             return;
         };
-        let Some((id, after)) = playlist_move(&list.items, index, up) else {
+        let Some((id, after)) = playlist_move(&list.items, index, gap) else {
             return;
         };
         let key = playlist.rating_key.clone();
-        list.items
-            .swap(index, if up { index - 1 } else { index + 1 });
+        let moved = list.items.remove(index);
+        let place = if gap > index { gap - 1 } else { gap };
+        list.items.insert(place, moved);
         self.library_command(LibraryCommand::MovePlaylistItem(key, id, after));
+    }
+
+    /// Moves a row one place up or down.
+    pub(crate) fn step_playlist_item(&mut self, index: usize, up: bool) {
+        let gap = if up {
+            index.checked_sub(1)
+        } else {
+            Some(index + 2)
+        };
+        if let Some(gap) = gap {
+            self.move_playlist_item(index, gap);
+        }
+    }
+
+    /// Shows where a dragged row would land.
+    pub(crate) fn show_landing(&mut self, gap: Option<usize>) {
+        if let Some(Page::Playlist { landing, .. }) = self.pages.last_mut() {
+            *landing = gap;
+        }
+    }
+
+    /// Lets go of a dragged row. The list may have been read again since it was picked up.
+    pub(crate) fn land_playlist_item(&mut self, id: &str, gap: usize) {
+        self.show_landing(None);
+        let Some(Page::Playlist { list, .. }) = self.pages.last() else {
+            return;
+        };
+        let mut ids = list.items.iter().map(|i| i.playlist_item_id.as_deref());
+        if let Some(index) = ids.position(|known| known == Some(id)) {
+            self.move_playlist_item(index, gap);
+        }
+    }
+
+    pub(crate) fn remove_playlist_item(&mut self, index: usize) {
+        let Some(Page::Playlist { playlist, list, .. }) = self.pages.last_mut() else {
+            return;
+        };
+        let id = list.items.get(index).map(|i| i.playlist_item_id.clone());
+        let Some(id) = id.flatten() else {
+            return;
+        };
+        let key = playlist.rating_key.clone();
+        list.items.remove(index);
+        list.total = list.total.saturating_sub(1);
+        self.library_command(LibraryCommand::RemovePlaylistItem(key, id));
     }
 
     pub(crate) fn open_watchlist(&mut self) {
@@ -830,16 +904,17 @@ impl DesktopState {
     }
 }
 
-/// The playlist item to move, and the one it should follow, for a move of one place.
-fn playlist_move(items: &[Metadata], index: usize, up: bool) -> Option<(String, Option<String>)> {
+/// The playlist item to move, and the one it should follow, to land in the gap above row `gap`.
+fn playlist_move(items: &[Metadata], index: usize, gap: usize) -> Option<(String, Option<String>)> {
     let id = |i: usize| items.get(i)?.playlist_item_id.clone();
     let moved = id(index)?;
-    if up {
-        // Following the item two above puts it one place higher. The second row goes to the top.
-        let above = index.checked_sub(1)?;
-        Some((moved, above.checked_sub(1).and_then(id)))
-    } else {
-        Some((moved, Some(id(index + 1)?)))
+    // The gaps on its two sides are where it is.
+    if gap == index || gap == index + 1 {
+        return None;
+    }
+    match gap.checked_sub(1) {
+        Some(above) => Some((moved, Some(id(above)?))),
+        None => Some((moved, None)),
     }
 }
 
@@ -848,7 +923,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_playlist_row_moves_one_place() {
+    fn a_playlist_row_follows_the_one_above_its_gap() {
         let items: Vec<Metadata> = ["a", "b", "c"]
             .into_iter()
             .map(|id| {
@@ -857,13 +932,15 @@ mod tests {
                 item
             })
             .collect();
-        let step = |index, up| playlist_move(&items, index, up);
+        let to = |index, gap| playlist_move(&items, index, gap);
         let pair = |id: &str, after: Option<&str>| Some((id.to_owned(), after.map(Into::into)));
-        assert_eq!(step(0, true), None);
-        assert_eq!(step(1, true), pair("b", None));
-        assert_eq!(step(2, true), pair("c", Some("a")));
-        assert_eq!(step(0, false), pair("a", Some("b")));
-        assert_eq!(step(2, false), None);
+        assert_eq!(to(1, 0), pair("b", None));
+        assert_eq!(to(2, 1), pair("c", Some("a")));
+        assert_eq!(to(0, 2), pair("a", Some("b")));
+        assert_eq!(to(0, 3), pair("a", Some("c")));
+        for stays in [(0, 0), (0, 1), (2, 2), (2, 3), (2, 4)] {
+            assert_eq!(to(stays.0, stays.1), None);
+        }
     }
 
     #[test]

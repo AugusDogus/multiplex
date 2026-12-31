@@ -314,7 +314,7 @@ impl Worker {
         }
         let is_offered = self.auto_play
             && self.going.shown.card == Card::Offered
-            && (is_over || self.details.offers_next(&tel));
+            && (is_over || self.details.is_ending(&tel));
         if !is_offered {
             return;
         }

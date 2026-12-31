@@ -6,7 +6,7 @@ use crate::{
         Appearances, Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page,
         Person, PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
     },
-    downloads::{Control, Saved, Scope, Step},
+    downloads::{Control, Saved, Scope, Step, Wanted},
     in_window::Setting,
     metadata::Metadata,
     net::{Account, Client, Error, PinnedSource, Result, Room, Session},
@@ -86,6 +86,8 @@ pub(crate) enum LibraryCommand {
     RenamePlaylist(String, String),
     /// Moves an item of a playlist to follow another, or to the top.
     MovePlaylistItem(String, String, Option<String>),
+    /// Takes one item out of a playlist.
+    RemovePlaylistItem(String, String),
     SetWatchlist(String, bool),
     RemoveRecent(String),
 }
@@ -130,6 +132,8 @@ pub(crate) enum Command {
     Faces,
     Invite(String, Vec<crate::net::User>),
     Download(Box<MediaItem>),
+    /// Starts one that failed over, by rating key.
+    DownloadAgain(String),
     Sync(Vec<Saved>),
     Create(Box<MediaItem>, Vec<u64>),
     /// Searches every connected server.
@@ -211,6 +215,7 @@ impl Command {
                 | Self::Create(..)
                 | Self::Join(_)
                 | Self::Download(_)
+                | Self::DownloadAgain(_)
                 | Self::Watched(..)
                 | Self::Library(..)
         )
@@ -269,8 +274,8 @@ pub(crate) enum Update {
     Converted(bool),
     /// Tracks the viewer picked now play.
     Picked(Pick),
-    Downloads(Scope, Vec<Saved>),
-    Progress(Scope, String, Step, Control),
+    Downloads(Scope, Vec<Saved>, ArtworkCache),
+    Progress(Scope, Wanted, Step, Control),
     Downloaded(Scope, Result<Saved>),
     /// A download whose place is settled, and what the server has of the title since.
     Synced(Saved, Option<Known>),

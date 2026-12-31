@@ -1,9 +1,11 @@
 //! Saved titles: the list, the one being fetched, and playing one without a server.
 use super::{Cinema, DesktopState, FocusTarget, LibraryTab, Panel, Screen, TransportControl};
 use crate::{
-    downloads::{Control, Saved, Scope, Step},
+    artwork::ArtworkCache,
+    downloads::{Control, Saved, Scope, Step, Wanted},
     in_window::{InWindowPlayer, LivePlayer},
     live::Command,
+    metadata::{Kind, Metadata},
     playback::{PlaybackBackend, TransportState},
 };
 use mpx_protocol::MediaKind;
@@ -35,17 +37,28 @@ impl Drop for LocalPlayback {
 }
 
 pub struct Transfer {
-    pub title: String,
+    pub wanted: Wanted,
     pub step: Step,
     pub control: Control,
 }
+
+/// One that did not arrive, and why.
+pub struct Failed {
+    pub wanted: Wanted,
+    pub why: String,
+}
+
+type Verified = std::sync::mpsc::Receiver<(Saved, crate::net::Result<url::Url>)>;
 
 #[derive(Default)]
 pub struct Downloads {
     pub(super) scope: Option<Scope>,
     pub rows: Vec<Saved>,
     pub transfer: Option<Transfer>,
-    pub verifying: Option<std::sync::mpsc::Receiver<(Saved, crate::net::Result<url::Url>)>>,
+    pub failed: Vec<Failed>,
+    /// The one that is about to play, by rating key.
+    pub verifying: Option<(String, Verified)>,
+    pub(crate) posters: ArtworkCache,
 }
 
 impl DesktopState {
@@ -66,7 +79,7 @@ impl DesktopState {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.wake.clone();
-        self.downloads.verifying = Some(rx);
+        self.downloads.verifying = Some((saved.key.clone(), rx));
         std::thread::spawn(move || {
             let result = saved.verified().map_err(Into::into);
             if tx.send((saved, result)).is_ok()
@@ -187,7 +200,7 @@ impl DesktopState {
             .downloads
             .verifying
             .as_ref()
-            .and_then(|rx| rx.try_recv().ok())
+            .and_then(|(_, rx)| rx.try_recv().ok())
         {
             self.downloads.verifying = None;
             if self.player.is_none()
@@ -235,6 +248,35 @@ impl DesktopState {
             return changed;
         }
         false
+    }
+
+    /// Opens the page of a saved title, or plays it where there is no page to open.
+    pub(crate) fn open_download(&mut self, key: &str) {
+        let rows = &self.downloads.rows;
+        let Some(saved) = rows.iter().find(|s| s.key == key) else {
+            return;
+        };
+        if self.sign_in.is_some() || !self.is_online() {
+            return self.play_download(key);
+        }
+        let kind = if saved.kind == MediaKind::Tv {
+            Kind::Episode
+        } else {
+            Kind::Movie
+        };
+        let mut item = Metadata::named(kind, &saved.key, &saved.title);
+        item.duration = Some(saved.duration);
+        self.open_metadata(&item);
+    }
+
+    pub(crate) fn download_again(&mut self, key: &str) {
+        self.send(Command::DownloadAgain(key.to_owned()));
+    }
+
+    pub(crate) fn forget_download(&mut self, key: &str) {
+        self.downloads
+            .failed
+            .retain(|failed| failed.wanted.key != key);
     }
 
     pub fn open_downloads(&mut self) {
