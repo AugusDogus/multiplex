@@ -1,6 +1,7 @@
 import type { Session } from "../client/auth";
 import type { Endpoints } from "../client/config";
-import type { VerifiedServer } from "../client/discovery";
+import { awaitedToken, isAwaited } from "../client/access";
+import type { ListedServer, VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { Catalog, ServerCatalog } from "./Home";
 import { type CatalogScope, type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
@@ -20,12 +21,6 @@ export type Ready = {
 /** One title of one server. Another server uses the same number for something else. */
 export const titleOn = (machineIdentifier: string, ratingKey: string) =>
   `${machineIdentifier}/${ratingKey}`;
-
-/**
- * In place of the token of a server that plex.tv has not named yet, which is not kept. Not an empty
- * one: a server can do without, as the one on the front page does.
- */
-export const awaitedToken = "awaited";
 
 const sameServer = (a: VerifiedServer, b: VerifiedServer) =>
   a.uri === b.uri && a.accessToken === b.accessToken && a.name === b.name;
@@ -94,6 +89,35 @@ export const Ready = {
     );
   },
 
+  /** plex.tv has given the tokens of servers that were shown without. */
+  named: (ready: Ready, listed: readonly ListedServer[]): Ready => {
+    const name = (server: VerifiedServer): VerifiedServer => {
+      const named = listed.find((s) => s.machineIdentifier === server.machineIdentifier);
+      return named === undefined || !isAwaited(server)
+        ? server
+        : { ...server, accessToken: named.accessToken };
+    };
+    const { catalog } = ready;
+    return [catalog.server, ...ready.servers].some(isAwaited)
+      ? {
+          ...ready,
+          servers: ready.servers.map(name),
+          catalog: { ...catalog, server: name(catalog.server) },
+        }
+      : ready;
+  },
+
+  /** The servers on screen, as they are `live`. Those that have not answered yet stay meanwhile. */
+  serversNow: ({ servers }: Ready, live: readonly VerifiedServer[]): readonly VerifiedServer[] => {
+    const known = new Set(servers.map(({ machineIdentifier }) => machineIdentifier));
+    return [
+      ...servers.map(
+        (server) => live.find((s) => s.machineIdentifier === server.machineIdentifier) ?? server,
+      ),
+      ...live.filter(({ machineIdentifier }) => !known.has(machineIdentifier)),
+    ];
+  },
+
   /** Moves Home to the server that was just read. The one it leaves counts as visited. */
   moveHome: (ready: Ready, read: ServerCatalog): Ready => {
     const visited = new Map(ready.visited).set(idOf(ready.catalog), ready.catalog);
@@ -118,9 +142,7 @@ const keptServer = ({ name, machineIdentifier, uri, local, relay }: VerifiedServ
 
 /**
  * Stale-while-revalidate for the Home screen: the last verified catalog is painted on the first
- * frame of a reload, then replaced by the live one. No token is stored. A server that takes the
- * session's own (the viewer's) needs no other; a shared one waits for plex.tv to give its token
- * again, which it does whether the server itself answers or not.
+ * frame of a reload, then replaced by the live one. No token is stored.
  */
 export const CatalogCache = {
   scope: (endpoints: Endpoints): CatalogScope =>
@@ -134,6 +156,7 @@ export const CatalogCache = {
       user: { id, uuid, username, title, ...(thumb === undefined ? {} : { thumb }) },
       server: keptServer(server),
       access: server.accessToken === session.token ? "Account" : "Server",
+      ...(ready.servers.length > 1 ? { servers: ready.servers.map(keptServer) } : {}),
       libraries: catalog.libraries,
       continueWatching: catalog.continueWatching,
       hubs: catalog.hubs,
@@ -196,18 +219,23 @@ export const CatalogCache = {
   last: (endpoints: Endpoints, token: string) =>
     Storage.cachedCatalog(CatalogCache.scope(endpoints), SessionFingerprint.of(token)),
 
-  /** The Ready a snapshot describes, for the session's token and the server's. */
-  restore: (
-    client: WebClient,
-    token: string,
-    snapshot: CatalogSnapshot,
-    accessToken: string,
-  ): Ready => {
-    const server: VerifiedServer = { ...snapshot.server, accessToken };
+  /**
+   * The Ready a snapshot describes, for the session's token. A server with a token of its own shows
+   * without it: what is asked of it waits until plex.tv has given that again.
+   */
+  restore: (client: WebClient, token: string, snapshot: CatalogSnapshot): Ready => {
+    const server: VerifiedServer = {
+      ...snapshot.server,
+      accessToken: snapshot.access === "Account" ? token : awaitedToken,
+    };
     return {
       client,
       session: { user: snapshot.user, token },
-      servers: [server],
+      servers: snapshot.servers?.map((kept) =>
+        kept.machineIdentifier === server.machineIdentifier
+          ? server
+          : { ...kept, accessToken: awaitedToken },
+      ) ?? [server],
       visited: new Map(),
       catalog: {
         server,

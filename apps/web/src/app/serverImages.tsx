@@ -10,14 +10,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { awaitedToken } from "../client/access";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
 import { cn } from "../lib/utils";
 import { Route } from "./router";
-import { awaitedToken } from "./catalogCache";
-import { earlyPicture, PictureStore } from "./pictureStore";
+import { takeEarlyPicture, PictureStore } from "./pictureStore";
 import { runCancellable } from "./run";
 
 type Entry = {
@@ -86,9 +86,8 @@ function imagePool(client: WebClient): ImagePool {
     };
     async function pictureOf(url: string, signal: AbortSignal): Promise<Blob | undefined> {
       const name = nameOf(url);
-      const kept = earlyPicture(name) ?? (await PictureStore.get(name));
-      // plex.tv has not named the server yet. Its pictures are asked for when it has.
-      if (kept !== undefined || server.accessToken === awaitedToken) return kept;
+      const kept = await PictureStore.get(name);
+      if (kept !== undefined) return kept;
       const result = await runCancellable(client.image(server, url), signal);
       if (result === undefined || Result.isFailure(result)) return undefined;
       void PictureStore.put(name, result.success);
@@ -97,15 +96,15 @@ function imagePool(client: WebClient): ImagePool {
     /** One that was read before the app was there is on the very first frame. */
     function takeEarly(url: string) {
       const key = keyOf(url);
-      const picture = entries.has(key) ? undefined : earlyPicture(nameOf(url));
+      const picture = entries.has(key) ? undefined : takeEarlyPicture(nameOf(url));
       if (picture === undefined) return;
-      const made = URL.createObjectURL(picture);
+      const { url: made, bytes } = picture;
       entries.set(key, {
         stop: new AbortController(),
         holders: 0,
         url: made,
         name: nameOf(url),
-        bytes: picture.size,
+        bytes,
         failed: false,
         loaded: Promise.resolve(made),
       });
@@ -184,9 +183,14 @@ function imagePool(client: WebClient): ImagePool {
   return {
     client,
     of: (server) => {
-      const connection = [server.machineIdentifier, server.uri, server.accessToken].join(" ");
-      const known = sources.get(connection);
-      if (known !== undefined) return known;
+      const nameWith = (token: string) => [server.machineIdentifier, server.uri, token].join(" ");
+      const connection = nameWith(server.accessToken);
+      // One that showed before plex.tv had named it goes on with the pictures it has.
+      const known = sources.get(connection) ?? sources.get(nameWith(awaitedToken));
+      if (known !== undefined) {
+        sources.set(connection, known);
+        return known;
+      }
       const made = source(server, connection);
       sources.set(connection, made);
       return made;

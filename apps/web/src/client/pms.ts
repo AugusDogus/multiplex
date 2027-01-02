@@ -1,4 +1,5 @@
 import { Effect, type Schema as S } from "effect";
+import { withAccess } from "./access";
 import type { PlexContext } from "./config";
 import type { VerifiedServer } from "./discovery";
 import { UnsafeServerPath } from "./errors";
@@ -31,11 +32,11 @@ export function pms<A>(
   schema: S.Decoder<A>,
   method: Method = "GET",
 ) {
-  return resolve(server, op, path).pipe(
-    Effect.flatMap((url) =>
-      requestJson(op, url, schema, { identity: ctx.identity, token: server.accessToken, method }),
-    ),
-  );
+  return Effect.gen(function* () {
+    const url = yield* resolve(server, op, path);
+    const { accessToken: token } = yield* withAccess(ctx, server);
+    return yield* requestJson(op, url, schema, { identity: ctx.identity, token, method });
+  });
 }
 
 /** A same-origin PMS call whose response body is irrelevant (timeline, scrobble, stream choice). */
@@ -46,11 +47,11 @@ export function pmsVoid(
   path: string,
   method: Method = "GET",
 ) {
-  return resolve(server, op, path).pipe(
-    Effect.flatMap((url) =>
-      requestVoid(op, url, { identity: ctx.identity, token: server.accessToken, method }),
-    ),
-  );
+  return Effect.gen(function* () {
+    const url = yield* resolve(server, op, path);
+    const { accessToken: token } = yield* withAccess(ctx, server);
+    return yield* requestVoid(op, url, { identity: ctx.identity, token, method });
+  });
 }
 
 export const query = (params: Record<string, string | number>) =>

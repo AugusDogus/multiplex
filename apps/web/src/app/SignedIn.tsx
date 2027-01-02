@@ -263,6 +263,7 @@ export function SignedIn(props: {
       onOpenRoom: (id) => void rooms.open(id, "push"),
       onRemoveRoom: seats.remove,
     },
+    isHome: ({ machineIdentifier }) => machineIdentifier === homeId,
     connected: elsewhere.connected,
     cards: (server) => ({
       onSelect: (item) => elsewhere.openItem(item, server),

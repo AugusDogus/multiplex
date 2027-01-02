@@ -14,8 +14,11 @@ if (!element) throw new Error('index.html is missing <div id="root">; the app ca
 const root = createRoot(element);
 const show = (page: ReactNode) => root.render(<StrictMode>{page}</StrictMode>);
 
-/** The longest that the first page waits for what was read before. */
-const keptMs = 80;
+/**
+ * The longest that the first page waits for what was read before. That is there long before, unless
+ * the computer is very busy: then the plain ground is better than empty boxes for a moment.
+ */
+const keptMs = 250;
 
 // The script in index.html has decided this already, to fetch the right files first.
 switch (document.documentElement.dataset["page"]) {
