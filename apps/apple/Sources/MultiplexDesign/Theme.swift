@@ -211,9 +211,10 @@ private struct ThemeRoot: ViewModifier {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.multiplexTheme, theme)
-            .tint(theme.palette.accent.color)
             #if os(iOS)
-            // Not on Apple TV: the sidebar's icons would keep it on the focused row, white on white.
+            // Neither of these on Apple TV: the sidebar's icons and the buttons of the system's questions would keep the
+            // color when they have focus, white on white.
+            .tint(theme.palette.accent.color)
             .foregroundStyle(theme.palette.textPrimary.color)
             #endif
             .background(theme.palette.canvas.color.ignoresSafeArea())
