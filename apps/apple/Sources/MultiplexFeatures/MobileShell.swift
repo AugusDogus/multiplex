@@ -43,6 +43,7 @@ public struct MultiplexMobileShell: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
+        .opensInsteadOfTab(at: 2) { router.select(.you) }
         .keepsStatusBarRoom()
         .task(id: app.session?.user.thumb) {
             profileIcon = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb))
