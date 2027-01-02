@@ -58,6 +58,8 @@ that the account has pinned. A third server is listed and never answers.
 - List profiles at `/api/v2/home/users`. POST to `/api/v2/home/users/<uuid>/switch`
   for a profile token. Append `?pin=1234` for the protected fixture.
   `/api/users` returns friends as XML.
+- Start with `MPX_EMULATE_GUEST=1`, or `startEmulator(port, { guest: true })`, for a third profile,
+  Guest. It asks for no PIN and has no server: `/api/v2/resources` answers it with an empty list.
 - Read the live guide at `/tv.plex.providers.epg.xmltv:73/grid` or
   `/tv.plex.providers.epg.xmltv:73/hubs/onnow/all`. Keep the colon literal.
 - Page section results with `X-Plex-Container-Start` and `X-Plex-Container-Size`
