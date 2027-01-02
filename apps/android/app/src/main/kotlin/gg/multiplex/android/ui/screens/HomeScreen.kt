@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -36,6 +35,7 @@ import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.MultiplexTile
+import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.theme.Multiplex
@@ -98,12 +98,8 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
     }
     val rows = homeRows(rooms.isNotEmpty(), home.continueWatching, watchlist, home.hubs)
     val list = rememberLazyListState()
-    // The list anchors to its first row by key, so a room or the Watchlist arriving later would land
-    // above it, out of view. At the top, hold the top instead.
-    DisposableEffect(rows.firstOrNull()) {
-        if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
-        onDispose {}
-    }
+    // A room or the Watchlist can arrive later, above everything else.
+    StayAtStart(list, rows.firstOrNull())
     if (rows.isEmpty()) {
         if (isServerAway()) return AwayPage { Shelves("Loading ${home.server.name}") }
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")

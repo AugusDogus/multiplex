@@ -147,6 +147,22 @@ class TvFocusTest {
     }
 
     @Test
+    fun `what comes in front of a shelf shows at its start, and never moves focus`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("a", 12), shelf("b", 12)))
+        compose.setContent { TvTheme { Page(focus, shelves) } }
+        press(Direction.Down, Direction.Up)
+        node("a0").assertIsFocused()
+        val start = node("a0").getUnclippedBoundsInRoot().left.value
+        shelves = shelves.map { (row, items) -> row to listOf("$row-new") + items }
+        compose.waitForIdle()
+        assertOneFocus()
+        node("a0").assertIsFocused()
+        assertEquals("the focused card rests where it did", start, node("a0").getUnclippedBoundsInRoot().left.value, 1f)
+        assertEquals("the other shelf shows what is new", start, node("b-new").getUnclippedBoundsInRoot().left.value, 1f)
+    }
+
+    @Test
     fun `content that replaces a skeleton takes its focus`() {
         val focus = TvFocus()
         var shelves by mutableStateOf(listOf(shelf("skeleton", 1)))

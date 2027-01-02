@@ -71,6 +71,7 @@ import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.primitives.tilesPastEdge
@@ -225,6 +226,7 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
         } else {
             val list = rememberLazyListState()
             TitleFollows(list)
+            StayAtStart(list, h.value.first().run { hubIdentifier ?: title })
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = screenPadding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(shelfGap)) {
                 hubShelves(h.value) { HubShelf(it, viewModel) }
             }
@@ -244,7 +246,8 @@ private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> U
         is Remote.Loaded -> if (remote.value.isEmpty()) {
             Message(empty)
         } else {
-            PosterGrid { items(remote.value.map(asItem), key = { it.ratingKey }) { ItemTile(it, viewModel, width = width) } }
+            val shown = remote.value.map(asItem)
+            PosterGrid(first = shown.first().ratingKey) { items(shown, key = { it.ratingKey }) { ItemTile(it, viewModel, width = width) } }
         }
     }
 }
@@ -319,7 +322,7 @@ private fun DownloadsGrid(home: Home, viewModel: AppViewModel) {
     val copies = downloadedItems(home, viewModel)
     val unfinished = unfinishedDownloads(home, viewModel)
     if (copies.isEmpty() && unfinished.isEmpty()) return Message("Nothing downloaded yet. Choose Download in a movie or episode's menu to keep it on this device.")
-    PosterGrid {
+    PosterGrid(first = unfinished.firstOrNull()?.let { (ticket, _) -> "unfinished/${ticket.key}" } ?: copies.firstOrNull()?.let { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) {
         items(unfinished, key = { (ticket, _) -> "unfinished/${ticket.key}" }) { (ticket, state) ->
             ServerScope(viewModel, home.servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId } ?: storedServer(ticket.record)) {
                 UnfinishedDownload(ticket, state, width, onResume = { viewModel.retryDownload(ticket) }, onCancel = { viewModel.cancelDownload(ticket.key) })

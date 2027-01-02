@@ -134,6 +134,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 
 ### Fixed
 
+- Android phones, tablets and TV: a row or grid that stands at its start shows a film or episode that was just added, instead of leaving it hidden before the first one. One that you scrolled stays where it is.
 - iPhone, iPad and Apple TV: the Playlists tab of a library shows how much is in a playlist right after you change it, and no longer lists one you deleted.
 - Android phones and TV: a cover is no longer cut off at the sides after the same picture was shown in another shape.
 - Android phones and TV: a download that your server has to convert starts over by itself when the server stops or restarts in the middle of it, instead of failing.

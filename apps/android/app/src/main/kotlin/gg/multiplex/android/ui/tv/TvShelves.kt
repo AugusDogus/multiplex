@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.rowsPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 
@@ -133,6 +134,8 @@ internal fun <T> TvRow(row: String, items: List<T>, key: (T) -> String, modifier
     val start = with(LocalDensity.current) { inset.toPx() }
     val edge = with(LocalDensity.current) { gap.toPx() }
     RevealItems(row, keys, state)
+    // The row with focus rests on what is focused.
+    if (LocalTvFocus.current.current?.row != row) StayAtStart(state, keys.firstOrNull())
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(start) { PinnedScroll(start) }) {
         LazyRow(
             modifier.fillMaxWidth().drawWithContent {
