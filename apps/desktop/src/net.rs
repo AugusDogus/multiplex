@@ -1245,7 +1245,15 @@ impl Client {
         }
         .ok_or(Error::Media)?;
         let failed = || Error::Transport("artwork".into());
-        let response = self.agent.get(url.as_str()).call().map_err(|_| failed())?;
+        let response = self
+            .agent
+            .get(url.as_str())
+            .config()
+            // plex.tv keeps the pictures of people elsewhere. Nothing secret goes along.
+            .max_redirects(3)
+            .build()
+            .call()
+            .map_err(|_| failed())?;
         if !response.status().is_success() {
             return Err(failed());
         }
@@ -2407,6 +2415,35 @@ fn room_path(id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_plex_keeps_elsewhere_is_found_there()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let mut asked = String::new();
+                let mut lines = BufReader::new(&socket);
+                let _ = lines.read_line(&mut asked);
+                let mut rest = String::from("-");
+                while !rest.trim().is_empty() {
+                    rest.clear();
+                    let _ = lines.read_line(&mut rest);
+                }
+                let answer = if asked.starts_with("GET /users/robin/avatar ") {
+                    "HTTP/1.1 302 Found\r\nLocation: /pictures/1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nface"
+                };
+                let _ = socket.write_all(answer.as_bytes());
+            }
+        });
+        let picture = Client::new(Some(&origin))?.public_image("/users/robin/avatar")?;
+        assert_eq!(picture, b"face");
+        Ok(())
+    }
 
     #[test]
     fn library_pins_use_plex_web_source_types_and_keys() {
