@@ -153,7 +153,10 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
 
     /** A new search, with the keyboard up. */
     fun openSearch() {
-        if (Page.Search !in pages) words.clearText()
+        if (Page.Search !in pages) {
+            words.clearText()
+            viewModel.clearSearch()
+        }
         wantsToType = true
         push(Page.Search)
     }

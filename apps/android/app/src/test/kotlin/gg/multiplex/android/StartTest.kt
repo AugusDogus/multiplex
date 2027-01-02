@@ -175,12 +175,13 @@ class StartTest {
         assertTrue(nav.wantsToType)
         nav.wantsToType = false
         nav.words.setTextAndPlaceCursorAtEnd("silo")
+        model.search("silo")
         nav.push(Page.Watchlist)
         nav.back()
         assertEquals("coming back to it keeps the words and no keyboard", "silo" to false, nav.words.text.toString() to nav.wantsToType)
         nav.back()
         nav.openSearch()
-        assertEquals("", nav.words.text.toString())
+        assertEquals("nothing of the last search is left", "" to SearchState.Idle, nav.words.text.toString() to model.search.value)
         model.viewModelScope.cancel()
     }
 
