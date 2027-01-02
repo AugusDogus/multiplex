@@ -76,6 +76,8 @@ public final class AppModel {
     public private(set) var watchlist: [WatchlistItem] = []
     /// Whether anybody said what is on it.
     private(set) var isWatchlistKnown = false
+    /// What kept it from loading the last time.
+    private(set) var watchlistProblem: Problem?
     /// The Discover key whose Watchlist change is being saved.
     public private(set) var watchlistChangeInFlight: String?
     /// Changes whenever watched state or progress does, so pages holding their own items reload.
@@ -714,6 +716,7 @@ public final class AppModel {
         watchlistTask?.cancel()
         watchlist = []
         isWatchlistKnown = false
+        watchlistProblem = nil
         clearServerState()
     }
 
@@ -1529,6 +1532,7 @@ public final class AppModel {
     public func refreshWatchlistInBackground() {
         guard let scope = accountScope else { return }
         watchlistTask?.cancel()
+        watchlistProblem = nil
         watchlistTask = Task { [context] in
             let result = await Self.loadWatchlist(context, token: scope.token)
             guard !Task.isCancelled, self.accountScope == scope else { return }
@@ -1540,6 +1544,7 @@ public final class AppModel {
                 self.watchlist = items
                 self.isWatchlistKnown = true
             case let .failure(error):
+                self.watchlistProblem = Problem(error)
                 Self.log.error("Watchlist unavailable: \(error.description, privacy: .public)")
             }
         }

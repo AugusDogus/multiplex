@@ -238,6 +238,8 @@ struct WatchlistPage: View {
                         .foregroundStyle(theme.palette.textSecondary.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, theme.edgeInset)
+                } else if let problem = app.watchlistProblem {
+                    PageFailure(problem: problem) { Task { await app.refreshWatchlist() } }
                 } else {
                     SkeletonGrid()
                 }
