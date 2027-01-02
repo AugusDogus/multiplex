@@ -47,7 +47,7 @@ struct SearchView: View {
                     browse
                 case .searching:
                     let art = FoundRow<EmptyView>.artSize(theme)
-                    SkeletonRows(picture: CGSize(width: art, height: art), spacing: theme.gap)
+                    SkeletonRows(picture: CGSize(width: art, height: art), spacing: theme.gap, heading: (theme.font(.overline), theme.gap * 0.75))
                 case let .failed(problem):
                     PageFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):

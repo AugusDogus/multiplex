@@ -60,7 +60,7 @@ struct SettingsView: View {
                             SettingRow(title: "Email", detail: email).textSelection(.enabled)
                             SettingDivider()
                         }
-                        link("Plex Pass", user.plexPassLabel, PlexAccountPage.plexPass(for: user))
+                        link("Plex Pass", user.plexPassLabel == "Plex Pass" ? nil : user.plexPassLabel, PlexAccountPage.plexPass(for: user))
                         SettingDivider()
                     }
                     link("Plex Account", nil, PlexAccountPage.account)
@@ -255,6 +255,8 @@ private struct SettingsPage<Content: View>: View {
         ScrollView { rows }
         .contentMargins(.vertical, theme.gap / 2, for: .scrollContent)
         .navigationBarTitleDisplayMode(.inline)
+        // The system's own behind a page that is opened from another has the color of the cards.
+        .containerBackground(theme.palette.canvas.color, for: .navigation)
     }
 
     private var rows: some View {

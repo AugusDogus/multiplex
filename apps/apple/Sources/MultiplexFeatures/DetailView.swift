@@ -316,7 +316,10 @@ struct DetailView: View {
         switch item.type {
         case "season":
             let width = EpisodeRow.stillWidth(theme)
-            SkeletonRows(picture: CGSize(width: width, height: width / CGFloat(MultiplexTokens.Primitive.tileStill.ratio)), lines: 3, spacing: theme.gap * 0.7)
+            SkeletonRows(
+                picture: CGSize(width: width, height: width / CGFloat(MultiplexTokens.Primitive.tileStill.ratio)),
+                lines: 3, spacing: theme.gap * 0.7, heading: (SectionTitle.font(theme, isCompact: isCompact), theme.gap * 0.7)
+            )
         case "album": SkeletonRows.songs(theme)
         case "artist": SkeletonShelves(shape: .album)
         case "photoalbum": SkeletonGrid(shape: .photo)
@@ -471,11 +474,13 @@ struct SectionTitle: View {
     var body: some View {
         // The size of a shelf's heading, which stands on the same page.
         Text(text)
-            .font(sizeClass == .compact ? theme.font(.body).weight(.bold) : theme.font(.title))
+            .font(Self.font(theme, isCompact: sizeClass == .compact))
             .foregroundStyle(theme.palette.textPrimary.color)
             .padding(.horizontal, theme.edgeInset)
             .accessibilityAddTraits(.isHeader)
     }
+
+    static func font(_ theme: MultiplexTheme, isCompact: Bool) -> Font { isCompact ? theme.font(.body).weight(.bold) : theme.font(.title) }
 }
 
 struct AboutCard: View {
