@@ -152,18 +152,14 @@ internal fun PlaceTitle(title: String) = Text(
     modifier = Modifier.padding(start = Multiplex.spacing.gutter).semantics { heading() },
 )
 
-/** The name of a page and the way back from it. */
+/** The name of a page, over what it is a part of, and the way back from it. */
 @Composable
-internal fun BarTitle(title: String, onBack: () -> Unit) = Row(Modifier.padding(start = (Multiplex.spacing.gutter - ArrowMargin).coerceAtLeast(0.dp)), verticalAlignment = Alignment.CenterVertically) {
+internal fun BarTitle(title: String, onBack: () -> Unit, of: String? = null) = Row(Modifier.padding(start = (Multiplex.spacing.gutter - ArrowMargin).coerceAtLeast(0.dp)), verticalAlignment = Alignment.CenterVertically) {
     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-    Text(
-        title,
-        style = MaterialTheme.typography.titleLarge,
-        color = Multiplex.palette.textPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(end = Multiplex.spacing.gutter).semantics { heading() },
-    )
+    Column(Modifier.padding(end = Multiplex.spacing.gutter)) {
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (of != null) Text(of, style = MaterialTheme.typography.bodySmall, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 /** Between the edge of an icon button and its glyph. */

@@ -388,9 +388,9 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
     suspend fun children(server: VerifiedServer, ratingKey: String): PlexResult<List<MediaItem>> =
         pms(server, "List children of $ratingKey", "/library/metadata/${encode(ratingKey)}/children", MetadataBody.serializer()).map { it.metadata }
 
-    /** Every song of an artist, album after album. */
-    suspend fun songs(server: VerifiedServer, artistKey: String): PlexResult<List<MediaItem>> =
-        pms(server, "List the songs of $artistKey", "/library/metadata/${encode(artistKey)}/allLeaves", MetadataBody.serializer()).map { it.metadata }
+    /** Every song of an artist, album after album, or every episode of a show. */
+    suspend fun leaves(server: VerifiedServer, ratingKey: String): PlexResult<List<MediaItem>> =
+        pms(server, "List everything in $ratingKey", "/library/metadata/${encode(ratingKey)}/allLeaves", MetadataBody.serializer()).map { it.metadata }
 
     /** Everything of [type] in a library with [person] in it, newest first. */
     suspend fun withPerson(server: VerifiedServer, sectionKey: String, type: Int, person: String): PlexResult<List<MediaItem>> =

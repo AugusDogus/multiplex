@@ -74,7 +74,7 @@ class OddEntriesTest {
     private val lists: Map<String, Listed> = mapOf(
         "libraries" to Listed(named(common = ""","type":"movie""""), inside("Directory")) { library.libraries(server).map { all -> all.map { it.section.key } } },
         "seasons" to ofTitles { library.children(server, "9") },
-        "songs" to ofTitles { library.songs(server, "9") },
+        "songs" to ofTitles { library.leaves(server, "9") },
         "what somebody is in" to ofTitles { library.withPerson(server, "1", 1, "5") },
         "a collection" to ofTitles { library.collectionItems(server, "9") },
         "a playlist" to ofTitles { library.playlistItems(server, "9") },

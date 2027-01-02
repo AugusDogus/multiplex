@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +56,11 @@ import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.ChannelLogo
+import gg.multiplex.android.ui.primitives.FastScroll
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalReturns
+import gg.multiplex.android.ui.primitives.LongPage
+import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.SkeletonStack
 import gg.multiplex.android.ui.theme.Multiplex
@@ -67,6 +71,7 @@ import gg.multiplex.core.media.EpgGrid
 import gg.multiplex.tokens.MultiplexTokens
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private const val NOW_LINE_REFRESH_MS = 60_000L
@@ -85,15 +90,15 @@ internal sealed interface Guide {
     data class Ready(val tv: LiveTv) : Guide
 }
 
-/** The guide of [server], loaded with [load], and again once it no longer starts at the present. */
+/** The guide of [server], loaded with [load], and again once it no longer starts at the present or somebody [asked] for it. */
 @Composable
-internal fun rememberGuide(server: VerifiedServer, now: Long, load: suspend () -> LiveTv?): Guide {
+internal fun rememberGuide(server: VerifiedServer, now: Long, asked: Int = 0, load: suspend () -> LiveTv?): Guide {
     var guide by remember(server) { mutableStateOf<Guide>(Guide.Loading) }
     val stale = (guide as? Guide.Ready)?.tv?.isCurrent(now) == false
     // One that could not be read again is asked for again a little later.
-    LaunchedEffect(server, stale, if (stale) now / LiveTv.MAX_AGE_MS else 0, LocalReturns.current) {
+    LaunchedEffect(server, stale, if (stale) now / LiveTv.MAX_AGE_MS else 0, LocalReturns.current, asked) {
         // A guide just reloaded is no longer stale, which is no reason to load it once more. None may only mean that the server was gone.
-        if (stale || guide !is Guide.Ready) guide = load()?.let(Guide::Ready) ?: Guide.None
+        if (stale || asked > 0 || guide !is Guide.Ready) guide = load()?.let(Guide::Ready) ?: Guide.None
     }
     return guide
 }
@@ -119,12 +124,21 @@ private fun LiveTvScreen(viewModel: AppViewModel) {
             now = System.currentTimeMillis()
         }
     }
-    val loaded = rememberGuide(server, now) { viewModel.liveTv(server) }
+    var asked by remember(server) { mutableIntStateOf(0) }
+    val loaded = rememberGuide(server, now, asked) { viewModel.liveTv(server) }
     val skeleton = @Composable { GuideSkeleton("Loading the guide") }
     when (val g = loaded) {
         Guide.Loading -> skeleton()
         Guide.None -> if (isServerAway()) AwayPage(skeleton) else Message("${server.name} has no Live TV tuner or DVR set up.")
-        is Guide.Ready -> GuideGrid(g.tv, now, viewModel)
+        is Guide.Ready -> PullToRefresh(
+            LocalChromePadding.current.calculateTopPadding(),
+            onRefresh = {
+                if (viewModel.liveTv(server, again = true) != null) {
+                    now = System.currentTimeMillis()
+                    asked++
+                }
+            },
+        ) { GuideGrid(g.tv, now, viewModel) }
     }
 }
 
@@ -189,39 +203,42 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
 
     val scroll = rememberScrollState()
     TitleFollows(scroll) { scroll.value }
-    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(screenPadding())) {
-        Row(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, edge, Multiplex.sheetShape)) {
-            Column(Modifier.width(channelWidth)) {
-                Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { NowPill(clock.format(Date(now))) }
-                channels.forEach { ChannelCell(it, channelWidth, size.logoHeight, rowHeight) }
-            }
-            Box(Modifier.width(1.dp).height(headerHeight + rowHeight * channels.size).background(edge))
-            // One scroller for the hours, the programs and the line, so they can never drift apart.
-            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
-                // Behind the programs: each draws its own piece under its title, which the line would strike through.
-                if (now in tv.windowStartMs until tv.windowEndMs) NowLine(Modifier.offset(x = nowOffset, y = headerHeight).height(rowHeight * channels.size))
-                Column(Modifier.width(slotWidth * slots)) {
-                    Row(Modifier.height(headerHeight), verticalAlignment = Alignment.CenterVertically) {
-                        repeat(slots) { slot ->
-                            val time = tv.windowStartMs + slot * slotMinutes * 60_000L
-                            Box(Modifier.width(slotWidth)) {
-                                // Half hours keep their place; only the hours are named, at the time they mark.
-                                if (time % (HOUR_MINUTES * 60_000L) == 0L) {
-                                    Text(clock.format(Date(time)), style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible, modifier = Modifier.padding(start = spacing.quarter))
+    val list = remember(scroll) { LongPage(scroll) }
+    FastScroll(list, screenPadding(), bubble = { channels.getOrNull((list.position * channels.lastIndex).roundToInt())?.let { it.vcn ?: it.title } }) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(screenPadding())) {
+            Row(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, edge, Multiplex.sheetShape)) {
+                Column(Modifier.width(channelWidth)) {
+                    Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { NowPill(clock.format(Date(now))) }
+                    channels.forEach { ChannelCell(it, channelWidth, size.logoHeight, rowHeight) }
+                }
+                Box(Modifier.width(1.dp).height(headerHeight + rowHeight * channels.size).background(edge))
+                // One scroller for the hours, the programs and the line, so they can never drift apart.
+                Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                    // Behind the programs: each draws its own piece under its title, which the line would strike through.
+                    if (now in tv.windowStartMs until tv.windowEndMs) NowLine(Modifier.offset(x = nowOffset, y = headerHeight).height(rowHeight * channels.size))
+                    Column(Modifier.width(slotWidth * slots)) {
+                        Row(Modifier.height(headerHeight), verticalAlignment = Alignment.CenterVertically) {
+                            repeat(slots) { slot ->
+                                val time = tv.windowStartMs + slot * slotMinutes * 60_000L
+                                Box(Modifier.width(slotWidth)) {
+                                    // Half hours keep their place; only the hours are named, at the time they mark.
+                                    if (time % (HOUR_MINUTES * 60_000L) == 0L) {
+                                        Text(clock.format(Date(time)), style = MaterialTheme.typography.labelLarge, color = palette.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible, modifier = Modifier.padding(start = spacing.quarter))
+                                    }
                                 }
                             }
                         }
-                    }
-                    channels.forEach { channel ->
-                        Box(Modifier.fillMaxWidth().height(rowHeight)) {
-                            val airing = cells[channel.id].orEmpty()
-                            if (airing.isEmpty()) {
-                                Text("No programming scheduled", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterStart).padding(start = spacing.half))
-                            }
-                            airing.forEach { cell ->
-                                ProgramCell(cell, slotWidth, nowOffset, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
-                                    viewModel.tune(server, tv.dvr(channel), cell.airing, channel)
-                                    nav.playerOpen = true
+                        channels.forEach { channel ->
+                            Box(Modifier.fillMaxWidth().height(rowHeight)) {
+                                val airing = cells[channel.id].orEmpty()
+                                if (airing.isEmpty()) {
+                                    Text("No programming scheduled", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, modifier = Modifier.align(Alignment.CenterStart).padding(start = spacing.half))
+                                }
+                                airing.forEach { cell ->
+                                    ProgramCell(cell, slotWidth, nowOffset, live = cell.airing.startsAtMs <= now && now < cell.airing.endsAtMs, tuning = cell.airing == tuning) {
+                                        viewModel.tune(server, tv.dvr(channel), cell.airing, channel)
+                                        nav.playerOpen = true
+                                    }
                                 }
                             }
                         }

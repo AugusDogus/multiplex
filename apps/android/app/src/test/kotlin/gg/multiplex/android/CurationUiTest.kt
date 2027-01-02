@@ -1,20 +1,20 @@
 package gg.multiplex.android
 
+import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.PartsKept
+import gg.multiplex.android.ui.screens.ItemAction
 import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.REMOVE_FROM_CONTINUE_WATCHING
-import gg.multiplex.android.downloads.DownloadState
-import gg.multiplex.android.ui.screens.ItemAction
 import gg.multiplex.android.ui.screens.WatchlistToggle
-import gg.multiplex.android.ui.screens.itemMenu
-import gg.multiplex.core.media.ItemsPage
-import gg.multiplex.core.media.Page
-import kotlinx.coroutines.test.runCurrent
 import gg.multiplex.android.ui.screens.canRemoveFromContinueWatching
 import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.deletePlaylistLabel
+import gg.multiplex.android.ui.screens.itemMenu
 import gg.multiplex.android.ui.screens.playlistTargets
 import gg.multiplex.android.ui.screens.sectionPlaylists
+import gg.multiplex.android.ui.screens.sortMark
+import gg.multiplex.android.ui.screens.touchMenu
 import gg.multiplex.android.ui.screens.watchlistMissing
 import gg.multiplex.android.ui.screens.watchlistShelf
 import gg.multiplex.core.auth.PlexUser
@@ -23,11 +23,16 @@ import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
+import gg.multiplex.core.media.ItemsPage
 import gg.multiplex.core.media.Library
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.LibraryClient
+import gg.multiplex.core.media.LibraryQuery
+import gg.multiplex.core.media.LibrarySort
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Page
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.core.media.Section
@@ -37,6 +42,9 @@ import gg.multiplex.core.net.PlexContext
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -46,6 +54,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -409,6 +418,34 @@ class CurationUiTest {
         }
     }
 
+    private fun touch(item: MediaItem, onPage: Boolean = false, openPage: String? = null, kept: PartsKept = PartsKept()) =
+        touchMenu(item, null, canQueue = false, download = null, onPage, openPage, kept)
+
+    @Test
+    fun `a card's menu on a phone starts with playing, leads to the show and season, and marks once`() {
+        val begun = episode.copy(viewOffset = 60_000, duration = 660_000, parentRatingKey = "s1", grandparentRatingKey = "sh", parentTitle = "Season 1", grandparentTitle = "Silo")
+        assertEquals(
+            listOf("Resume · 10m left", "Start Over", "Watch Together", "Go to Show", "Go to Season", "Mark Watched", "Add to Playlist", "Download", "Get Info", "Remove from Continue Watching"),
+            touch(begun).map { it.label },
+        )
+        assertEquals("Play", touch(movie).first().label)
+        assertFalse(ItemAction.StartOver in touch(movie).map { it.action })
+        val onSeason = touch(begun, openPage = "s1").map { it.action }
+        assertFalse("it would go where one is already", ItemAction.GoToSeason in onSeason)
+        assertTrue(ItemAction.GoToShow in onSeason)
+    }
+
+    @Test
+    fun `the page of a watched season still has something in its menu, or no button`() {
+        val season = MediaItem("s1", "/library/metadata/s1", "season", "Season 1", parentRatingKey = "sh", leafCount = 10, viewedLeafCount = 10)
+        assertTrue("what it used to offer", itemMenu(season, null, canQueue = false, download = null, onPage = true).isEmpty())
+        assertEquals(listOf("Download 10 episodes"), touch(season, onPage = true).map { it.label })
+        assertEquals(listOf("Download 7 episodes", "Delete Download"), touch(season, onPage = true, kept = PartsKept(done = 3)).map { it.label })
+        assertEquals(listOf("Resume Download", "Cancel Download"), touch(season, onPage = true, kept = PartsKept(open = 4, failed = 1)).map { it.label })
+        assertEquals(listOf("Delete Download"), touch(season, onPage = true, kept = PartsKept(done = 10)).map { it.label })
+        assertEquals("a television lists what it did", emptyList<ItemAction>(), itemMenu(season, null, canQueue = false, download = null, onPage = true).map { it.action })
+    }
+
     // The library a person has open, against a server
 
     @Test
@@ -527,5 +564,113 @@ class CurationUiTest {
             assertEquals(index, state.indexAt(state.placeOf(index)))
         }
         assertEquals("the first after a gap", "124", state.items[state.indexAt(123)].ratingKey)
+    }
+
+    @Test
+    fun `a listing taken far down loads only what is there, and has a slot for every title`() = runTest {
+        val pages = mutableListOf<Int>()
+        var down = false
+        val paged = PagedItems(backgroundScope) { page ->
+            pages += page.start
+            if (down) PlexResult.err(PlexError.Http("List", "u", 500, "down"))
+            else PlexResult.ok(ItemsPage((page.start until minOf(page.start + page.size, 3_000)).map { movie.copy(ratingKey = "$it") }, page.start, 3_000))
+        }
+        runCurrent()
+        fun slots() = Slots(paged.state.value, paged.ahead.value)
+        assertEquals(3_000, slots().size)
+        assertNull(slots()[2_000])
+        down = true
+        val looking = backgroundScope.launch { paged.show(2_000..2_012) }
+        advanceTimeBy(500)
+        assertNull(slots()[2_005])
+        assertNull("the page itself has nothing to say about it", paged.state.value.error)
+        down = false
+        advanceTimeBy(3_000)
+        assertTrue(looking.isCompleted)
+        assertEquals("2005", slots()[2_005]?.ratingKey)
+        assertEquals("nothing in between", setOf(0, 1_980), pages.toSet())
+        assertEquals("what a photo there goes on to", (1_980 until 2_040).map(Int::toString), slots().around(2_005).map { it.ratingKey })
+        assertEquals(60, paged.state.value.items.size)
+        // Scrolling back up loads on from the start.
+        backgroundScope.launch { paged.show(50..62) }
+        runCurrent()
+        assertEquals("65", slots()[65]?.ratingKey)
+        assertEquals((0 until 3_000).toList(), (0 until 3_000).map { slots().placeOf(it) })
+        assertEquals("no title twice", slots().size, (0 until slots().size).map { slots().key(it) }.toSet().size)
+        paged.change { it.copy(viewCount = 1) }
+        assertTrue(slots()[2_005]?.isWatched == true)
+    }
+
+    @Test
+    fun `a gap before titles that are here is asked for again after a pause, without an end to the listing`() = runTest {
+        val pages = mutableListOf<Int>()
+        var down = false
+        val paged = PagedItems(backgroundScope) { page ->
+            pages += page.start
+            if (down) PlexResult.err(PlexError.Http("List", "u", 500, "down"))
+            else PlexResult.ok(ItemsPage((page.start until page.start + page.size).map { movie.copy(ratingKey = "$it") }, page.start, 3_000))
+        }
+        runCurrent()
+        backgroundScope.launch { paged.show(600..612) }
+        advanceTimeBy(1_000)
+        down = true
+        pages.clear()
+        paged.more()
+        runCurrent()
+        assertEquals("down", paged.state.value.error?.message)
+        assertEquals("the titles behind it stay", 3_000, Slots(paged.state.value, paged.ahead.value).size)
+        down = false
+        backgroundScope.launch { paged.show(50..62) }
+        advanceTimeBy(500)
+        assertEquals("not at once", listOf(60), pages)
+        advanceTimeBy(3_000)
+        assertNull(paged.state.value.error)
+        assertEquals(120, paged.state.value.items.size)
+    }
+
+    @Test
+    fun `a list on its way past a place asks for nothing there`() = runTest {
+        val pages = mutableListOf<Int>()
+        val paged = PagedItems(backgroundScope) { page ->
+            pages += page.start
+            PlexResult.ok(ItemsPage((page.start until page.start + page.size).map { movie.copy(ratingKey = "$it") }, page.start, 3_000))
+        }
+        runCurrent()
+        for (place in listOf(600, 1_200, 1_800)) backgroundScope.launch { paged.show(place..place + 12) }.also { advanceTimeBy(50) }.cancel()
+        backgroundScope.launch { paged.show(2_400..2_412) }
+        advanceTimeBy(1_000)
+        assertEquals(listOf(0, 2_340, 2_400), pages)
+    }
+
+    @Test
+    fun `the handle names the year or the month a listing goes by, when that is known`() {
+        val film = movie.copy(year = 2024, addedAt = 1_710_000_000, originallyAvailableAt = "2023-12-01")
+        assertEquals("2024", sortMark(film, LibrarySort("year")))
+        assertEquals("2023", sortMark(film, LibrarySort("originallyAvailableAt", descending = true)))
+        assertEquals("Mar 2024", sortMark(film, LibrarySort("addedAt")))
+        assertNull(sortMark(film.copy(addedAt = null), LibrarySort("addedAt")))
+        assertNull(sortMark(film, LibrarySort("random")))
+    }
+
+    @Test
+    fun `a category has a page of its own, and leaves its library as it was`() = runTest {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[]}}""").build()
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "t", local = true, relay = false)
+            val source = LibrarySource.OnServer(den, Section("1", "movie", "Movies"), MediaKind.Movies)
+            val comedy = LibraryCategory("/library/sections/1/all?genre=6", "Comedy")
+            val catalog = Catalog(LibraryClient(http), backgroundScope)
+            val page = catalog.category(source, comedy)
+            assertEquals(LibraryQuery("1", mapOf("genre" to "6")), page.query.value)
+            assertEquals(LibraryTab.Library, page.tab.value)
+            page.browse(page.query.value.copy(sort = LibrarySort("year")))
+            val library = catalog.library(den, source.section)
+            assertEquals(LibraryQuery("1"), library.query.value)
+            assertEquals(LibraryTab.Recommended, library.tab.value)
+            assertSame("as it was left", page, catalog.category(source, comedy))
+        }
     }
 }

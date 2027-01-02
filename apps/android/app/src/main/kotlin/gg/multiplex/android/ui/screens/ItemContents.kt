@@ -353,7 +353,7 @@ private fun ItemRow(item: MediaItem, siblings: List<MediaItem>, viewModel: AppVi
         lengthOf(item)?.let { Text(it, style = type.bodySmall, color = palette.textSecondary) }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions for ${item.title}", tint = palette.textSecondary) }
-            ItemMenu(item, viewModel, menu, onDismiss = { menu = false })
+            ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, siblings = siblings)
         }
     }
 }

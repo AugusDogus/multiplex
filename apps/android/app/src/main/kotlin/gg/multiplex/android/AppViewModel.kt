@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.PartsKept
 import gg.multiplex.android.playback.AndroidDecoderSupport
 import gg.multiplex.android.playback.ExoPlayerEngine
 import gg.multiplex.android.playback.NowPlaying
@@ -288,9 +289,7 @@ internal class PlaybackRequests(private val scope: CoroutineScope) {
 internal class AccountLoads(scope: CoroutineScope) {
     private val loads = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
 
-    fun launch(block: suspend () -> Unit) {
-        loads.launch { block() }
-    }
+    fun launch(block: suspend () -> Unit): Job = loads.launch { block() }
 
     fun cancel() = loads.coroutineContext.cancelChildren()
 }
@@ -1117,11 +1116,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         (_playlists.value[server.machineIdentifier] as? Remote.Loaded)?.value.orEmpty()
 
     /** Loads the playlists of [server], unless they are here or on their way. [again] reads those that are here once more. */
-    fun loadPlaylists(server: VerifiedServer, again: Boolean = false) {
+    fun loadPlaylists(server: VerifiedServer, again: Boolean = false): Job? {
         val known = _playlists.value[server.machineIdentifier]
-        if (known is Remote.Loading || (known is Remote.Loaded && !again)) return
+        if (known is Remote.Loading || (known is Remote.Loaded && !again)) return null
         val shown = MutableStateFlow(known ?: Remote.Idle)
-        accountLoads.launch {
+        return accountLoads.launch {
             val showing = viewModelScope.launch { shown.collect { if (it !is Remote.Idle) setPlaylists(server, it) } }
             shown.fill(graph.library) { it.playlists(server) }
             showing.cancel()
@@ -1234,6 +1233,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         noteLiveTv()
         others.forEach { server -> accountLoads.launch { loadShelf(server) } }
         unreachable.filter { it.late }.forEach { retryShelf(it.resource.clientIdentifier) }
+    }
+
+    /** Reads Home again, in place of what shows, and returns once it is here. */
+    suspend fun refreshHome() {
+        val h = home ?: return
+        when (val loaded = homeLoader.load(h.session, h.server) { watchChanges }) {
+            // That the server is gone is said already.
+            is PlexResult.Err -> if (ServerLoss.of(loaded.error) == null) notify("Home could not be refreshed. It shows what was here before.", loaded.error)
+            is PlexResult.Ok -> home?.takeIf { it.scope == h.scope }?.let { show(OpenedAccount(it.session, it.server, it.servers, unreachable, loaded.value)) }
+        }
     }
 
     private fun setShelf(shelf: ServerShelf) {
@@ -1445,6 +1454,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Downloads everything in [item], a show, a season or an album, that is not here or on its way. They run one after another. */
+    fun downloadAll(server: VerifiedServer, item: MediaItem) {
+        val scope = scopeOn(server) ?: return
+        viewModelScope.launch {
+            val parts = when (val listed = if (item.type == "show") graph.library.leaves(server, item.ratingKey) else graph.library.children(server, item.ratingKey)) {
+                is PlexResult.Err -> return@launch notify("${item.title} was not downloaded.", listed.error)
+                is PlexResult.Ok -> listed.value.filter { graph.downloads.states.value[scope.key(it.ratingKey)] !is DownloadState.Done }
+            }
+            if (scopeOn(server) != scope) return@launch
+            if (parts.isEmpty()) return@launch notify("${item.title} has nothing more to download.")
+            if (!graph.preferences.hasAskedForNotices) _noticeRequests.trySend(Unit)
+            parts.forEach { part ->
+                val full = if (part.firstPart == null) graph.library.metadata(server, part.ratingKey).valueOrNull() ?: part else part
+                if (scopeOn(server) != scope) return@launch
+                graph.downloads.start(scope.key(full.ratingKey), server.name, full)
+                graph.downloadHost.begin()
+            }
+        }
+    }
+
+    private fun openWithin(scope: OfflineScope, item: MediaItem): List<DownloadTicket> =
+        openDownloads.value.filter { it.key.scope == scope && it.record.item.isWithin(item.ratingKey) }
+
+    private fun doneWithin(scope: OfflineScope, item: MediaItem): List<MediaItem> =
+        DownloadManager.scoped(graph.downloads.states.value, scope).values.filterIsInstance<DownloadState.Done>().map { it.item }.filter { it.isWithin(item.ratingKey) }
+
+    /** How much of [item], a show, a season or an album, is on this device or on its way. */
+    fun partsKept(server: VerifiedServer, item: MediaItem): PartsKept {
+        val scope = scopeOn(server) ?: return PartsKept()
+        val open = openWithin(scope, item)
+        return PartsKept(doneWithin(scope, item).size, open.size, open.count { it.failure != null })
+    }
+
+    /** Ends what is on its way of [item], and keeps what is here. */
+    fun cancelDownloads(server: VerifiedServer, item: MediaItem) {
+        val scope = scopeOn(server) ?: return
+        // From the last to the first, so that no other one starts meanwhile.
+        viewModelScope.launch { openWithin(scope, item).asReversed().forEach { graph.downloads.delete(it.key) } }
+    }
+
+    /** Removes what is here of [item]. */
+    fun deleteDownloads(server: VerifiedServer, item: MediaItem) {
+        val scope = scopeOn(server) ?: return
+        viewModelScope.launch { doneWithin(scope, item).forEach { graph.downloads.delete(scope.key(it.ratingKey)) } }
+    }
+
     private val _noticeRequests = EventQueue<Unit>(EventQueue.CONFLATED)
 
     /** Asks the viewer whether the app may show how downloads are doing. They run either way. */
@@ -1569,12 +1624,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val session: Session?
         get() = home?.session ?: graph.credentials.token?.let { token -> (_phase.value as? Phase.Reaching)?.profile?.let { Session(it, token) } }
 
-    /** The guide of [server]: the current server's is already loaded. */
-    suspend fun liveTv(server: VerifiedServer): LiveTv? {
+    /** The guide of [server]: the current server's is already loaded. [again] reads it anew. */
+    suspend fun liveTv(server: VerifiedServer, again: Boolean = false): LiveTv? {
         fun known() = home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }
         val before = guides[server.machineIdentifier] ?: known()?.liveTv
         val now = System.currentTimeMillis()
-        if (before?.isCurrent(now) == true) return before
+        if (!again && before?.isCurrent(now) == true) return before
         val loaded = homeLoader.liveTv(server)
         // A guide that cannot be read again is still right about what it lists.
         if (loaded.guideError != null && before != null && now < before.windowEndMs) return before

@@ -1,9 +1,18 @@
 package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -16,17 +25,23 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistRemove
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,19 +49,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
 import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
+import gg.multiplex.android.downloads.PartsKept
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.playback.VideoPlayback
 import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalDownloads
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.Navigator
+import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.LocalGrip
+import gg.multiplex.android.ui.primitives.MultiplexOptions
 import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
@@ -57,6 +83,8 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.core.reach.Servers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 const val MARK_WATCHED = "Mark Watched"
 const val MARK_UNWATCHED = "Mark Unwatched"
@@ -66,16 +94,20 @@ const val REMOVE_FROM_CONTINUE_WATCHING = "Remove from Continue Watching"
 /** Names the long press for TalkBack: it opens a menu rather than acting. */
 const val MORE_ACTIONS = "Show more actions"
 
-/** Everything an item's menu can offer, in the order it lists them. */
+/** Everything an item's menu can offer, in the order a touch screen lists them. */
 enum class ItemAction(val label: String, val icon: ImageVector) {
+    Play("Play", Icons.Default.PlayArrow),
+    StartOver("Start Over", Icons.Default.Replay),
     WatchTogether("Watch Together", Icons.Default.Groups),
     PlayNext("Play Next", Icons.AutoMirrored.Filled.PlaylistPlay),
     AddToQueue("Add to Queue", Icons.AutoMirrored.Filled.QueueMusic),
+    GoToShow("Go to Show", Icons.Outlined.Tv),
+    GoToSeason("Go to Season", Icons.Outlined.VideoLibrary),
+    MarkWatched(MARK_WATCHED, Icons.Default.Done),
+    MarkUnwatched(MARK_UNWATCHED, Icons.Default.RemoveDone),
     AddToPlaylist("Add to Playlist", Icons.AutoMirrored.Filled.PlaylistAdd),
     AddToWatchlist("Add to Watchlist", Icons.Default.BookmarkAdd),
     RemoveFromWatchlist("Remove from Watchlist", Icons.Default.BookmarkRemove),
-    MarkWatched(MARK_WATCHED, Icons.Default.Done),
-    MarkUnwatched(MARK_UNWATCHED, Icons.Default.RemoveDone),
     Download("Download", Icons.Default.Download),
     ResumeDownload("Resume Download", Icons.Default.Refresh),
     CancelDownload("Cancel Download", Icons.Default.Close),
@@ -85,7 +117,7 @@ enum class ItemAction(val label: String, val icon: ImageVector) {
 }
 
 /** One line of a menu. A dimmed one does not work right now, but shows where it will be. */
-data class MenuEntry(val action: ItemAction, val enabled: Boolean = true)
+data class MenuEntry(val action: ItemAction, val enabled: Boolean = true, val label: String = action.label)
 
 /** Item types whose original file can be kept on this device. */
 private val DOWNLOADABLE = setOf("movie", "episode", "track")
@@ -158,6 +190,56 @@ fun itemMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, do
     if (canRemoveFromContinueWatching(item)) add(MenuEntry(ItemAction.RemoveFromContinueWatching))
 }
 
+/** Titles that hold others, all of which can be downloaded at once. */
+private val DOWNLOADED_WHOLE = setOf("show", "season", "album")
+
+/**
+ * What [item]'s menu lists on a phone or a tablet: [itemMenu], and where else to go from a card. A page
+ * has buttons for what starts it. [openPage] is the rating key of the page that is open, which needs no way to itself.
+ */
+fun touchMenu(item: MediaItem, watchlist: WatchlistToggle?, canQueue: Boolean, download: DownloadState?, onPage: Boolean = false, openPage: String? = null, kept: PartsKept = PartsKept()): List<MenuEntry> {
+    val ways = buildList {
+        val left = timeLeft(item)
+        if (!onPage) add(MenuEntry(ItemAction.Play, label = if (left != null) "Resume · $left" else ItemAction.Play.label))
+        if (left != null) add(MenuEntry(ItemAction.StartOver))
+        if (!onPage) {
+            if (showOf(item).let { it != null && it.ratingKey != openPage }) add(MenuEntry(ItemAction.GoToShow))
+            if (seasonOf(item).let { it != null && it.ratingKey != openPage }) add(MenuEntry(ItemAction.GoToSeason))
+        }
+        if (item.type in DOWNLOADED_WHOLE) {
+            val missing = item.leafCount?.let { it - kept.done }
+            when {
+                kept.open > 0 -> {
+                    if (kept.failed > 0) add(MenuEntry(ItemAction.ResumeDownload))
+                    add(MenuEntry(ItemAction.CancelDownload))
+                }
+                // How many says how much room they take.
+                missing == null || missing > 0 -> add(MenuEntry(ItemAction.Download, label = missing?.let { "Download ${partCount(item, it)}" } ?: ItemAction.Download.label))
+            }
+            if (kept.done > 0) add(MenuEntry(ItemAction.DeleteDownload))
+        }
+    }
+    return (ways + itemMenu(item, watchlist, canQueue, download, onPage)).sortedBy { it.action }
+}
+
+private fun partCount(item: MediaItem, count: Int): String = when {
+    item.type != "album" -> MediaFacts.episodeCount(count)
+    count == 1 -> "1 song"
+    else -> "$count songs"
+}
+
+private fun holder(ratingKey: String?, type: String, title: String?): MediaItem? = ratingKey?.let { MediaItem(it, "/library/metadata/$it", type, title.orEmpty()) }
+
+/** The show [item] is an episode or a season of. */
+private fun showOf(item: MediaItem): MediaItem? = when (item.type) {
+    "episode" -> holder(item.grandparentRatingKey, "show", item.grandparentTitle)
+    "season" -> holder(item.parentRatingKey, "show", item.parentTitle)
+    else -> null
+}
+
+/** The season [item] is an episode of. */
+private fun seasonOf(item: MediaItem): MediaItem? = if (item.type == "episode") holder(item.parentRatingKey, "season", item.parentTitle) else null
+
 /** The Watchlist toggle for an item: whether it is on the list, and whether a tap on it is saving. */
 data class WatchlistToggle(val entry: WatchlistItem, val onList: Boolean, val saving: Boolean) {
     companion object {
@@ -182,43 +264,137 @@ internal fun runItemAction(action: ItemAction, server: VerifiedServer, item: Med
         ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
         ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
         ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
-        ItemAction.Download, ItemAction.ResumeDownload -> viewModel.download(server, item)
-        ItemAction.CancelDownload, ItemAction.DeleteDownload -> viewModel.deleteDownload(server, item)
+        ItemAction.Download, ItemAction.ResumeDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.downloadAll(server, item) else viewModel.download(server, item)
+        ItemAction.CancelDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.cancelDownloads(server, item) else viewModel.deleteDownload(server, item)
+        ItemAction.DeleteDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.deleteDownloads(server, item) else viewModel.deleteDownload(server, item)
         ItemAction.GetInfo -> onSheet(ItemSheet.Info(server, item))
         ItemAction.RemoveFromContinueWatching -> viewModel.removeFromContinueWatching(server, item)
+        // Each kind of device has its own player and pages to go to.
+        ItemAction.Play, ItemAction.StartOver, ItemAction.GoToShow, ItemAction.GoToSeason -> Unit
     }
 }
 
-/** [item]'s menu, anchored to its caller. It reads what is playing only when it opens. A playlist that can be changed adds [onRemove]. */
+/** What [item]'s menu lists right now. Nothing means that it has none, and then there is no button for it either. */
 @Composable
-internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false, onRemove: (() -> Unit)? = null) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = Multiplex.sheetShape) {
-        val nav = LocalNavigator.current
-        val server = LocalServer.current
-        val watchlistState by viewModel.watchlist.collectAsStateWithLifecycle()
-        val watchlist = WatchlistToggle.of(item, watchlistState)
-        val download = LocalDownloads.current[item.ratingKey]
-        var confirming by remember { mutableStateOf(false) }
-        val canQueue = remember(item) { viewModel.canQueue(server, item) }
+internal fun rememberMenu(item: MediaItem, viewModel: AppViewModel, onPage: Boolean = false): List<MenuEntry> {
+    val server = LocalServer.current
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    val canQueue by remember(item, server) { viewModel.engine.status.map { viewModel.canQueue(server, item) }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(remember(item, server) { viewModel.canQueue(server, item) })
+    val downloads = LocalDownloads.current
+    val tickets by viewModel.openDownloads.collectAsStateWithLifecycle()
+    val kept = remember(item, downloads, tickets, server) { if (item.type in DOWNLOADED_WHOLE) viewModel.partsKept(server, item) else PartsKept() }
+    val openPage = (LocalNavigator.current.page as? Page.Item)?.item?.ratingKey
+    return touchMenu(item, WatchlistToggle.of(item, watchlist), canQueue, downloads[item.ratingKey], onPage, openPage, kept)
+}
 
-        fun run(action: ItemAction) {
-            if (action == ItemAction.DeleteDownload && !confirming) {
-                confirming = true
-                return
-            }
+/** Does what one line of a menu says. Going and playing are the phone's own. */
+private class MenuRun(private val item: MediaItem, private val siblings: List<MediaItem>, private val server: VerifiedServer, private val watchlist: WatchlistToggle?, private val viewModel: AppViewModel, private val nav: Navigator) {
+    fun run(action: ItemAction) {
+        when (action) {
+            ItemAction.Play -> nav.play(server, item, siblings)
+            ItemAction.StartOver -> nav.play(server, item, siblings, startMs = 0)
+            ItemAction.GoToShow -> showOf(item)?.let { nav.push(Page.Item(server, it)) }
+            ItemAction.GoToSeason -> seasonOf(item)?.let { nav.push(Page.Item(server, it)) }
+            else -> runItemAction(action, server, item, watchlist, viewModel) { nav.sheet = it }
+        }
+    }
+
+    /** Plays what [item] starts with, such as the next episode of a show, once its server has said which that is. */
+    suspend fun playFirst() {
+        viewModel.loadDetails(server, item)
+        val details = viewModel.catalog.details(server, item).value
+        val first = (details.target as? PlayState.Ready)?.item
+        if (first != null) nav.play(server, first, details.queueWith(first)) else viewModel.notify(details.error?.message ?: "${MediaFacts.title(item)} has nothing to play yet.")
+    }
+}
+
+/**
+ * [item]'s menu: on a card or a row a sheet that says what it is about, and on its own page, which
+ * says so already, a short list under the button. A playlist that can be changed adds [onRemove].
+ * [siblings] are what plays on after a song.
+ */
+@Composable
+internal fun ItemMenu(item: MediaItem, viewModel: AppViewModel, expanded: Boolean, onDismiss: () -> Unit, onPage: Boolean = false, siblings: List<MediaItem> = listOf(item), onRemove: (() -> Unit)? = null) {
+    if (!onPage && !expanded) return
+    val nav = LocalNavigator.current
+    val server = LocalServer.current
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    val entries = rememberMenu(item, viewModel, onPage)
+    val menu = MenuRun(item, siblings, server, WatchlistToggle.of(item, watchlist), viewModel, nav)
+    var confirming by remember(expanded) { mutableStateOf(false) }
+    var starting by remember(expanded) { mutableStateOf(false) }
+    if (starting) {
+        LaunchedEffect(Unit) {
+            menu.playFirst()
             onDismiss()
-            runItemAction(action, server, item, watchlist, viewModel) { nav.sheet = it }
         }
-        itemMenu(item, watchlist, canQueue, download, onPage).forEach { (action, enabled) ->
-            val warn = action == ItemAction.DeleteDownload && confirming
-            DropdownMenuItem(
-                text = { if (warn) Text(CONFIRM_DELETE, color = Multiplex.palette.warning) else Text(action.label) },
-                leadingIcon = { Icon(action.icon, null) },
-                enabled = enabled,
-                onClick = { run(action) },
-            )
+    }
+    fun run(action: ItemAction) = when {
+        action == ItemAction.DeleteDownload && !confirming -> confirming = true
+        action == ItemAction.Play && item.type in HOLDS_ITEMS -> starting = true
+        else -> {
+            onDismiss()
+            menu.run(action)
         }
-        if (onRemove != null) DropdownMenuItem({ Text(REMOVE_FROM_PLAYLIST) }, { onDismiss(); onRemove() }, leadingIcon = { Icon(Icons.Default.PlaylistRemove, null) })
+    }
+    if (onPage) {
+        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, shape = Multiplex.sheetShape) {
+            entries.forEach { entry ->
+                val warn = entry.action == ItemAction.DeleteDownload && confirming
+                DropdownMenuItem(
+                    text = { if (warn) Text(CONFIRM_DELETE, color = Multiplex.palette.warning) else Text(entry.label) },
+                    leadingIcon = { Icon(entry.action.icon, null) },
+                    enabled = entry.enabled,
+                    onClick = { run(entry.action) },
+                )
+            }
+        }
+        return
+    }
+    val spacing = Multiplex.spacing
+    MultiplexOptions(onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = spacing.half)) {
+            MenuHeading(item)
+            entries.forEach { entry ->
+                val warn = entry.action == ItemAction.DeleteDownload && confirming
+                MenuRow(if (warn) CONFIRM_DELETE else entry.label, entry.action.icon, entry.enabled && !starting, warn, busy = starting && entry.action == ItemAction.Play) { run(entry.action) }
+            }
+            if (onRemove != null) MenuRow(REMOVE_FROM_PLAYLIST, Icons.Default.PlaylistRemove) { onDismiss(); onRemove() }
+        }
+    }
+}
+
+private val MenuArt = 48.dp
+
+/** What the menu is about: its picture, title, and the line under it. */
+@Composable
+private fun MenuHeading(item: MediaItem) {
+    val spacing = Multiplex.spacing
+    val type = MaterialTheme.typography
+    Row(Modifier.padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.half), Arrangement.spacedBy(spacing.half + spacing.quarter), Alignment.CenterVertically) {
+        Poster(item, MenuArt)
+        Column(Modifier.weight(1f)) {
+            Text(MediaFacts.title(item), Modifier.semantics { heading() }, style = type.titleMedium, color = Multiplex.palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            MediaFacts.cardLines(item).joinToString(" · ").takeIf(String::isNotEmpty)?.let { Text(it, style = type.bodyMedium, color = Multiplex.palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+private val MenuIcon = 24.dp
+
+@Composable
+private fun MenuRow(label: String, icon: ImageVector, enabled: Boolean = true, warn: Boolean = false, busy: Boolean = false, onClick: () -> Unit) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    val color = if (warn) palette.warning else if (enabled || busy) palette.textPrimary else palette.textTertiary
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick).heightIn(min = SheetRowHeight).padding(horizontal = spacing.gutter, vertical = spacing.half),
+        Arrangement.spacedBy(spacing.gutter),
+        Alignment.CenterVertically,
+    ) {
+        if (busy) BusySpinner(Modifier.size(MenuIcon)) else Icon(icon, null, Modifier.size(MenuIcon), tint = if (warn) palette.warning else palette.textSecondary)
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = color)
     }
 }
 
@@ -252,6 +428,7 @@ internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifi
     val aspect = if (item.type == "episode") aspectForType("show") else aspectForType(item.type)
     var menu by remember(item.ratingKey) { mutableStateOf(false) }
     val hasMenu = canMark(item)
+    val grip = LocalGrip.current
     val title = MediaFacts.title(item)
     Box(modifier) {
         MultiplexTile(
@@ -263,9 +440,9 @@ internal fun ItemTile(item: MediaItem, viewModel: AppViewModel, modifier: Modifi
             lines = lines,
             progress = item.progress?.takeIf { it > 0f },
             menu = if (!hasMenu) null else ({ CardMenuButton(title) { menu = true } }),
-            onLongClick = if (!hasMenu) null else ({ menu = true }),
+            onLongClick = if (!hasMenu) null else ({ if (!grip.isHeld) menu = true }),
             onLongClickLabel = MORE_ACTIONS,
         )
-        if (hasMenu) Box(Modifier.align(Alignment.TopEnd).size(MenuTarget)) { ItemMenu(item, viewModel, menu, onDismiss = { menu = false }) }
+        if (hasMenu) ItemMenu(item, viewModel, menu, onDismiss = { menu = false })
     }
 }

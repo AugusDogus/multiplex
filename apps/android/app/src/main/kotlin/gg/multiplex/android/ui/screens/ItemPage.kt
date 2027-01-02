@@ -416,7 +416,7 @@ private fun OtherActions(item: MediaItem, viewModel: AppViewModel) {
             contentPadding = PaddingValues(horizontal = Multiplex.spacing.gutter),
         ) { ButtonLabel("Share", Icons.Outlined.Share) }
     }
-    if (canMark(item)) {
+    if (rememberMenu(item, viewModel, onPage = true).isNotEmpty()) {
         Box {
             OutlinedIconButton(onClick = { menu = true }, modifier = Modifier.size(PlayHeight), border = ButtonDefaults.outlinedButtonBorder(enabled = true)) { Icon(Icons.Default.MoreHoriz, "More actions for ${item.title}") }
             ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, onPage = true)

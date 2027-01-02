@@ -11,6 +11,12 @@ data class PartReport(val file: String?, val rows: List<InfoRow>, val streams: L
 
 data class VersionReport(val label: String, val rows: List<InfoRow>, val parts: List<PartReport>)
 
+/** One audio or subtitle track on one line: its [language], and what else tells it apart. */
+data class TrackLine(val language: String, val details: List<String>)
+
+/** One file in short: what people look for first, then its tracks. [label] tells it from the item's other files. */
+data class FileBrief(val label: String?, val file: String?, val facts: List<InfoRow>, val audio: List<TrackLine>, val subtitles: List<TrackLine>)
+
 /** What Get Info and an item's Video / Audio / Subtitles strip say about its files. */
 object MediaReport {
     private val SIZE_UNITS = listOf("B", "KB", "MB", "GB", "TB")
@@ -67,6 +73,70 @@ object MediaReport {
             },
         )
     }
+
+    /** Every file of [item] in short, for a screen one scrolls with a finger; empty for items without files of their own. */
+    fun brief(item: MediaItem): List<FileBrief> = item.media.flatMapIndexed { version, media ->
+        media.parts.mapIndexed { index, part ->
+            val video = part.streams(StreamKind.Video).firstOrNull()
+            val audio = part.streams(StreamKind.Audio)
+            val sound = audio.firstOrNull { it.selected } ?: audio.firstOrNull { it.default } ?: audio.firstOrNull()
+            val pixels = size(media.width ?: video?.width, media.height ?: video?.height)
+            val resolution = media.videoResolution?.let(::resolution)
+            FileBrief(
+                label = listOfNotNull("Version ${version + 1}".takeIf { item.media.size > 1 }, "Part ${index + 1}".takeIf { media.parts.size > 1 }).joinToString(", ").ifEmpty { null },
+                file = part.file,
+                facts = rows(
+                    "Size" to part.size?.takeIf { it > 0 }?.let(::fileSize),
+                    "Length" to (part.duration ?: media.duration)?.takeIf { it > 0 }?.let(MediaFormat::duration),
+                    "Resolution" to (resolution?.let { if (pixels == null) it else "$it ($pixels)" } ?: pixels),
+                    "HDR" to video?.let(::range),
+                    "Sound" to (sound?.let { trackLine(it).run { (listOf(language) + details).joinToString(" ") } } ?: media.audioCodec?.let(::codec)),
+                    "Video" to (video?.codec ?: media.videoCodec)?.let(::codec),
+                    "Bitrate" to media.bitrate?.takeIf { it > 0 }?.let(::bitrate),
+                ),
+                audio = audio.map(::trackLine),
+                subtitles = part.streams(StreamKind.Subtitle).map(::trackLine),
+            )
+        }
+    }
+
+    /** What [tracks] are, on one line: the language of the only one, or how many there are. */
+    fun count(tracks: List<TrackLine>): String {
+        val languages = tracks.map { it.language }.distinct().size
+        return when (tracks.size) {
+            1 -> tracks.first().language
+            languages -> "$languages languages"
+            else -> "${tracks.size} tracks"
+        }
+    }
+
+    /** `Dolby Vision`, `HDR10`, `HLG`; `No` for a picture in the standard range. */
+    private fun range(video: Stream): String? = when {
+        video.dolbyVisionProfile != null -> "Dolby Vision"
+        video.colorTrc == "smpte2084" -> "HDR10"
+        video.colorTrc == "arib-std-b67" -> "HLG"
+        // Servers leave the curve out of what they did not look into.
+        video.colorTrc == null && video.bitDepth == null -> null
+        else -> "No"
+    }
+
+    private fun trackLine(stream: Stream): TrackLine {
+        val language = stream.language ?: stream.languageCode ?: "Unknown language"
+        val channels = stream.channels?.let { CHANNELS[it] ?: "$it channels" }
+        val format = (stream.codec ?: stream.format)?.let(::codec)
+        return TrackLine(
+            language,
+            listOfNotNull(
+                format,
+                channels.takeIf { stream.kind == StreamKind.Audio },
+                "Forced".takeIf { stream.forced },
+                "SDH".takeIf { stream.hearingImpaired },
+                stream.title?.takeIf { it.isNotBlank() && !it.equals(language, ignoreCase = true) },
+            ),
+        )
+    }
+
+    private val CHANNELS = mapOf(1 to "Mono", 2 to "Stereo", 6 to "5.1", 7 to "6.1", 8 to "7.1")
 
     private fun streamRows(kind: StreamKind, stream: Stream): List<InfoRow> {
         val codec = "Codec" to stream.codec?.let(::codec)

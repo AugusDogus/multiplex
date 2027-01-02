@@ -5,16 +5,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -39,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +55,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -60,11 +66,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.CATEGORIES_SHOWN
 import gg.multiplex.android.Home
@@ -76,6 +88,7 @@ import gg.multiplex.android.browsedCategories
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.ServerScope
+import gg.multiplex.android.ui.floatingGlass
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.LocalReturns
@@ -127,25 +140,27 @@ internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composa
         if (viewModel.search.value == SearchState.Idle) viewModel.search(words.text.toString())
         snapshotFlow { words.text.toString() }.drop(1).collect(viewModel::search)
     }
-    LaunchedEffect(nav.wantsToType) {
-        if (!nav.wantsToType) return@LaunchedEffect
-        focus.requestFocus()
-        keyboard?.show()
-        nav.wantsToType = false
-    }
     val done: () -> Unit = {
         viewModel.rememberSearch(query)
         keyboard?.hide()
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        SearchField(words, nav::back, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus))
+    UnderField(field = {
+        // Beside the field, which is laid out after the rest of this page is composed.
+        LaunchedEffect(nav.wantsToType) {
+            if (!nav.wantsToType) return@LaunchedEffect
+            focus.requestFocus()
+            keyboard?.show()
+            nav.wantsToType = false
+        }
+        SearchField(words, nav::back, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).floatingGlass(it, CircleShape, FIELD_DENSITY).focusRequester(focus))
         notice()
+    }) { room ->
         when (val s = state) {
-            SearchState.Idle -> BeforeSearch(viewModel, home) { words.setTextAndPlaceCursorAtEnd(it); keyboard?.hide() }
-            is SearchState.Searching -> ResultsSkeleton()
-            is SearchState.Failed -> if (isSaid(s.error)) ResultsSkeleton() else Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
-            is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance())) {
+            SearchState.Idle -> BeforeSearch(viewModel, home, room) { words.setTextAndPlaceCursorAtEnd(it); keyboard?.hide() }
+            is SearchState.Searching -> ResultsSkeleton(room)
+            is SearchState.Failed -> if (isSaid(s.error)) ResultsSkeleton(room) else Box(Modifier.padding(room)) { Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) } }
+            is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = room) {
                 if (s.results.isEmpty) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
                 val (above, below) = s.results.aroundPeople
                 fun groups(groups: List<SearchGroup>) = groups.forEach { group ->
@@ -178,9 +193,59 @@ internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composa
     }
 }
 
+/**
+ * [content] scrolling under the frosted [field]. It gets the room to leave around its ends: below the
+ * field, and a gap above the keyboard, or above the navigation bar while that is closed.
+ */
+@Composable
+private fun UnderField(field: @Composable ColumnScope.(HazeState) -> Unit, content: @Composable (PaddingValues) -> Unit) {
+    val haze = rememberHazeState()
+    val canvas = Multiplex.palette.canvas
+    val closed = bottomClearance()
+    val gap = Multiplex.spacing.gutter
+    val keyboard = WindowInsets.ime.asPaddingValues()
+    val clock = with(LocalDensity.current) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    Scaffold(
+        topBar = {
+            // Read out first, though it is drawn last.
+            Column(
+                Modifier.semantics { isTraversalGroup = true; traversalIndex = -1f }
+                    // Only the clock has a ground of its own. It is gone halfway down the field, so none shows around that.
+                    .drawBehind {
+                        val end = (clock + size.height) / 2
+                        drawRect(Brush.verticalGradient(0f to canvas.copy(alpha = CLOCK_ALPHA), clock / end to canvas.copy(alpha = CLOCK_ALPHA), 1f to canvas.copy(alpha = 0f), endY = end), size = size.copy(height = end))
+                    }
+                    .statusBarsPadding(),
+            ) { field(haze) }
+        },
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0),
+    ) { bars ->
+        val top = bars.calculateTopPadding()
+        // Read while laying out, so that the keyboard on its way up composes nothing.
+        val room = remember(top, closed, gap, keyboard) {
+            object : PaddingValues {
+                override fun calculateTopPadding() = top
+                override fun calculateBottomPadding() = maxOf(closed, keyboard.calculateBottomPadding() + gap)
+                override fun calculateLeftPadding(layoutDirection: LayoutDirection) = 0.dp
+                override fun calculateRightPadding(layoutDirection: LayoutDirection) = 0.dp
+            }
+        }
+        Box(Modifier.fillMaxSize().hazeSource(haze)) { content(room) }
+    }
+}
+
+private const val CLOCK_ALPHA = 0.92f
+
+/** Denser than the navigation bar, whose words are larger and brighter. */
+private const val FIELD_DENSITY = 0.75f
+private const val QUIET_ALPHA = 0.8f
+
 @Composable
 private fun SearchField(words: TextFieldState, onBack: () -> Unit, onDone: () -> Unit, modifier: Modifier) {
     val palette = Multiplex.palette
+    // Bright enough over any tile that scrolls under it.
+    val quiet = palette.textPrimary.copy(alpha = QUIET_ALPHA)
     OutlinedTextField(
         words,
         modifier.fillMaxWidth(),
@@ -192,31 +257,31 @@ private fun SearchField(words: TextFieldState, onBack: () -> Unit, onDone: () ->
         lineLimits = TextFieldLineLimits.SingleLine,
         shape = CircleShape,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = palette.surface2,
-            unfocusedContainerColor = palette.surface2,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
             focusedBorderColor = palette.textTertiary,
             unfocusedBorderColor = Color.Transparent,
             cursorColor = palette.accent,
             focusedTextColor = palette.textPrimary,
             unfocusedTextColor = palette.textPrimary,
-            focusedPlaceholderColor = palette.textSecondary,
-            unfocusedPlaceholderColor = palette.textSecondary,
-            focusedLeadingIconColor = palette.textSecondary,
-            unfocusedLeadingIconColor = palette.textSecondary,
-            focusedTrailingIconColor = palette.textSecondary,
-            unfocusedTrailingIconColor = palette.textSecondary,
+            focusedPlaceholderColor = quiet,
+            unfocusedPlaceholderColor = quiet,
+            focusedLeadingIconColor = quiet,
+            unfocusedLeadingIconColor = quiet,
+            focusedTrailingIconColor = quiet,
+            unfocusedTrailingIconColor = quiet,
         ),
     )
 }
 
 /** What there is to see before anything is typed: the last searches, then categories to look through. */
 @Composable
-private fun BeforeSearch(viewModel: AppViewModel, home: Home?, onSearch: (String) -> Unit) {
+private fun BeforeSearch(viewModel: AppViewModel, home: Home?, room: PaddingValues, onSearch: (String) -> Unit) {
     val recent by viewModel.recentSearches.collectAsStateWithLifecycle()
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val libraries = remember(home?.server, shelves, pins) { home?.let { LibrarySource.browsed(it.server, ServerShelf.libraries(shelves), pins.sources) } }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = bottomClearance())) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
         if (recent.isNotEmpty()) RecentSearches(recent, onSearch, viewModel::forgetSearch, viewModel::forgetSearches)
         if (libraries == null) {
             SectionHeading(BROWSE)
@@ -282,7 +347,7 @@ private fun Browse(libraries: List<LibrarySource.OnServer>, viewModel: AppViewMo
         loaded.forEach { (source, categories) ->
             Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
                 Text(source.title, Modifier.padding(horizontal = spacing.gutter).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (categories is Remote.Loaded) CategoryTiles(source, browsedCategories(categories.value), viewModel) else CategorySkeleton("Loading ${source.title}", CATEGORIES_SHOWN)
+                if (categories is Remote.Loaded) CategoryTiles(source, browsedCategories(categories.value)) else CategorySkeleton("Loading ${source.title}", CATEGORIES_SHOWN)
             }
         }
     }
@@ -319,13 +384,10 @@ private fun CategorySkeleton(label: String, count: Int? = null) {
 }
 
 @Composable
-private fun CategoryTiles(source: LibrarySource.OnServer, categories: List<LibraryCategory>, viewModel: AppViewModel) {
+private fun CategoryTiles(source: LibrarySource.OnServer, categories: List<LibraryCategory>) {
     val nav = LocalNavigator.current
     TileLines(categories) { category, modifier ->
-        BrowseTile(category, modifier) {
-            viewModel.catalog.library(source.server, source.section).open(category)
-            nav.openLibrary(source)
-        }
+        BrowseTile(category, modifier) { nav.push(Page.Category(source, category)) }
     }
 }
 
@@ -348,9 +410,9 @@ private fun BrowseTile(category: LibraryCategory, modifier: Modifier, onClick: (
 
 /** Results in the place of those that wait for the server. */
 @Composable
-private fun ResultsSkeleton() {
+private fun ResultsSkeleton(room: PaddingValues) {
     val spacing = Multiplex.spacing
-    Column(Modifier.padding(horizontal = spacing.gutter)) {
+    Column(Modifier.padding(top = room.calculateTopPadding()).padding(horizontal = spacing.gutter)) {
         SkeletonLine(MaterialTheme.typography.titleSmall, Modifier.padding(top = spacing.half, bottom = spacing.quarter).width(HitHeight))
         SkeletonStack("Searching", HitHeight) {
             Row(Modifier.padding(vertical = spacing.quarter).height(HitHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {

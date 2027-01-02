@@ -25,6 +25,7 @@ import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +93,10 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
     val state: StateFlow<State> = _state.asStateFlow()
     private var job: Job? = null
 
+    /** Titles by their place, past the ones that were loaded in a row. */
+    private val _ahead = MutableStateFlow<Map<Int, MediaItem>>(emptyMap())
+    val ahead: StateFlow<Map<Int, MediaItem>> = _ahead.asStateFlow()
+
     init {
         load()
     }
@@ -106,12 +111,54 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
         if (_state.value.error != null) if (_state.value.isKept) refresh() else load()
     }
 
+    /**
+     * Loads what of the [seen] places is missing, and a little around them, without what comes before.
+     * It goes on until all of it is here, so the caller cancels it once other places are on screen.
+     */
+    suspend fun show(seen: IntRange) {
+        val near = (seen.first - LOAD_AHEAD).coerceAtLeast(0)..(seen.last + LOAD_AHEAD)
+        while (true) {
+            val listed = _state.value
+            if (listed.done) return
+            val nextPage = listed.next / PAGE_SIZE * PAGE_SIZE
+            val isAtEnd = near.last >= listed.next && near.first < nextPage + PAGE_SIZE
+            if (isAtEnd && listed.error == null) more()
+            // With titles behind it, the gap would be looked at without a word about it.
+            if (isAtEnd && listed.error != null && _ahead.value.isNotEmpty()) {
+                delay(RETRY_MS)
+                retry()
+            }
+            val last = (listed.total ?: 0) - 1
+            val missing = (near.first / PAGE_SIZE..minOf(near.last, last) / PAGE_SIZE).map { it * PAGE_SIZE }
+                .filter { page -> page > nextPage && (page..minOf(page + PAGE_SIZE - 1, last)).none { it in _ahead.value } }
+            // A list on its way past asks for nothing.
+            if (missing.isNotEmpty()) delay(SETTLE_MS)
+            val isWhole = missing.map { loadAhead(it) }.all { it }
+            if (isWhole) return
+            delay(RETRY_MS)
+        }
+    }
+
+    /** Whether the page that starts at [start] is here now. */
+    private suspend fun loadAhead(start: Int): Boolean {
+        val page = Page(start, PAGE_SIZE)
+        val loaded = fetch(page).valueOrNull() ?: kept?.invoke(page)?.valueOrNull() ?: return false
+        val places = (start until start + PAGE_SIZE).filterNot { it in loaded.missing }
+        _ahead.update { ahead ->
+            // What moved in the listing meanwhile may be here already, and is listed once.
+            val others = ahead.filterKeys { it !in start until start + PAGE_SIZE }
+            val known = others.values.mapTo(HashSet()) { it.ratingKey }
+            others + places.zip(loaded.items).filter { (_, item) -> known.add(item.ratingKey) }
+        }
+        return true
+    }
+
     /** Reads everything that shows again, in place of it once all of it is here. */
-    fun refresh() {
+    fun refresh(): Job {
         job?.cancel()
         val shown = _state.value
         _state.update { it.copy(loading = true, error = null) }
-        job = scope.launch {
+        return scope.launch {
             var fresh = State()
             do {
                 when (val page = fetch(Page(fresh.next, PAGE_SIZE))) {
@@ -120,7 +167,8 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
                 }
             } while (!fresh.done && (fresh.next < shown.next || fresh.items.isEmpty()))
             _state.value = fresh.copy(loading = false)
-        }
+            _ahead.value.keys.map { it / PAGE_SIZE * PAGE_SIZE }.distinct().forEach { loadAhead(it) }
+        }.also { job = it }
     }
 
     /** Loads everything up to and including [place] in one request, for jumping ahead. False when it could not be reached. */
@@ -157,7 +205,10 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
         }
     }
 
-    fun change(update: (MediaItem) -> MediaItem) = _state.update { it.copy(items = it.items.map(update)) }
+    fun change(update: (MediaItem) -> MediaItem) {
+        _state.update { it.copy(items = it.items.map(update)) }
+        _ahead.update { ahead -> ahead.mapValues { (_, item) -> update(item) } }
+    }
 
     fun cancel() {
         job?.cancel()
@@ -165,7 +216,41 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
 
     private companion object {
         const val PAGE_SIZE = 60
+
+        /** How many titles from the end of what is here the next ones start loading. */
+        const val LOAD_AHEAD = 20
+        const val SETTLE_MS = 100L
+        const val RETRY_MS = 2_000L
     }
+}
+
+/**
+ * A listing with a slot for each of its titles, so that a grid is as long as the library from the start:
+ * those loaded in a row, then one for every place behind them, empty until [PagedItems.show] has it.
+ */
+class Slots(private val listed: PagedItems.State, ahead: Map<Int, MediaItem>) {
+    private val behind: Map<Int, MediaItem> = if (ahead.isEmpty()) ahead else {
+        val known = listed.items.mapTo(HashSet()) { it.ratingKey }
+        ahead.filter { (place, item) -> place >= listed.next && item.ratingKey !in known }
+    }
+
+    /** One that failed ends where it got to, and says so there. */
+    val size: Int = listed.items.size + if (listed.done || (listed.error != null && behind.isEmpty())) 0 else ((listed.total ?: 0) - listed.next).coerceAtLeast(0)
+
+    operator fun get(slot: Int): MediaItem? = listed.items.getOrNull(slot) ?: behind[placeOf(slot)]
+
+    /** What is here on either side of [slot] without a gap: the photos or songs that one goes on to. */
+    fun around(slot: Int): List<MediaItem> {
+        val before = (slot downTo 0).asSequence().map(::get).takeWhile { it != null }.filterNotNull().toList().asReversed()
+        return before + (slot + 1 until size).asSequence().map(::get).takeWhile { it != null }.filterNotNull()
+    }
+
+    fun key(slot: Int): Any = get(slot)?.ratingKey ?: placeOf(slot)
+
+    /** The place in the listing of what is in [slot]. */
+    fun placeOf(slot: Int): Int = if (slot < listed.items.size) listed.placeOf(slot) else listed.next + slot - listed.items.size
+
+    fun slotOf(place: Int): Int = if (place < listed.next) listed.indexAt(place) else listed.items.size + place - listed.next
 }
 
 enum class LibraryTab(val label: String) {
@@ -182,6 +267,8 @@ class LibraryBrowser(
     val section: Section,
     private val client: LibraryClient,
     private val scope: CoroutineScope,
+    /** What a page of its own shows of the library; null for the library itself. */
+    category: LibraryCategory? = null,
 ) {
     private val hubsOf: suspend (LibraryClient) -> PlexResult<List<Hub>> = { it.sectionHubs(server, section.key) }
     private val typesOf: suspend (LibraryClient) -> PlexResult<List<BrowseType>> = { it.browseTypes(server, section.key) }
@@ -192,7 +279,7 @@ class LibraryBrowser(
     private val busy = mutableSetOf<StateFlow<*>>()
     private val old = mutableSetOf<StateFlow<*>>()
 
-    private val _tab = MutableStateFlow(LibraryTab.Recommended)
+    private val _tab = MutableStateFlow(if (category == null) LibraryTab.Recommended else LibraryTab.Library)
     val tab: StateFlow<LibraryTab> = _tab.asStateFlow()
 
     private val _hubs = MutableStateFlow<Remote<List<Hub>>>(Remote.Idle)
@@ -211,7 +298,7 @@ class LibraryBrowser(
     private val _values = MutableStateFlow<Map<String, Remote<List<FilterValue>>>>(emptyMap())
     val values: StateFlow<Map<String, Remote<List<FilterValue>>>> = _values.asStateFlow()
 
-    private val _query = MutableStateFlow(LibraryQuery(type = LibraryQuery.defaultType(section.type)))
+    private val _query = MutableStateFlow(category?.let(::queryOf) ?: LibraryQuery(type = LibraryQuery.defaultType(section.type)))
     val query: StateFlow<LibraryQuery> = _query.asStateFlow()
 
     private val _items = MutableStateFlow(listing(_query.value))
@@ -221,12 +308,17 @@ class LibraryBrowser(
     private val _letters = MutableStateFlow(LetterIndex(emptyList()))
     val letters: StateFlow<LetterIndex> = _letters.asStateFlow()
 
-    fun loadLetters() {
+    private var lettersBackwards = false
+
+    /** Loads [letters], from A to Z. With [backwards] also for a listing from Z to A. */
+    fun loadLetters(backwards: Boolean = lettersBackwards) {
+        lettersBackwards = backwards
         val query = _query.value
+        val forwards = if (backwards) query.copy(sort = query.sort.copy(descending = false)) else query
         _letters.value = LetterIndex(emptyList())
-        if (!LetterIndex.applies(query)) return
+        if (!LetterIndex.applies(forwards)) return
         scope.launch {
-            val loaded = client.letters(server, section.key, query).valueOrNull() ?: client.kept().letters(server, section.key, query).valueOrNull()
+            val loaded = client.letters(server, section.key, forwards).valueOrNull() ?: client.kept().letters(server, section.key, forwards).valueOrNull()
             if (loaded != null && query == _query.value) _letters.value = loaded
         }
     }
@@ -241,27 +333,42 @@ class LibraryBrowser(
     private fun listing(query: LibraryQuery) = PagedItems(scope, kept = { page -> client.kept().browse(server, section.key, query, page) }) { page -> client.browse(server, section.key, query, page) }
 
     init {
-        load(_hubs, hubsOf)
+        if (category == null) load(_hubs, hubsOf)
         load(_types, typesOf)
     }
 
-    private fun <T> load(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>) {
-        if (into in busy || (into.value is Remote.Loaded && into !in old)) return
+    private fun <T> load(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>): Job? {
+        if (into in busy || (into.value is Remote.Loaded && into !in old)) return null
         busy += into
         into.value = into.value.whileAsked()
-        scope.launch {
+        return scope.launch {
             if (into.fill(client, ask)) old -= into else old += into
             busy -= into
         }
     }
 
+    private fun <T> again(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>): Job? {
+        if (into.value is Remote.Idle) return null
+        old += into
+        return load(into, ask)
+    }
+
+    /** Reads what the open tab shows again, in place of it, and returns once that is done. */
+    suspend fun refreshTab() {
+        when (_tab.value) {
+            LibraryTab.Recommended -> again(_hubs, hubsOf)
+            LibraryTab.Library -> {
+                again(_types, typesOf)
+                _items.value.refresh()
+            }
+            LibraryTab.Collections -> again(_collections, collectionsOf)
+            LibraryTab.Categories -> again(_categories, categoriesOf)
+            LibraryTab.Playlists -> null
+        }?.join()
+    }
+
     /** Reads again what was opened, and what failed. */
     fun refresh() {
-        fun <T> again(into: MutableStateFlow<Remote<T>>, ask: suspend (LibraryClient) -> PlexResult<T>) {
-            if (into.value is Remote.Idle) return
-            old += into
-            load(into, ask)
-        }
         again(_hubs, hubsOf)
         again(_types, typesOf)
         again(_collections, collectionsOf)
@@ -309,9 +416,11 @@ class LibraryBrowser(
 
     /** Opens the Library tab filtered to [category], keeping the section's own item type. */
     fun open(category: LibraryCategory) {
-        browse(category.query.let { it.copy(type = it.type ?: LibraryQuery.defaultType(section.type)) })
+        browse(queryOf(category))
         open(LibraryTab.Library)
     }
+
+    private fun queryOf(category: LibraryCategory): LibraryQuery = category.query.let { it.copy(type = it.type ?: LibraryQuery.defaultType(section.type)) }
 
     fun change(update: (MediaItem) -> MediaItem) {
         _items.value.change(update)
@@ -352,6 +461,7 @@ sealed interface PlayState {
 /** Keeps the libraries, grids and items opened so far, so going back shows them as they were left. */
 class Catalog(private val client: LibraryClient, private val scope: CoroutineScope) {
     private val libraries = mutableMapOf<LibraryRef, LibraryBrowser>()
+    private val categoryPages = mutableMapOf<Pair<LibraryRef, String>, LibraryBrowser>()
     private val grids = mutableMapOf<Pair<String, String>, PagedItems>()
     private val people = mutableMapOf<Pair<String, String>, MutableStateFlow<Remote<Appearances>>>()
     private val details = mutableMapOf<Pair<String, String>, MutableStateFlow<ItemDetails>>()
@@ -368,6 +478,13 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     fun library(server: VerifiedServer, section: Section): LibraryBrowser =
         libraries.getOrPut(LibraryRef(server.machineIdentifier, section.key)) { LibraryBrowser(server, section, client, scope) }
+
+    /** The titles of [category] on a page of their own, which leaves the library itself as it was. */
+    fun category(source: LibrarySource.OnServer, category: LibraryCategory): LibraryBrowser =
+        categoryPages.getOrPut(source.ref to category.key) { LibraryBrowser(source.server, source.section, client, scope, category) }
+
+    private fun browsers(machineIdentifier: String): List<LibraryBrowser> =
+        (libraries.values + categoryPages.values).filter { it.server.machineIdentifier == machineIdentifier }
 
     /** Everything behind a hub's [key]. */
     fun grid(server: VerifiedServer, key: String): PagedItems =
@@ -431,7 +548,7 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
         // The tile it was opened from may have counted before something was added.
         state.update { it.copy(item = if (virtual) it.item.copy(leafCount = loaded.size) else it.item, children = loaded, error = if (virtual) null else it.error) }
         if (item.type == "artist") {
-            val songs = client.songs(server, item.ratingKey)
+            val songs = client.leaves(server, item.ratingKey)
             return when (songs) {
                 is PlexResult.Err -> failed(songs.error)
                 is PlexResult.Ok -> state.update { it.copy(songs = songs.value, target = PlayTarget.ofList(songs.value)?.let(PlayState::Ready) ?: PlayState.Nothing) }
@@ -463,13 +580,13 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     /** The server with [machineIdentifier] is back: reads again what was opened of it. Pages of a title do so themselves. */
     fun refresh(machineIdentifier: String) {
-        libraries.values.filter { it.server.machineIdentifier == machineIdentifier }.forEach { it.refresh() }
+        browsers(machineIdentifier).forEach { it.refresh() }
         grids.filterKeys { it.first == machineIdentifier }.values.forEach { it.refresh() }
     }
 
     /** Applies a confirmed change on [server] to everything already loaded from it. */
     fun change(server: VerifiedServer, update: (MediaItem) -> MediaItem) {
-        libraries.values.filter { it.server.machineIdentifier == server.machineIdentifier }.forEach { it.change(update) }
+        browsers(server.machineIdentifier).forEach { it.change(update) }
         grids.filterKeys { it.first == server.machineIdentifier }.values.forEach { it.change(update) }
         people.filterKeys { it.first == server.machineIdentifier }.values.forEach { state ->
             state.update { if (it is Remote.Loaded) Remote.Loaded(it.value.map(update)) else it }
@@ -481,6 +598,7 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     fun clear() {
         libraries.clear()
+        categoryPages.clear()
         people.clear()
         grids.values.forEach { it.cancel() }
         grids.clear()

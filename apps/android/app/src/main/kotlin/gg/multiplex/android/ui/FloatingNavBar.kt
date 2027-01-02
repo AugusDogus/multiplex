@@ -320,11 +320,12 @@ internal fun FloatingNavBar(
 /**
  * The floating chrome's frost: a 32dp Haze blur of the page under a tonal tint, Material's level-2
  * elevation shadow and a hairline edge, clipped to [shape]. Opaque surface where glass is off.
+ * [density] is how much of the page the tint hides.
  */
 @Composable
-internal fun Modifier.floatingGlass(haze: HazeState, shape: Shape): Modifier {
+internal fun Modifier.floatingGlass(haze: HazeState, shape: Shape, density: Float = TINT_ALPHA): Modifier {
     val palette = Multiplex.palette
-    val tint = palette.surface2.copy(alpha = TINT_ALPHA)
+    val tint = palette.surface2.copy(alpha = density)
     val edge = palette.textPrimary.copy(alpha = EDGE_ALPHA)
     val frost = remember(tint, palette.canvas) {
         HazeBlurStyle {

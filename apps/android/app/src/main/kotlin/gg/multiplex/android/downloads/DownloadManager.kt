@@ -94,6 +94,9 @@ interface DownloadAccount {
     fun forgetServers()
 }
 
+/** How much of a show, a season or an album is on this device: how many are [done], [open] and, of those, [failed]. */
+data class PartsKept(val done: Int = 0, val open: Int = 0, val failed: Int = 0)
+
 /** How the downloads are doing as a whole, for whatever keeps the app alive meanwhile. */
 enum class Outlook { Idle, Working, Stuck }
 

@@ -4,6 +4,7 @@ import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.EpgAiring
 import gg.multiplex.core.media.LetterIndex
+import gg.multiplex.core.media.LetterStart
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.LibraryQuery
 import gg.multiplex.core.media.LibrarySort
@@ -118,6 +119,12 @@ class TvBrowseTest {
             assertEquals("A", index.at(71)?.letter)
             assertEquals("C", index.at(72)?.letter)
         }
+    }
+
+    @Test
+    fun `from Z to A the letters start where the later ones end`() {
+        val index = LetterIndex(listOf(LetterStart("#", 0), LetterStart("A", 2), LetterStart("Z", 9)))
+        assertEquals(listOf(LetterStart("Z", 0), LetterStart("A", 1), LetterStart("#", 8)), index.reversed(10).starts)
     }
 
     @Test

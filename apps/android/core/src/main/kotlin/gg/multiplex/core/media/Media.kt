@@ -2,6 +2,7 @@ package gg.multiplex.core.media
 
 import gg.multiplex.core.net.LenientBoolean
 import gg.multiplex.core.net.LenientInt
+import gg.multiplex.core.net.LenientLong
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -232,6 +233,10 @@ data class MediaItem(
     val audienceRating: Double? = null,
     /** Unix seconds this item was last played. */
     val lastViewedAt: Long? = null,
+    /** Unix seconds this item came into its library. */
+    @Serializable(with = LenientLong::class) val addedAt: Long? = null,
+    /** The day it first came out, `2024-03-01`. */
+    val originallyAvailableAt: String? = null,
     val parentThumb: String? = null,
     /** Seasons of a show, albums of an artist, items of a collection. */
     @Serializable(with = LenientInt::class) val childCount: Int? = null,

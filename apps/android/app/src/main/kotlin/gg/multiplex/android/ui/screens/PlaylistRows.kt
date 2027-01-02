@@ -261,7 +261,7 @@ private fun FilmRow(index: Int, item: MediaItem, siblings: List<MediaItem>, view
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions for ${item.title}", tint = palette.textSecondary) }
-                ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, onRemove = onRemove)
+                ItemMenu(item, viewModel, menu, onDismiss = { menu = false }, siblings = siblings, onRemove = onRemove)
             }
             drag?.invoke()
         }

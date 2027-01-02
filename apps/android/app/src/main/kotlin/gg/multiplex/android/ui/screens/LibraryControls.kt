@@ -54,9 +54,9 @@ import gg.multiplex.core.media.LibraryQuery
 
 private val GlyphSize = 16.dp
 
-/** `TV Shows ⌄  All ⌄  ↑ Title        42`: the type, the filter, the sort and the count, all from the server. */
+/** `TV Shows ⌄  All ⌄  ↑ Title        42`: the type, the filter, the sort and the count, all from the server. A page that is one filter itself has the [sortOnly]. */
 @Composable
-internal fun LibraryControls(browser: LibraryBrowser, items: PagedItems) {
+internal fun LibraryControls(browser: LibraryBrowser, items: PagedItems, sortOnly: Boolean = false) {
     val loaded by browser.types.collectAsStateWithLifecycle()
     val query by browser.query.collectAsStateWithLifecycle()
     val listing by items.state.collectAsStateWithLifecycle()
@@ -65,9 +65,9 @@ internal fun LibraryControls(browser: LibraryBrowser, items: PagedItems) {
     val spacing = Multiplex.spacing
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(spacing.half), Alignment.CenterVertically) {
         FlowRow(Modifier.weight(1f), Arrangement.spacedBy(spacing.half), Arrangement.spacedBy(spacing.half)) {
-            if (loaded is Remote.Loading || loaded is Remote.Idle) SKELETON_PILLS.forEach { Skeleton(Modifier.size(it, PillHeight).clip(CircleShape)) }
-            if (types.size > 1 && type != null) TypeMenu(types, type) { browser.browse(query.withType(it)) }
-            if (type != null && type.filters.isNotEmpty()) FilterMenu(type, query, browser)
+            if (loaded is Remote.Loading || loaded is Remote.Idle) SKELETON_PILLS.takeLast(if (sortOnly) 1 else SKELETON_PILLS.size).forEach { Skeleton(Modifier.size(it, PillHeight).clip(CircleShape)) }
+            if (!sortOnly && types.size > 1 && type != null) TypeMenu(types, type) { browser.browse(query.withType(it)) }
+            if (!sortOnly && type != null && type.filters.isNotEmpty()) FilterMenu(type, query, browser)
             if (type != null && type.sorts.isNotEmpty()) SortMenu(type, query) { browser.browse(it) }
         }
         listing.total?.let { Text(it.toString(), style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary) }
