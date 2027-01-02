@@ -98,12 +98,14 @@ final class LibraryModel {
         case .recommended:
             if !answered.contains(tab) { await loadHubs() }
         case .library:
-            if !hasTypesFromServer { await loadTypes() }
+            // The titles do not wait for the filters.
+            async let filters: Void = hasTypesFromServer ? () : loadTypes()
             #if os(tvOS)
             if !slots.isAnswered { await loadPage() }
             #else
             if !pages.isAnswered { await loadPage() }
             #endif
+            await filters
         case .collections:
             if !answered.contains(tab) { await loadCollections() }
         case .playlists:
