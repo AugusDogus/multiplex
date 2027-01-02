@@ -90,31 +90,26 @@ struct HomePinForm: View {
                 .font(theme.font(.body).weight(.semibold))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
-            SecureField(AppleScreenCopy.homePinPrompt, text: $pin)
-                .keyboardType(.numberPad)
-                .font(theme.font(.body).monospaced())
-                .focused($isFocused)
+            Group {
                 #if os(iOS)
-                .padding(theme.gap * 0.6)
-                .background(theme.palette.surface3.color, in: RoundedRectangle(cornerRadius: theme.tileRadius))
+                SecureField(AppleScreenCopy.homePinPrompt, text: $pin)
+                    .keyboardType(.numberPad)
+                    .font(theme.font(.body).monospaced())
+                    .padding(theme.gap * 0.6)
+                    .background(theme.palette.surface3.color, in: RoundedRectangle(cornerRadius: theme.tileRadius))
+                    .focused($isFocused)
+                    .onAppear { isFocused = true }
                 #else
-                // The system draws no prompt in a secure field on Apple TV, which leaves an empty pill.
-                .overlay {
-                    if pin.isEmpty {
-                        Text(AppleScreenCopy.homePinPrompt)
-                            .font(theme.font(.caption))
-                            .foregroundStyle(theme.palette.textPrimary.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity))
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
+                TVTextRow(prompt: AppleScreenCopy.homePinPrompt, text: $pin, isSecure: true)
+                    .modifier(OffersFocus())
                 #endif
-                .onChange(of: pin) { _, next in
-                    // Digits only, at most four: Plex Home PINs are exactly 4 digits.
-                    let digits = String(next.filter { $0.isASCII && $0.isNumber }.prefix(HomePin.length))
-                    if digits != next { pin = digits }
-                    if !digits.isEmpty { pinError = nil }
-                }
+            }
+            .onChange(of: pin) { _, next in
+                // Digits only, at most four: Plex Home PINs are exactly 4 digits.
+                let digits = String(next.filter { $0.isASCII && $0.isNumber }.prefix(HomePin.length))
+                if digits != next { pin = digits }
+                if !digits.isEmpty { pinError = nil }
+            }
             Text(pinError ?? AppleScreenCopy.homePinHint)
                 .font(theme.font(.overline))
                 .foregroundStyle(pinError == nil ? theme.palette.textSecondary.color : theme.palette.warning.color)
@@ -133,7 +128,6 @@ struct HomePinForm: View {
             }
             .font(theme.font(.caption))
         }
-        .onAppear { isFocused = true }
     }
 
     private func submit() {
