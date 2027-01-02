@@ -36,6 +36,8 @@ data class DownloadTicket(
     val original: MediaItem? = null,
     /** How often it was converted anew since the viewer asked for it. */
     val restarts: Int = 0,
+    /** How many bytes of [file] are on this device for sure, whatever the partial file looks like. Null in tickets from before this was kept. */
+    val safeBytes: Long? = null,
 ) {
     val key: DownloadKey get() = record.key
 
