@@ -1897,6 +1897,8 @@ static bool counting(void) { return card() && says("Trying again in"); }
 static bool network_card(void) { return card() && says("nor plex.tv"); }
 static bool off_card(void) { return card() && says("does not answer"); }
 static bool error_card(void) { return card() && says("with an error"); }
+static bool offers_profiles(void) { return on_reach() && says("Switch Profile"); }
+static bool offers_none(void) { return on_reach() && !says("Switch Profile"); }
 static bool servers_listed(void) {
   return app()->panel_depth > 0u && app()->people_count > 1u;
 }
@@ -2025,6 +2027,9 @@ static void journey_reach_error(void) {
   server("{\"failing\":true}");
   restart();
   eventually(error_card, "a card says that it answers with an error");
+  eventually(offers_profiles, "with the other profiles, as plex.tv answers");
+  server("{\"alone\":true}");
+  eventually(offers_none, "not when there is only one");
   server("{\"failing\":false}");
   eventually(at_home, "Home appears");
   still_signed_in();
@@ -2049,6 +2054,8 @@ static void journey_reach_network(void) {
   server("{\"away\":true,\"offline\":true}");
   restart();
   eventually(network_card, "a card says to check the network");
+  run_ms(4000);
+  CHECK(network_card() && !says("Switch Profile"), "and offers no other profile");
   server("{\"away\":false,\"offline\":false}");
   eventually(at_home, "Home appears once there is one");
   still_signed_in();
@@ -2138,14 +2145,104 @@ static void journey_reach_other(void) {
 
 }
 
+static bool no_servers_card(void) {
+  return on_reach() && says("No server to connect to") && says("has no server yet");
+}
+static bool profiles_listed(void) {
+  return mpx_panel_top(app()) == MPX_PANEL_PROFILES && app()->people_count == 2u;
+}
+static bool on_pin_pad(void) { return mpx_panel_top(app()) == MPX_PANEL_PROFILE_PIN; }
+static bool wrong_pin(void) { return on_pin_pad() && says("That PIN is not right"); }
+static bool no_server_said(void) {
+  return app()->now_ms < app()->message_ms &&
+         strstr(app()->message, "That profile has no server.") != NULL;
+}
+
+/* The one who runs the Home, or the one with a PIN. */
+static void choose_profile(bool locked) {
+  const size_t to = app()->people[0].locked == locked ? 0u : 1u;
+  choose_row(app()->people[to].name);
+  press(MPX_BTN_ACCEPT);
+}
+
+static void type_pin(const char *digits) {
+  for (; *digits != '\0'; ++digits) {
+    const uint8_t to = (uint8_t)(*digits - '1');
+    const uint8_t *at = &app()->panel[app()->panel_depth - 1u].focus;
+    while (*at / 3 != to / 3)
+      press(*at / 3 < to / 3 ? MPX_BTN_DOWN : MPX_BTN_UP);
+    while (*at != to)
+      press(*at < to ? MPX_BTN_RIGHT : MPX_BTN_LEFT);
+    press(MPX_BTN_ACCEPT);
+  }
+}
+
+/* A profile whose account has no server is no dead end. */
+static void journey_reach_profile(void) {
+  puts("Switching to a profile that has no server");
+  sign_in_and_save();
+  char owner[MPX_APP_NAME_MAX], kid[MPX_APP_NAME_MAX];
+  memcpy(owner, app()->profile_name, sizeof(owner));
+  server("{\"serverless\":true}");
+  go(MPX_MENU_PROFILE, 0u);
+  choose_row("Switch Profile");
+  press(MPX_BTN_ACCEPT);
+  eventually(profiles_listed, "the profiles");
+  choose_profile(true);
+  CHECK(on_pin_pad(), "it asks for the PIN");
+  type_pin("1234");
+  eventually(no_server_said, "it says that this profile has none");
+  CHECK(online() && !strcmp(app()->profile_name, owner), "nothing has changed");
+
+  puts("It had one, and its server is gone at the next start");
+  server("{\"serverless\":false}");
+  type_pin("1234");
+  eventually(home_ready, "Home of the other profile");
+  settle();
+  memcpy(kid, app()->profile_name, sizeof(kid));
+  CHECK(strcmp(owner, kid) != 0, "it is another profile");
+  server("{\"away\":true,\"serverless\":true}");
+  restart();
+  eventually(no_servers_card, "a card says that there is none");
+  CHECK(!says("Choose Server"), "and offers no empty list of servers");
+  eventually(offers_profiles, "it offers the other profiles");
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(profiles_listed, "the profiles");
+  for (size_t i = 0u; i < 2u; ++i)
+    CHECK(app()->people[i].chosen == !strcmp(app()->people[i].name, kid),
+          "only the one signed in is marked");
+  const unsigned tries = state()->reach_tries;
+  run_ms(7000);
+  CHECK(profiles_listed() && state()->reach_tries == tries,
+        "no try takes the list away");
+  choose_profile(true);
+  type_pin("9999");
+  eventually(wrong_pin, "a wrong PIN is said");
+  run_ms(4000);
+  CHECK(on_pin_pad() && state()->reach_tries == tries, "nor the PIN");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_BACK);
+  CHECK(no_servers_card() || on_reach(), "Back returns to the card");
+  eventually(offers_profiles, "with the button still there");
+  press(MPX_BTN_ACCEPT);
+  eventually(profiles_listed, "the profiles");
+  choose_profile(false);
+  eventually(home_ready, "Home of the first profile");
+  CHECK(!strcmp(app()->profile_name, owner), "without signing out");
+  still_signed_in();
+  settle();
+}
+
 static void journey_reach_sign_out(void) {
   puts("The server is off, and the viewer signs out");
   sign_in_and_save();
   server("{\"away\":true}");
   restart();
-  eventually(card, "the card");
-  press(MPX_BTN_RIGHT);
-  press(MPX_BTN_RIGHT);
+  eventually(offers_profiles, "the card, with every button");
+  for (int i = 0; i < 3; ++i)
+    press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT); /* The last one, in one row or in two. */
   press(MPX_BTN_ACCEPT);
   CHECK(says("Press Again"), "it asks once more");
   press(MPX_BTN_ACCEPT);
@@ -2395,6 +2492,7 @@ int main(int argc, char **argv) {
                   {"reach-refused", journey_reach_refused},
                   {"reach-other", journey_reach_other},
                   {"reach-sign-out", journey_reach_sign_out},
+                  {"reach-profile", journey_reach_profile},
                   {"settings", journey_settings},
                   {"settings-picked", journey_settings_picked}};
   start();

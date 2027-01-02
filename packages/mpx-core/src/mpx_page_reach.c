@@ -6,8 +6,49 @@
  * it does not, the app itself is there, with Home or another page taking shape. The
  * runner keeps trying either way. */
 
-enum { PATIENCE_MS = 6000, BUTTONS = 3 };
-typedef enum Way { WAY_AGAIN = 0, WAY_SERVER, WAY_SIGN_OUT } Way;
+enum { PATIENCE_MS = 6000 };
+typedef enum Way {
+  WAY_AGAIN = 0,
+  WAY_SERVER,
+  WAY_PROFILE,
+  WAY_SIGN_OUT,
+  WAYS
+} Way;
+
+static bool offers(const MpxApp *app, int way) {
+  return way == WAY_SERVER    ? app->reach.why != MPX_REACH_NO_SERVERS
+         : way == WAY_PROFILE ? app->reach.profiles
+                              : way >= 0 && way < WAYS;
+}
+
+/* The focused button, or the first when that one has gone. Others may come and go
+ * beside it. */
+static int way_of(const MpxApp *app) {
+  return offers(app, app->prompt_col) ? app->prompt_col : WAY_AGAIN;
+}
+
+/* All four are too wide for one row of the narrow picture. */
+static bool two_rows(const MpxApp *app) {
+  return app->tier == MPX_TIER_4 && !app->wide && offers(app, WAY_SERVER) &&
+         offers(app, WAY_PROFILE);
+}
+
+static void move(MpxApp *app, uint32_t pressed) {
+  const int way = way_of(app);
+  const bool back = (pressed & (MPX_BTN_LEFT | MPX_BTN_UP)) != 0u;
+  int by = back ? -1 : 1;
+  if (two_rows(app)) {
+    if ((pressed & (back ? MPX_BTN_LEFT : MPX_BTN_RIGHT)) == 0u)
+      by *= 2;
+    else if (way % 2 != (back ? 1 : 0))
+      return; /* The end of its row. */
+  }
+  int to = way + by;
+  while (to >= 0 && to < WAYS && !offers(app, to))
+    to += by;
+  if (offers(app, to))
+    app->prompt_col = (uint8_t)to;
+}
 
 static bool has_words(const MpxApp *app) {
   return app->reach.why != MPX_REACH_FIRST ||
@@ -28,18 +69,19 @@ void mpx_reach_follow(MpxApp *app) {
 void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
   if (pressed != 0u && (pressed & MPX_BTN_ACCEPT) == 0u)
     app->panel_sure = false;
-  if ((pressed & (MPX_BTN_LEFT | MPX_BTN_UP)) != 0u) {
-    if (app->prompt_col > 0u)
-      --app->prompt_col;
-  } else if ((pressed & (MPX_BTN_RIGHT | MPX_BTN_DOWN)) != 0u) {
-    if (app->prompt_col + 1u < BUTTONS)
-      ++app->prompt_col;
+  const int way = way_of(app);
+  app->prompt_col = (uint8_t)way;
+  if ((pressed & (MPX_BTN_LEFT | MPX_BTN_UP | MPX_BTN_RIGHT | MPX_BTN_DOWN)) !=
+      0u) {
+    move(app, pressed);
   } else if ((pressed & MPX_BTN_ACCEPT) != 0u) {
-    if (app->prompt_col == WAY_SERVER)
+    if (way == WAY_SERVER)
       mpx_panel_open(app, MPX_PANEL_SERVERS);
-    else if (app->prompt_col == WAY_SIGN_OUT && !app->panel_sure)
+    else if (way == WAY_PROFILE)
+      mpx_panel_open(app, MPX_PANEL_PROFILES);
+    else if (way == WAY_SIGN_OUT && !app->panel_sure)
       app->panel_sure = true;
-    else if (app->prompt_col == WAY_SIGN_OUT)
+    else if (way == WAY_SIGN_OUT)
       mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
     else
       app->reach.again = !app->reach.trying;
@@ -66,8 +108,35 @@ static void busy_line(MpxUi *ui, int16_t y, const char *text) {
               ui->font.body, MPX_ALIGN_LEFT);
 }
 
+/* One row of buttons, in the middle. kind says what a tap on them does. */
+static void render_buttons(MpxUi *ui, int16_t y, const char *const *labels,
+                           size_t from, size_t to, int focus, MpxTouchKind kind) {
+  const int16_t space = mpx_ui_px(ui, 16);
+  int16_t across = (int16_t)-space;
+  for (size_t i = from; i < to; ++i)
+    if (labels[i] != NULL)
+      across = (int16_t)(across + space +
+                         mpx_ui_button_w(ui, ui->action, false, labels[i]));
+  int16_t at = (int16_t)((ui->vp.w - across) / 2);
+  for (size_t i = from; i < to; ++i) {
+    if (labels[i] == NULL)
+      continue;
+    const int16_t bw = mpx_ui_button(
+        ui, at, y, ui->action, NULL, labels[i], focus == (int)i,
+        i == WAY_SIGN_OUT && mpx_nav_busy(ui->app, MPX_REQUEST_SIGN_OUT));
+    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {at, y, bw, ui->action},
+                                      .kind = kind,
+                                      .press = MPX_BTN_ACCEPT,
+                                      .row = kind == MPX_TOUCH_CELL ? 1 : -1,
+                                      .col = kind == MPX_TOUCH_CELL ? (int16_t)i : -1,
+                                      .index = (uint8_t)i});
+    at = (int16_t)(at + bw + space);
+  }
+}
+
 /* Plain words in the middle, and the ways on under them. who is said after them, or
- * is empty. focus is the button that has it, or -1. */
+ * is empty. A way without a label is not offered. focus is the button that has it,
+ * or -1. */
 static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
                          const char *const *labels, size_t count, int focus,
                          MpxTouchKind kind) {
@@ -78,12 +147,17 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
       [MPX_REACH_SERVER] = "It does not answer. It may be off, or on a network "
                            "this console cannot get to.",
       [MPX_REACH_ERROR] = "It answers, but only with an error. It may still be "
-                          "starting."};
+                          "starting.",
+      [MPX_REACH_NO_SERVERS] = "This Plex account has no server yet. Add or share "
+                               "one at plex.tv."};
   const MpxApp *app = ui->app;
   char title[MPX_APP_NAME_MAX + 24], next[40], words[MPX_APP_NAME_MAX + 160];
-  snprintf(title, sizeof(title),
-           reach->why == MPX_REACH_FIRST ? "Waiting for %s" : "Cannot reach %s",
-           server_of(app));
+  if (reach->why == MPX_REACH_NO_SERVERS)
+    mpx_copy_text(title, sizeof(title), "No server to connect to");
+  else
+    snprintf(title, sizeof(title),
+             reach->why == MPX_REACH_FIRST ? "Waiting for %s" : "Cannot reach %s",
+             server_of(app));
   const uint64_t left =
       reach->next_ms > app->now_ms ? reach->next_ms - app->now_ms : 0u;
   snprintf(next, sizeof(next), "Trying again in %u s",
@@ -91,17 +165,16 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
   snprintf(words, sizeof(words), "%s%s%s", why[reach->why],
            who[0] != '\0' ? " " : "", who);
 
-  const int16_t space = mpx_ui_px(ui, 16), gap = mpx_ui_px(ui, ui->sd ? 24 : 28);
-  int16_t across = (int16_t)-space;
-  for (size_t i = 0u; i < count; ++i)
-    across = (int16_t)(across + space +
-                       mpx_ui_button_w(ui, ui->action, false, labels[i]));
+  const int16_t gap = mpx_ui_px(ui, ui->sd ? 24 : 28);
+  const size_t rows = count == WAYS && two_rows(app) ? 2u : 1u;
+  const int16_t under = (int16_t)((ui->action + mpx_ui_px(ui, 16) + 1) & ~1);
+  const int16_t buttons = (int16_t)(ui->action + (rows > 1u ? under : 0));
   const int16_t w = ui->copy_w, line = mpx_ui_line(ui->font.body);
   const int16_t x = (int16_t)((ui->vp.w - w) / 2);
   const int16_t head = mpx_ui_paragraph_h(ui, w, title, ui->font.title, 2);
   const int16_t said = mpx_ui_paragraph_h(ui, w, words, ui->font.body, 5);
   int16_t y = (int16_t)(
-      ((ui->vp.h - head - said - line - ui->action - 3 * gap) / 2) & ~1);
+      ((ui->vp.h - head - said - line - buttons - 3 * gap) / 2) & ~1);
   mpx_ui_centered(ui, (MpxRect){x, y, w, 0}, title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
                   ui->font.title, 2);
   y = (int16_t)((y + head + gap) & ~1);
@@ -115,35 +188,30 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
     mpx_ui_text(ui, (MpxRect){x, y, w, line}, next, MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_CENTER);
   y = (int16_t)((y + line + gap) & ~1);
-  int16_t at = (int16_t)((ui->vp.w - across) / 2);
-  for (size_t i = 0u; i < count; ++i) {
-    const int16_t bw =
-        mpx_ui_button(ui, at, y, ui->action, NULL, labels[i], focus == (int)i,
-                      i == WAY_SIGN_OUT && mpx_nav_busy(app, MPX_REQUEST_SIGN_OUT));
-    mpx_ui_touch(ui, (MpxTouchTarget){.rect = {at, y, bw, ui->action},
-                                      .kind = kind,
-                                      .press = MPX_BTN_ACCEPT,
-                                      .row = kind == MPX_TOUCH_CELL ? 1 : -1,
-                                      .col = kind == MPX_TOUCH_CELL ? (int16_t)i : -1,
-                                      .index = (uint8_t)i});
-    at = (int16_t)(at + bw + space);
-  }
+  for (size_t i = 0u; i < rows; ++i)
+    render_buttons(ui, (int16_t)(y + (int16_t)i * under), labels, count / rows * i,
+                   count / rows * (i + 1u), focus, kind);
 }
 
 void mpx_page_reach_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Select"}};
-  const char *labels[BUTTONS] = {"Try Again", "Choose Server", "Sign Out"};
+  const char *labels[WAYS] = {"Try Again", "Choose Server", "Switch Profile",
+                              "Sign Out"};
   const MpxApp *app = ui->app;
+  const int way = way_of(app);
+  for (int i = 0; i < WAYS; ++i)
+    if (!offers(app, i))
+      labels[i] = NULL;
   const bool named = app->profile_name[0] != '\0';
   char who[MPX_APP_NAME_MAX + 32];
   mpx_ui_ambient(ui, false);
   snprintf(who, sizeof(who),
            named ? "You are still signed in as %s." : "You are still signed in.",
            app->profile_name);
-  if (app->panel_sure && app->prompt_col == WAY_SIGN_OUT)
+  if (app->panel_sure && way == WAY_SIGN_OUT)
     labels[WAY_SIGN_OUT] = "Press Again"; /* It asks once more. */
-  render_words(ui, &app->reach, who, labels, BUTTONS,
-               app->panel_depth == 0u ? app->prompt_col : -1, MPX_TOUCH_PROMPT);
+  render_words(ui, &app->reach, who, labels, WAYS,
+               app->panel_depth == 0u ? way : -1, MPX_TOUCH_PROMPT);
   mpx_ui_hints(ui, hints, 1u);
 }
 

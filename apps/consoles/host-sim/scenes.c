@@ -1260,6 +1260,38 @@ static void reach_error(MpxApp *app) {
   app->prompt_col = 1u;
 }
 
+/* The profile last used has no server, and somebody else in its Home may. */
+static void reach_no_servers(MpxApp *app) {
+  reach_card(app, MPX_REACH_NO_SERVERS);
+  app->reach.profiles = true;
+}
+static void reach_no_servers_alone(MpxApp *app) {
+  reach_card(app, MPX_REACH_NO_SERVERS);
+}
+/* Every button there can be. */
+static void reach_profiles(MpxApp *app) {
+  reach_card(app, MPX_REACH_SERVER);
+  app->reach.profiles = true;
+  app->prompt_col = 2u;
+}
+static void reach_profiles_sure(MpxApp *app) {
+  reach_profiles(app);
+  press(app, MPX_BTN_RIGHT);
+  press(app, MPX_BTN_ACCEPT);
+}
+static void reach_profiles_open(MpxApp *app) {
+  reach_no_servers(app);
+  press(app, MPX_BTN_RIGHT);
+  press(app, MPX_BTN_ACCEPT);
+  app->request.kind = MPX_REQUEST_NONE;
+  app->people_count = 2u;
+  strcpy(app->people[0].name, "Maya");
+  app->people[0].locked = true;
+  strcpy(app->people[1].name, "Robin");
+  app->people[1].chosen = true;
+  rest(app);
+}
+
 static void pin_no_code(MpxApp *app) {
   app->screen = MPX_SCREEN_PIN_AUTH;
   app->ambient[0] = app->ambient_next[0] = app->pin_code[0] = '\0';
@@ -1717,6 +1749,11 @@ const Scene scenes[] = {
     {"reach-server", reach_server},
     {"reach-network", reach_network},
     {"reach-error", reach_error},
+    {"reach-no-servers", reach_no_servers},
+    {"reach-no-servers-alone", reach_no_servers_alone},
+    {"reach-profiles", reach_profiles},
+    {"reach-profiles-sure", reach_profiles_sure},
+    {"reach-profiles-open", reach_profiles_open},
     {"home", home},
     {"home-light", home_light},
     {"movie-light", movie_light},

@@ -55,7 +55,7 @@ SYNC_GROUPS := watch next people rooms recovery library
 # slow, large or gone.
 JOURNEY_TEST := $(BUILD_DIR)/test-journeys
 JOURNEYS := first-start browse logos filters playlists play speed held episodes trouble music book photos back search letters korean live room people touch away revoked \
-	search-start start-page reach-off reach-error reach-slow reach-network reach-moved reach-refused reach-other reach-sign-out \
+	search-start start-page reach-off reach-error reach-slow reach-network reach-moved reach-refused reach-other reach-profile reach-sign-out \
 	settings settings-picked
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-fno-omit-frame-pointer

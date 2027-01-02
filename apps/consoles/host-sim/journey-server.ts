@@ -8,6 +8,8 @@
  *   offline      true closes plex.tv, which has a port of its own, false opens it
  *   failing      true answers every request to the server with a 500
  *   revoke       true refuses every token seen so far
+ *   serverless   true tells every managed profile that it has no server
+ *   alone        true lists only one profile
  *   movies       how many movies library 1 holds
  *   broken       true refuses every segment of a video or a song
  *   fixed        true refuses to change the tracks of a title
@@ -26,6 +28,8 @@ type Settings = {
   offline?: boolean;
   failing?: boolean;
   revoke?: boolean;
+  serverless?: boolean;
+  alone?: boolean;
   broken?: boolean;
   silent?: boolean;
   fixed?: boolean;
@@ -51,6 +55,8 @@ function settings(ask: unknown): Settings {
         name === "offline" ||
         name === "failing" ||
         name === "revoke" ||
+        name === "serverless" ||
+        name === "alone" ||
         name === "broken" ||
         name === "silent" ||
         name === "fixed") &&
@@ -76,11 +82,15 @@ const state = {
   title: "",
   broken: false,
   failing: false,
+  serverless: false,
+  alone: false,
   silent: false,
   fixed: false,
   holdMs: 0,
 };
 const seen = new Set<string>();
+/** The tokens handed out to profiles that do not run their Home. */
+const managed = new Set<string>();
 const revoked = new Set<string>();
 let requests = 0;
 
@@ -191,6 +201,16 @@ async function answer(req: Request) {
     const Dvr = [...dvrs(await reply.json()), second];
     return Response.json({ MediaContainer: { size: Dvr.length, Dvr } });
   }
+  if (url.pathname.endsWith("/switch") && reply.ok) {
+    const profile: unknown = await reply.clone().json();
+    if (typeof profile === "object" && profile !== null && field(profile, "admin") === false)
+      managed.add(String(field(profile, "authToken")));
+  }
+  if (state.alone && url.pathname === "/api/v2/home/users" && reply.ok) {
+    const home: unknown = await reply.json();
+    const users = typeof home === "object" && home !== null && field(home, "users");
+    return Response.json({ users: Array.isArray(users) ? users.slice(0, 1) : [] });
+  }
   if (state.title !== "" && reply.headers.get("content-type")?.includes("json"))
     return Response.json(renamed(await reply.json()), { status: reply.status });
   return new Response(await reply.arrayBuffer(), { status: reply.status, headers: reply.headers });
@@ -214,9 +234,9 @@ const other = listen(0, async (req) =>
 const openPlex = (port: number) =>
   listen(port, async (req) => {
     const reply = await answer(req);
-    return new URL(req.url).pathname === "/api/v2/resources" && reply.ok
-      ? Response.json(placed(await reply.json()))
-      : reply;
+    if (new URL(req.url).pathname !== "/api/v2/resources" || !reply.ok) return reply;
+    const none = state.serverless && managed.has(req.headers.get("X-Plex-Token") ?? "");
+    return Response.json(none ? [] : placed(await reply.json()));
   });
 let plex: ReturnType<typeof openPlex> | undefined = openPlex(0);
 const plexPort = plex.port ?? 0;
@@ -241,6 +261,8 @@ const control = Bun.serve({
       }
       if (ask.revoke === true) for (const token of seen) revoked.add(token);
       state.failing = ask.failing ?? state.failing;
+      state.serverless = ask.serverless ?? state.serverless;
+      state.alone = ask.alone ?? state.alone;
       if (ask.away === true || ask.moved === true) {
         await server?.stop(true);
         server = undefined;

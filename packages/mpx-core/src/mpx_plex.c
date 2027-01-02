@@ -644,22 +644,28 @@ MpxStatus mpx_px_try_server(MpxPlexClient *c, MpxStrSlice resource) {
 }
 
 MpxStatus mpx_plex_discover_server(MpxPlexClient *c) {
+  if (!c)
+    return MPX_ERR_INVALID_ARG;
   MpxStrSlice resources;
+  c->no_servers = false;
   MpxStatus st =
       mpx_px_request(c, RESOURCES, "GET",
               "/api/v2/resources?includeHttps=1&includeRelay=1", &resources);
   if (st != MPX_OK)
     return st;
-  bool first = true;
+  bool first = true, any = false;
   for (;;) {
     MpxStrSlice resource;
     st = mpx_json_array_next(&resources, &first, &resource);
-    if (st != MPX_OK)
+    if (st != MPX_OK) {
+      c->no_servers = st == MPX_ERR_NOT_FOUND && !any;
       return st;
+    }
     char provides[64];
     st = mpx_json_find_str(resource, "provides", provides, sizeof(provides));
     if (st == MPX_OK && !provides_has_token(provides, "server"))
       continue;
+    any = true;
     char id[sizeof(c->wanted_machine)];
     if (c->wanted_machine[0] &&
         (mpx_px_read_id(resource, "clientIdentifier", id, sizeof(id)) !=
