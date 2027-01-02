@@ -44,7 +44,7 @@ impl DesktopState {
             };
         } else {
             self.panel = Panel::Closed;
-            self.send(Command::Profile(profile.uuid, None));
+            self.send(Command::Profile(profile, None));
         }
     }
 
@@ -52,9 +52,9 @@ impl DesktopState {
         if let Panel::ProfilePin { profile, pin } = &self.panel
             && pin.text.len() == PIN_LENGTH
         {
-            let (uuid, pin) = (profile.uuid.clone(), pin.text.clone());
+            let (profile, pin) = (profile.clone(), pin.text.clone());
             self.panel = Panel::Closed;
-            self.send(Command::Profile(uuid, Some(pin)));
+            self.send(Command::Profile(profile, Some(pin)));
         }
     }
 

@@ -9,7 +9,7 @@ use crate::{
     downloads::{Control, Saved, Scope, Step, Wanted},
     in_window::Setting,
     metadata::Metadata,
-    net::{Account, Client, Error, PinnedSource, Result, Room, Session},
+    net::{Account, Client, Error, PinnedSource, Profile, Result, Room, Session},
     places::Known,
     playback::{PlaybackTelemetry, SeekTarget},
     playback_defaults::{Pick, Picks, PlaybackDefaults},
@@ -107,7 +107,8 @@ pub(crate) enum Command {
     /// Whether the player of a room is on screen, or was closed to the library or the lobby.
     Watching(bool),
     Profiles,
-    Profile(String, Option<String>),
+    /// Switch to this Plex Home profile, with its PIN if it has one.
+    Profile(Profile, Option<String>),
     /// Open Plex's sign-in page as soon as there is one.
     SignIn,
     /// Stop waiting for the sign-in page that is open.

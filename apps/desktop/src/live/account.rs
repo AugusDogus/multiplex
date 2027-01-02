@@ -345,10 +345,10 @@ pub(super) fn reach(
                 reacher.drop_pick();
             }
             Ok(Command::OpenServer(id)) => reacher.pick(id),
-            Ok(Command::Profile(id, pin)) => {
+            Ok(Command::Profile(profile, pin)) => {
                 send(Update::Status(String::new()));
                 let (client, token) = (client.clone(), token.to_owned());
-                let switch = move || client.profile_token(&token, &id, pin.as_deref());
+                let switch = move || client.profile_token(&token, &profile, pin.as_deref());
                 switching = Some(aside(switch));
             }
             Ok(Command::Art(request, mut wanted)) => {
@@ -406,9 +406,12 @@ pub(super) fn reach(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::{
-        Notify, run,
-        tests::{NOWHERE, TestResult, plex},
+    use crate::{
+        live::{
+            Notify, run,
+            tests::{NOWHERE, TestResult, plex},
+        },
+        net::Profile,
     };
     use std::sync::{Arc, Mutex};
 
@@ -709,6 +712,50 @@ mod tests {
         })
     }
 
+    fn switch(title: &str, pin: Option<&str>) -> Command {
+        Command::Profile(profile(title), pin.map(Into::into))
+    }
+
+    fn profile(title: &str) -> Profile {
+        Profile {
+            uuid: title.to_lowercase(),
+            title: title.into(),
+            protected: title == "Maya",
+            thumb: None,
+        }
+    }
+
+    #[test]
+    fn only_a_pin_that_was_sent_and_refused_is_called_wrong() -> TestResult {
+        for (status, pin, is_wrong) in [
+            (400, Some("9999"), true),
+            (401, Some("9999"), true),
+            (403, Some("9999"), true),
+            (422, Some("9999"), true),
+            (403, None, false),
+            (404, Some("9999"), false),
+            (429, Some("9999"), false),
+            (503, Some("9999"), false),
+        ] {
+            let origin =
+                plex(move |method, _| (method == "POST").then(|| (status, serde_json::json!({}))))?;
+            let answer =
+                Client::new(Some(&origin))?.profile_token("account", &profile("Maya"), pin);
+            let words = match answer {
+                Err(Error::PinRefused(name)) if is_wrong => {
+                    assert_eq!(name, "Maya");
+                    Error::PinRefused(name).to_string()
+                }
+                // What any other request says of it.
+                Err(error @ Error::Status(..)) if !is_wrong => error.to_string(),
+                other => return Err(format!("{status} {pin:?}: {other:?}").into()),
+            };
+            assert_eq!(words.contains("did not accept that PIN for Maya"), is_wrong);
+            assert!(!words.contains("9999"));
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_profile_without_a_server_leads_back_to_another_one() -> TestResult {
         let start = Start::on(&home(true)?)?;
@@ -717,19 +764,17 @@ mod tests {
         assert_eq!(card.profile.as_deref(), Some("guest"));
         assert_eq!(card.user.as_deref(), Some("Guest"));
         // A wrong PIN is said, and neither signs out nor stops the tries.
-        let maya = Command::Profile("maya".into(), Some("9999".into()));
-        start.commands.send(maya)?;
+        start.commands.send(switch("Maya", Some("9999")))?;
         loop {
             match start.updates.recv_timeout(Duration::from_secs(9))? {
-                Update::Failed(Error::Status(_, 401)) => break,
+                Update::Failed(Error::PinRefused(name)) if name == "Maya" => break,
                 Update::SignIn(SignIn::Reaching(_)) | Update::Status(_) => {}
                 Update::Profiles(profiles) => assert_eq!(profiles.len(), 3),
                 _ => return Err("the card was left".into()),
             }
         }
         start.until(is_waiting)?;
-        let augie = Command::Profile("augie".into(), None);
-        start.commands.send(augie)?;
+        start.commands.send(switch("Augie", None))?;
         start.opens()?;
         start.end()
     }
@@ -738,8 +783,16 @@ mod tests {
     fn a_profile_without_a_server_is_not_passed_over_in_silence() -> TestResult {
         let start = Start::on(&home(false)?)?;
         start.opens()?;
-        let guest = Command::Profile("guest".into(), None);
-        start.commands.send(guest)?;
+        // A wrong PIN leaves the library open, and is said there too.
+        start.commands.send(switch("Maya", Some("9999")))?;
+        loop {
+            match start.updates.recv_timeout(Duration::from_secs(9))? {
+                Update::Failed(Error::PinRefused(name)) if name == "Maya" => break,
+                Update::Switched | Update::Failed(_) => return Err("not about the PIN".into()),
+                _ => {}
+            }
+        }
+        start.commands.send(switch("Guest", None))?;
         while !matches!(
             start.updates.recv_timeout(Duration::from_secs(9))?,
             Update::Switched
