@@ -11,7 +11,10 @@ struct ReachView: View {
     @State private var choosing: Choice?
     @State private var offlineDownloadsVisible = false
     #if os(tvOS)
-    @FocusState private var isOnTryAgain: Bool
+    private enum Stop: Hashable { case tryAgain, choice(Choice) }
+    @FocusState private var focus: Stop?
+    /// What was chosen last, to come back to its button.
+    @State private var cameFrom: Choice?
     #endif
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -35,6 +38,9 @@ struct ReachView: View {
             app.router.awaitFocus()
             #endif
         }
+        #if os(tvOS)
+        .onChange(of: choosing) { _, now in if let now { cameFrom = now } }
+        #endif
         // Nothing is left to choose.
         .onChange(of: state.offersServers) { _, offers in if !offers, choosing == .server { choosing = nil } }
         // Nothing may move away under someone choosing a server or a profile, or using a download.
@@ -66,20 +72,22 @@ struct ReachView: View {
 
     @ViewBuilder private var buttons: some View {
         #if os(tvOS)
-        // All of them can be more than the screen is wide.
-        if app.hasOfflineDownloads {
-            VStack(spacing: theme.gap) {
-                row { ways }
-                row { leaving }
-            }
-            // By itself it would begin on whatever is furthest left.
-            .defaultFocus($isOnTryAgain, true)
-        } else {
-            row {
-                ways
-                leaving
+        Group {
+            // All of them can be more than the screen is wide.
+            if app.hasOfflineDownloads {
+                VStack(spacing: theme.gap) {
+                    row { ways }
+                    row { leaving }
+                }
+            } else {
+                row {
+                    ways
+                    leaving
+                }
             }
         }
+        // By itself it would begin on whatever is furthest left.
+        .defaultFocus($focus, firstStop)
         #else
         VStack(spacing: theme.gap / 2) {
             ways
@@ -89,6 +97,15 @@ struct ReachView: View {
     }
 
     #if os(tvOS)
+    /// Where focus begins: on the button the viewer comes back from, if it is still there.
+    private var firstStop: Stop {
+        switch cameFrom {
+        case .server where state.offersServers: .choice(.server)
+        case .profile where state.offersProfiles(app.homeUsers): .choice(.profile)
+        default: .tryAgain
+        }
+    }
+
     private func row(@ViewBuilder _ buttons: () -> some View) -> some View {
         // Wider than the words above it, which wrap.
         // Room for the lift of the focused one, which made the gap beside it look smaller.
@@ -102,7 +119,7 @@ struct ReachView: View {
         Button { app.tryAgain() } label: { ReachLabel(ReachCopy.tryAgain) }
             .multiplexButton(prominent: true)
             #if os(tvOS)
-            .focused($isOnTryAgain)
+            .focused($focus, equals: .tryAgain)
             #endif
         if let other = state.failure?.other {
             Button { app.pickServer(other) } label: {
@@ -113,10 +130,16 @@ struct ReachView: View {
         if state.offersServers {
             Button { choosing = .server } label: { ReachLabel(ReachCopy.chooseServer) }
                 .multiplexButton()
+                #if os(tvOS)
+                .focused($focus, equals: .choice(.server))
+                #endif
         }
         if state.offersProfiles(app.homeUsers) {
             Button { choosing = .profile } label: { ReachLabel(AppleScreenCopy.switchProfile) }
                 .multiplexButton()
+                #if os(tvOS)
+                .focused($focus, equals: .choice(.profile))
+                #endif
         }
     }
 
@@ -212,9 +235,20 @@ private struct ProfileChoices: View {
             .accessibilityAddTraits(.isHeader)
         #if os(iOS)
         SettingsCard(fill: theme.palette.surface3.color) { HomeProfileRows { pinTarget = $0 } }
+        back
         #else
-        TVHomeProfiles()
+        VStack(spacing: theme.gap * 1.5) {
+            TVHomeProfiles()
+            // As wide as the profiles, so that Down leads to it from each of them.
+            back
+                .frame(maxWidth: .infinity)
+                .focusSection()
+        }
+        .fixedSize()
         #endif
+    }
+
+    private var back: some View {
         Button("Back", action: close)
             .multiplexButton()
     }
