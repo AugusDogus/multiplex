@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   ChevronRight,
   LogOut,
@@ -32,6 +33,8 @@ export interface AccountActions {
   readonly homeUsers: readonly HomeUser[];
   readonly onSwitchProfile: SwitchProfile;
   readonly onSwitchServer: (machineIdentifier: string) => void;
+  /** Shows what goes on on the account's own server; absent for whoever has none. */
+  readonly onOpenServer?: (() => void) | undefined;
   readonly onSignOut: () => void;
 }
 
@@ -49,7 +52,7 @@ export function AccountDrawer(
     readonly onSettings: () => void;
   },
 ) {
-  const { session, server } = props;
+  const { session, server, onOpenServer } = props;
   const servers = useSteady(props.servers, props.open);
   const homeUsers = useSteady(props.homeUsers, props.open);
   const popup = useRef<HTMLDivElement>(null);
@@ -104,13 +107,23 @@ export function AccountDrawer(
               ) : null}
               {servers.length > 1 ? (
                 <Row
-                  icon={Server}
-                  label="Server"
+                  icon={ArrowLeftRight}
+                  label="Switch Server"
                   value={server?.name}
                   autoFocus={last === "Servers"}
                   onClick={() => show("Servers")}
                 />
               ) : null}
+              {onOpenServer === undefined ? null : (
+                <Row
+                  icon={Server}
+                  label="Server"
+                  onClick={() => {
+                    close();
+                    onOpenServer();
+                  }}
+                />
+              )}
               <Row
                 icon={Settings}
                 label="Settings"
@@ -144,7 +157,7 @@ export function AccountDrawer(
             />
           </List>
         ) : (
-          <List title="Server" onBack={step.back}>
+          <List title="Switch Server" onBack={step.back}>
             {servers.map((entry) => {
               const isCurrent = entry.machineIdentifier === server?.machineIdentifier;
               return (

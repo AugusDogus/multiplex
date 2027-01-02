@@ -12,6 +12,7 @@ Every app makes and accepts the same links, on `https://multiplex.gg`.
 | `/library?section=<sectionKey>&server=<id>`        | A library                                  |
 | `/library/<kind>?server=<id>`                      | The first library of a kind (web only)     |
 | `/hub?key=<path>&title=<name>&server=<id>`         | Everything in one row of Home              |
+| `/server?tab=history&server=<id>`                  | What goes on on a server (web only)        |
 | `/room/<roomId>`, `/r/<roomId>`                    | A Watch Together room                      |
 
 - `<ratingKey>`, `<sectionKey>` and a person's `<id>` are the server's own numbers, so they mean something only together with `server`, the `machineIdentifier` that `/identity` answers with. Each is 1 to 128 of `A-Z a-z 0-9 _ -`. Keep this order of parameters when writing, accept any order when reading, and ignore parameters you do not know.

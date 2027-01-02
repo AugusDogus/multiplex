@@ -17,6 +17,7 @@ function ownTab(view: View): Tab | "None" | undefined {
     case "Search":
       return "Search";
     case "Settings":
+    case "Server":
       return "You";
     case "Watchlist":
       return "None";

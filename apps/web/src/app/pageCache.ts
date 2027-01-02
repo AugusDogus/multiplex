@@ -1,5 +1,6 @@
 /** Everything the pages of one account on one server have read, for as long as the app is open. */
 import { Effect, Result, Schema as S } from "effect";
+import { PlayPage, type Playing, TopPlayed, Viewer } from "../client/activity";
 import { type BrowsePage, BrowseType, BrowseValue } from "../client/browse";
 import type { Appearances } from "../client/cast";
 import { KeptProgram, type Program } from "../client/guide";
@@ -17,6 +18,8 @@ export type Airs = { readonly channel: string; readonly programs: readonly Progr
 const Guides = S.Array(S.Struct({ channel: S.String, programs: S.Array(KeptProgram) }));
 /** A server has one guide, whatever hour it is. */
 export const theGuide = "now";
+/** What there is one of for a whole server. */
+export const theServer = "all";
 
 /** The rows of a long list from one place on, a page of them. */
 export type ListPage = {
@@ -237,6 +240,39 @@ export function makePageCache(
       ...shared,
       ...shelf("guide", Guides),
       limit: 1,
+      weigh: one,
+      map: asIs,
+    }),
+    /** Who plays what, under `theServer`. Not on disk: of the last time it would be untrue. */
+    playing: keep<readonly Playing[]>({ ...shared, limit: 1, weigh: one, map: asIs }),
+    /** Everybody the server knows, under `theServer`. */
+    viewers: keep<readonly Viewer[]>({
+      ...shared,
+      ...shelf("viewers", S.Array(Viewer)),
+      limit: 1,
+      weigh: one,
+      map: asIs,
+    }),
+    /** The latest plays, by whom and what they are narrowed to. */
+    plays: keep<PlayPage>({
+      ...shared,
+      ...shelf("plays", PlayPage),
+      limit: 30,
+      weigh: one,
+      map: asIs,
+    }),
+    /** As far down as somebody has scrolled, from the latest on, under the same names. */
+    morePlays: keep<PlayPage>({
+      ...shared,
+      limit: 6_000,
+      weigh: ({ plays }) => plays.length,
+      map: asIs,
+    }),
+    /** What was played most, by how many days that is about. */
+    topPlayed: keep<TopPlayed>({
+      ...shared,
+      ...shelf("topPlayed", TopPlayed),
+      limit: 3,
       weigh: one,
       map: asIs,
     }),

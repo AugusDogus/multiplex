@@ -132,13 +132,17 @@ const ofAccount = ({ catalog }: Ready, read: ServerCatalog): Catalog => {
   return { ...read, pinned, watchlist, rooms, begunElsewhere };
 };
 
-const keptServer = ({ name, machineIdentifier, uri, local, relay }: VerifiedServer) => ({
-  name,
-  machineIdentifier,
-  uri,
-  local,
-  relay,
-});
+const keptServer = (server: VerifiedServer) => {
+  const { name, machineIdentifier, uri, local, relay, owned } = server;
+  return {
+    name,
+    machineIdentifier,
+    uri,
+    local,
+    relay,
+    ...(owned === undefined ? {} : { owned }),
+  };
+};
 
 /**
  * Stale-while-revalidate for the Home screen: the last verified catalog is painted on the first
@@ -151,9 +155,16 @@ export const CatalogCache = {
   snapshot: (ready: Ready): CatalogSnapshot => {
     const { session, catalog } = ready;
     const { server } = catalog;
-    const { id, uuid, username, title, thumb } = session.user;
+    const { id, uuid, username, title, thumb, restricted } = session.user;
     return {
-      user: { id, uuid, username, title, ...(thumb === undefined ? {} : { thumb }) },
+      user: {
+        id,
+        uuid,
+        username,
+        title,
+        ...(thumb === undefined ? {} : { thumb }),
+        ...(restricted === undefined ? {} : { restricted }),
+      },
       server: keptServer(server),
       access: server.accessToken === session.token ? "Account" : "Server",
       ...(ready.servers.length > 1 ? { servers: ready.servers.map(keptServer) } : {}),

@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { Activity, type PlayFilter } from "./activity";
 import { makeServerAccess, withAccess, withAccessNow } from "./access";
 import { Auth, type Session } from "./auth";
 import { Browse, type BrowseFilter, type BrowseQuery } from "./browse";
@@ -171,6 +172,16 @@ export function createWebClient(given: PlexContext) {
     /** Tunes a channel; `id` opens one already tuned again under the name it has. */
     liveStream: (server: VerifiedServer, channel: Channel, options?: { readonly id?: string }) =>
       on(server, (named) => Library.liveStream(ctx, named, channel, options)),
+    /** What only the owner of a server may ask it, apart from `history`, which has their own plays. */
+    activity: {
+      playing: (server: VerifiedServer) => Activity.playing(ctx, server),
+      viewers: (server: VerifiedServer) => Activity.viewers(ctx, server),
+      history: (
+        server: VerifiedServer,
+        options: PlayFilter & { readonly start: number; readonly size: number },
+      ) => Activity.history(ctx, server, options),
+      top: (server: VerifiedServer, days: number) => Activity.top(ctx, server, days),
+    },
     plan: (
       server: VerifiedServer,
       item: MediaItem,

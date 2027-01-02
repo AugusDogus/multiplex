@@ -34,6 +34,7 @@ import { PageName, PageTitle } from "./PageTitle";
 import { useRecentSearches } from "./recentSearches";
 import { type Destination, Route } from "./router";
 import { SearchPage } from "./SearchPage";
+import { ServerFrame, ServerSkelly } from "./ServerFrame";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
 import { type Remembered, Storage } from "./storage";
 import { useTab } from "./tab";
@@ -72,7 +73,12 @@ function LibrarySkelly({ route }: { readonly route: LibraryRoute }) {
 }
 
 /** A page of its kind, before anything in it is known. */
-function PageSkelly({ route }: { readonly route: Route }) {
+function PageSkelly(props: {
+  readonly route: Route;
+  readonly serverName: string | undefined;
+  readonly onOpen: (route: Route) => void;
+}) {
+  const { route } = props;
   switch (route.kind) {
     case "Item":
       return <DetailsSkelly />;
@@ -108,6 +114,12 @@ function PageSkelly({ route }: { readonly route: Route }) {
         <div className={cn(pageClass, "pt-6")}>
           <PlaylistSkelly label={label} />
         </div>
+      );
+    case "Server":
+      return (
+        <ServerFrame name={props.serverName} route={route} onRoute={props.onOpen}>
+          <ServerSkelly tab={route.tab} />
+        </ServerFrame>
       );
     case "Rooms":
       return (
@@ -267,7 +279,12 @@ export function LoadingShell(props: {
               onOpenPage={(to) => open({ kind: "Settings", page: to })}
             />
           ) : (
-            <PageSkelly key={route.kind} route={route} />
+            <PageSkelly
+              key={route.kind}
+              route={route}
+              serverName={props.serverName}
+              onOpen={open}
+            />
           )}
         </SidebarInset>
         <MobileNav

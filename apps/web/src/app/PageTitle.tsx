@@ -35,6 +35,8 @@ export const PageName = {
         return "Watch Together";
       case "Search":
         return PageName.search;
+      case "Server":
+        return "Server";
       case "Settings":
         return `${settingsPages.find(({ page }) => page === view.page)?.title} settings`;
     }

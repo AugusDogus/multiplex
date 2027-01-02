@@ -156,7 +156,11 @@ export function SongsSkelly(props: { readonly label: string }) {
 }
 
 /** The rows of a playlist of films or episodes. */
-export function PlaylistSkelly(props: { readonly label: string }) {
+export function PlaylistSkelly(props: {
+  readonly label: string;
+  /** Whether each has a number, as in a playlist. */
+  readonly numbered?: boolean;
+}) {
   const list = useRef<HTMLDivElement>(null);
   const count = useCellsToFill(list);
   return (
@@ -164,7 +168,7 @@ export function PlaylistSkelly(props: { readonly label: string }) {
       <div ref={list}>
         {several(count, (index) => (
           <div key={index} className="flex items-center gap-3 px-2 py-1.5">
-            <Bone className="size-4" />
+            {props.numbered === false ? null : <Bone className="size-4" />}
             <Bone className="aspect-2/3 w-10 sm:w-12" />
             <div className="flex flex-1 flex-col gap-2">
               <Bone className={cn("h-4", ["w-48", "w-36", "w-56"][index % 3])} />

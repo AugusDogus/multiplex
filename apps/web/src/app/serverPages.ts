@@ -207,6 +207,10 @@ export function useServerPages(
     openLibrary: (machineIdentifier: string, library: LibraryRoute) =>
       void visit(machineIdentifier, library),
 
+    /** Opens what goes on on a server of the account's own. */
+    openServer: (machineIdentifier: string) =>
+      void visit(machineIdentifier, { kind: "Server", tab: "Now" }),
+
     /** Open a search result, on whichever server has it. */
     openFound: (found: Found) => {
       const { machineIdentifier } = found.server;
