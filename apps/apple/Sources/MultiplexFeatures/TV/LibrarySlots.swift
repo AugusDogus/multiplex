@@ -12,6 +12,8 @@ final class LibrarySlots {
     private(set) var failure: Problem?
     /// Whether the server itself said what is here, and not only what was kept of it.
     private(set) var isAnswered = false
+    /// Whether what is here is of the list before, while the first of another one is on its way.
+    private(set) var isOutdated = false
     /// The places to show, in order: every one but those whose title could not be read.
     private(set) var places: [Int] = []
     private var pages: [Int: [MediaItem?]] = [:]
@@ -36,12 +38,24 @@ final class LibrarySlots {
         pages = [:]
         places = []
         inFlight = []
+        isOutdated = false
+    }
+
+    /// Goes over to another list. What is here stays until the first of that comes.
+    func renew() {
+        guard total != nil else { return reset() }
+        generation += 1
+        failure = nil
+        isAnswered = false
+        inFlight = []
+        isOutdated = true
     }
 
     func load(holding index: Int, isLastTime: Bool = false, _ fetch: (_ start: Int) async -> Result<LibraryPage, PlexError>) async {
         let page = index / LibraryModel.pageSize
-        guard pages[page] == nil, inFlight.insert(page).inserted else { return }
-        let isFirst = pages.isEmpty
+        // While it is not known how long the new list is, only its start can be asked for.
+        guard isOutdated ? page == 0 : pages[page] == nil, inFlight.insert(page).inserted else { return }
+        let isFirst = pages.isEmpty || isOutdated
         if await fill(page, fetch), isFirst, !isLastTime { isAnswered = true }
     }
 
@@ -61,6 +75,7 @@ final class LibrarySlots {
         inFlight.remove(page)
         switch result {
         case let .success(loaded):
+            if isOutdated { (pages, isOutdated) = ([:], false) }
             pages[page] = loaded.rows
             total = loaded.totalSize
             let gaps = Set(pages.flatMap { page, rows in rows.indices.filter { rows[$0] == nil }.map { page * LibraryModel.pageSize + $0 } })
@@ -70,6 +85,8 @@ final class LibrarySlots {
         case .failure(.cancelled):
             break
         case let .failure(error):
+            // Tiles of the list before would read as the answer.
+            if isOutdated { (pages, places, total, isOutdated) = ([:], [], nil, false) }
             failure = Problem(error)
         }
         return false

@@ -4,9 +4,19 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Home: open Watch Together rooms, Continue Watching, the Watchlist, then the server's own home
-/// hubs under Plex's titles.
+/// Home: open Watch Together rooms, Continue Watching, then the server's own home hubs under Plex's titles.
 struct HomeView: View {
+    private enum Row: Hashable {
+        case rooms, resuming
+        case hub(SearchHub.ID)
+    }
+
+    @State private var rows = SettledRows<Row>()
+    @State private var seen: Set<Row> = []
+    /// Nobody sees the page, so every row can take its place.
+    @State private var isAway = false
+    @State private var isScrolled = false
+    @State private var position = ScrollPosition(edge: .top)
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
@@ -22,7 +32,18 @@ struct HomeView: View {
             }
             .padding(.vertical, theme.gap / 2)
         }
-        .refreshable { await app.refresh() }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > theme.gap } action: { isScrolled = $1 }
+        .refreshable {
+            await app.refresh()
+            // Whoever pulls asks for what is new.
+            rows.takeAll()
+        }
+        .onChange(of: there, initial: true) { _, now in rows.settle(now, seen: isAway ? [] : seen) }
+        .onAppear { isAway = false }
+        .onDisappear { leave() }
+        .onChange(of: scenePhase) { if scenePhase == .background { leave() } else { isAway = false } }
+        .modifier(FetchesAhead(items: firstOfEveryRow))
         .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
             if scenePhase == .active { await app.room.watchRooms() }
         }
@@ -38,27 +59,53 @@ struct HomeView: View {
                 }
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .fixedSize()
+                // It has no ground of its own, and would stand on the posters.
+                .opacity(isScrolled ? 0 : 1)
+                .animation(MultiplexMotion.reducedMotionFade(), value: isScrolled)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Multiplex")
                 .accessibilityAddTraits(.isHeader)
             }
             .sharedBackgroundVisibility(.hidden)
+            if rows.waiting.contains(.rooms) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(WatchTogetherCopy.title, systemImage: "person.2.fill") {
+                        withAnimation(MultiplexMotion.transition) {
+                            rows.takeAll()
+                            position.scrollTo(edge: .top)
+                        }
+                    }
+                    .badge(app.room.rooms.count)
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(AppleScreenCopy.watchlist, systemImage: "bookmark") { app.router.push(.watchlist) }
+            }
         }
     }
 
+    /// The rows there are now, in the order they belong in.
+    private var there: [Row] {
+        (app.room.rooms.isEmpty ? [] : [.rooms]) + (app.continueWatching.isEmpty ? [] : [.resuming]) + app.homeHubs.map { .hub($0.id) }
+    }
+
+    private func leave() {
+        isAway = true
+        rows.takeAll()
+    }
+
+    private var firstOfEveryRow: [MediaItem] {
+        Array(app.continueWatching.prefix(FetchesAhead.across)) + app.homeHubs.flatMap { $0.items.prefix(FetchesAhead.across) }
+    }
+
     @ViewBuilder private var shelves: some View {
-        if !app.room.rooms.isEmpty {
-            MultiplexShelf(WatchTogetherCopy.title, items: app.room.rooms) { RoomCard(room: $0) }
+        ForEach(rows.shown, id: \.self) { row in
+            shelf(of: row)
+                .onScrollVisibilityChange(threshold: 0.01) { isSeen in
+                    if isSeen { seen.insert(row) } else { seen.remove(row) }
+                }
         }
-        if !app.continueWatching.isEmpty {
-            MultiplexShelf("Continue Watching", items: app.continueWatching) { item in
-                ItemCard(item: item, action: { resume(item) })
-            }
-        }
-        if !app.watchlist.isEmpty {
-            MultiplexShelf("Watchlist", items: app.watchlist) { WatchlistCard(entry: $0) }
-        }
-        ForEach(app.homeHubs) { HubShelf(hub: $0) }
         // Only a server that answers can say that it has nothing.
         if isEmpty, app.watch.away != nil {
             PageFailure(problem: nil) { app.viewerAsks() }
@@ -72,9 +119,21 @@ struct HomeView: View {
         }
     }
 
-    private var isEmpty: Bool {
-        app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.watchlist.isEmpty && app.homeHubs.isEmpty
+    @ViewBuilder private func shelf(of row: Row) -> some View {
+        switch row {
+        case .rooms:
+            MultiplexShelf(WatchTogetherCopy.title, items: app.room.rooms) { RoomCard(room: $0) }
+        case .resuming:
+            MultiplexShelf("Continue Watching", items: app.continueWatching) { item in
+                ItemCard(item: item, action: { resume(item) })
+            }
+            .modifier(FetchesAhead(items: app.continueWatching))
+        case let .hub(id):
+            if let hub = app.homeHubs.first(where: { $0.id == id }) { HubShelf(hub: hub) }
+        }
     }
+
+    private var isEmpty: Bool { there.isEmpty }
 
     /// Asks what to do first. A song has no place to choose, so it plays straight away.
     private func resume(_ item: MediaItem) {
@@ -91,6 +150,7 @@ struct HubShelf: View {
         MultiplexShelf(hub.title, items: hub.items, onSeeAll: seeAll) { item in
             ItemCard(item: item, shape: .hub(for: item))
         }
+        .modifier(FetchesAhead(items: hub.items))
     }
 
     private var seeAll: (() -> Void)? {
@@ -112,6 +172,7 @@ struct HubPage: View {
             PagedGrid(pages: pages, emptyMessage: "Nothing here yet.", loadMore: load)
                 .padding(.vertical, theme.gap / 2)
         }
+        .refreshable { await pages.refresh { await page($0, from: .server) } }
         .task(id: app.serverReturns) { if !pages.isAnswered || pages.failure != nil { await load() } }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -135,6 +196,10 @@ struct PagedGrid: View {
     var expected: MultiplexTile.Shape = .poster
     let emptyMessage: String
     let loadMore: () async -> Void
+    /// Where each title stands.
+    @State private var places: [String: Int] = [:]
+    /// From where on pictures are fetched before they are scrolled to.
+    @State private var ahead = 0
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -156,13 +221,16 @@ struct PagedGrid: View {
             LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
                 ForEach(pages.items) { item in
                     ItemCard(item: item, shape: shape, width: grid.width)
-                        .onAppear {
-                            if item.ratingKey == pages.items.last?.ratingKey { Task { await loadMore() } }
-                        }
+                        .onAppear { if let place = places[item.ratingKey] { reached(place) } }
                 }
             }
             .padding(.horizontal, theme.edgeInset)
-            if pages.isLoading, !pages.items.isEmpty {
+            .onChange(of: pages.items.map(\.ratingKey), initial: true) { _, keys in
+                places = Dictionary(keys.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+                reached(0)
+            }
+            .modifier(FetchesAhead(items: Array(pages.items.dropFirst(ahead).prefix(Self.ahead)), shape: shape, width: grid.width))
+            if pages.isLoading, !pages.items.isEmpty, !pages.isOutdated {
                 ProgressView().accessibilityLabel("Loading more")
             }
             if let failure = pages.failure {
@@ -172,6 +240,48 @@ struct PagedGrid: View {
                     LoadFailure(problem: failure) { Task { await loadMore() } } shapes: { Color.clear.frame(height: 0) }
                 }
             }
+        }
+    }
+
+    /// About two screens of a phone.
+    private static let ahead = 18
+
+    /// The tile at `place` came into view: what follows is fetched, and the next page before its end is reached.
+    private func reached(_ place: Int) {
+        // In steps, as every tile of a row comes at once.
+        let next = (place / Self.ahead + 1) * Self.ahead
+        if ahead != next { ahead = next }
+        if pages.hasMore, !pages.items.isEmpty, !pages.isOutdated, place >= pages.items.count - Self.ahead { Task { await loadMore() } }
+    }
+}
+
+/// Fetches the pictures of `items` before their tiles are scrolled to.
+struct FetchesAhead: ViewModifier {
+    /// A row shows this many at first, wherever it is.
+    static let across = 4
+
+    let items: [MediaItem]
+    /// `nil` for the shape a row gives each of them.
+    var shape: MultiplexTile.Shape?
+    /// `nil` for the width on a shelf.
+    var width: CGFloat?
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    func body(content: Content) -> some View {
+        let isCompact = CardLayout.isCompact(sizeClass)
+        content.task(id: urls(isCompact: isCompact)) { await PictureStore.shared.fetchAhead(urls(isCompact: isCompact)) }
+    }
+
+    private func urls(isCompact: Bool) -> [URL] {
+        // Nothing is measured yet in the first moment, and every width is another picture.
+        guard theme.viewportWidth > 0 else { return [] }
+        return items.compactMap { item in
+            let shape = shape ?? .hub(for: item)
+            let width = width ?? MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
+            return app.artwork(ItemTile.artworkPath(for: item, shape: shape), width: width * displayScale, aspect: shape.aspect)
         }
     }
 }

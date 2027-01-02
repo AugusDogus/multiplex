@@ -128,7 +128,7 @@ struct TVDetailView: View {
         guard !Task.isCancelled else { return }
         switch item.type {
         case "show":
-            if let next = await app.playTarget(for: item, from: source) { target = next }
+            if let next = await app.playTarget(for: item, seasons: children, from: source) { target = next }
         case "artist", "album", "photoalbum": break
         default:
             let season = item.type == "episode" ? await siblings(from: source) : []

@@ -42,24 +42,16 @@ public struct MultiplexTheme: Sendable, Equatable {
     /// Tighter inter-tile gap for compact iPhone shelves and grids (half the tier poster gap).
     public var compactGap: CGFloat { gap / 2 }
 
-    /// Full posters per compact iPhone shelf row; the next poster peeks by half of
-    /// `shelfPeekFraction` so the row reads as scrollable without crowding.
-    public static let compactPostersPerRow = 2
-
     /// True when the viewport is a portrait phone canvas where poster rows size to width.
     private var isPortraitViewport: Bool {
         viewportWidth > 0 && viewportWidth < viewportHeight
     }
 
-    /// Compact iPhone shelf poster width: two full posters plus a quiet peek of the third.
-    /// Falls back to `posterWidth` until width is known or in landscape.
-    public var compactPosterWidth: CGFloat {
-        guard isPortraitViewport else { return posterWidth }
-        let columns = CGFloat(Self.compactPostersPerRow)
-        let peek = CGFloat(MultiplexTokens.Primitive.shelfPeekFraction) / 2
-        let available = CGFloat(viewportWidth) - edgeInset - compactGap * columns
-        return max(0, available / (columns + peek))
-    }
+    /// Full posters across a compact iPhone page, on shelves as in grids.
+    public static let compactPostersPerRow = 3
+
+    /// Compact iPhone shelf poster width: the one of a grid, which leaves the edge of a fourth to see.
+    public var compactPosterWidth: CGFloat { compactGridWidth(columns: Self.compactPostersPerRow) }
 
     /// Compact iPhone grid column width for `columns` fixed columns between `edgeInset`s with
     /// `compactGap` gutters. Falls back to `posterWidth` until width is known or in landscape.

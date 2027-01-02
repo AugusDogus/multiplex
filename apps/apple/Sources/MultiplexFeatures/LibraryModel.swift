@@ -61,10 +61,12 @@ final class LibraryModel {
     @ObservationIgnored private var answered: Set<LibraryTab> = []
     @ObservationIgnored private var hasTypesFromServer = false
 
-    init(section: LibrarySection, app: AppModel) {
+    /// - Parameter category: For a page that shows nothing else of the library.
+    init(section: LibrarySection, app: AppModel, category: LibraryCategory? = nil) {
         self.section = section
         self.app = app
-        query = LibraryQuery(sectionType: section.type)
+        query = category.map { LibraryQuery(category: $0, sectionType: section.type) } ?? LibraryQuery(sectionType: section.type)
+        if category != nil { tab = .library }
     }
 
     var activeType: LibraryType? { query.activeType(in: types) }
@@ -73,19 +75,22 @@ final class LibraryModel {
         guard next != query else { return }
         query = next
         letters = []
+        // What is here stays until the first of the new ones comes.
         #if os(tvOS)
-        slots.reset()
+        slots.renew()
         #else
-        pages.reset()
+        pages.renew()
         #endif
         Task { await loadPage() }
     }
 
+    #if os(tvOS)
     /// Shows the Library tab filtered to a category.
     func open(_ category: LibraryCategory) {
         tab = .library
         setQuery(LibraryQuery(category: category, sectionType: section.type))
     }
+    #endif
 
     /// Loads what `tab` shows, unless the server has sent it already.
     func load(_ tab: LibraryTab) async {
@@ -137,10 +142,10 @@ final class LibraryModel {
 
     func loadPage() async {
         #if os(tvOS)
-        if slots.total == nil {
+        if slots.total == nil || slots.isOutdated {
             await slots.load(holding: 0, isLastTime: true) { start in await page(start, from: .lastTime) }
         }
-        if slots.total != nil { return await slots.refresh { start in await page(start) } }
+        if slots.total != nil, !slots.isOutdated { return await slots.refresh { start in await page(start) } }
         await loadPage(holding: 0)
         #else
         await pages.fill(lastTime: { await page($0, from: .lastTime) }, server: { await page($0) })

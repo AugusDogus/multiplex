@@ -5,27 +5,12 @@ import MultiplexDesignTokens
 import SwiftUI
 
 /// Live TV guide: channels by hour with a now line.
-public struct LiveTVView: View {
-    let embedded: Bool
+struct LiveTVView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    public init(embedded: Bool = false) {
-        self.embedded = embedded
-    }
-
-    public var body: some View {
-        if embedded {
-            content
-        } else {
-            NavigationStack {
-                content
-            }
-        }
-    }
-
-    private var content: some View {
+    var body: some View {
         Group {
             if app.channels.isEmpty, app.watch.away != nil {
                 ScrollView { PageFailure(problem: nil) { app.viewerAsks() } }
@@ -47,14 +32,7 @@ public struct LiveTVView: View {
         }
         .navigationTitle(MediaKind.liveTV.label)
         .refreshable { await app.refreshGuide() }
-        .toolbar {
-            if !embedded {
-                ToolbarItem(placement: .topBarLeading) {
-                    MultiplexLogo(size: theme.size(.title))
-                        .foregroundStyle(theme.palette.textPrimary.color)
-                }
-            }
-        }
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     /// Channels down the side, hours across the top, and a line at the current minute. The channel

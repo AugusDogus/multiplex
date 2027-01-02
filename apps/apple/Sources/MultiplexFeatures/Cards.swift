@@ -33,7 +33,7 @@ enum CardLayout {
     /// Three across on a phone; stills and channel logos are wide, so two keep them legible.
     private static func compactColumns(for shape: MultiplexTile.Shape) -> Int {
         switch shape {
-        case .poster, .album, .photo: 3
+        case .poster, .album, .photo: MultiplexTheme.compactPostersPerRow
         case .still, .channel: 2
         }
     }
@@ -71,8 +71,9 @@ struct ItemCard: View {
             if let action { action() } else { app.open(item) }
         }
         .overlay(alignment: .topTrailing) {
-            if MediaItemMenu.applies(to: item) {
-                Menu { MediaItemMenu(app: app, item: item) } label: { CardMenuLabel() }
+            let menu = MediaItemMenu(app: app, item: item)
+            if !menu.isEmpty {
+                Menu { menu } label: { CardMenuLabel() }
                     .accessibilityLabel("More actions for \(item.title)")
             }
         }
@@ -104,10 +105,11 @@ struct CuratedCard: View {
     }
 }
 
-/// A Watchlist title on Home. Opens the matching library item when the current server has one;
+/// A title of the Watchlist. Opens the matching library item when the current server has one;
 /// otherwise it reads as not in your libraries.
 struct WatchlistCard: View {
     let entry: WatchlistItem
+    let width: CGFloat
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -115,7 +117,8 @@ struct WatchlistCard: View {
         CuratedCard(
             title: entry.title,
             subtitle: (local == nil ? app.watchlistNote(on: entry).short : nil) ?? entry.year.map(String.init),
-            artworkPath: local?.thumb ?? entry.thumb
+            artworkPath: local?.thumb ?? entry.thumb,
+            width: width
         ) {
             if let local { app.open(local) } else if app.watch.away != nil { app.presentNotice(app.watchlistNote(on: entry).full) }
         }
@@ -249,6 +252,17 @@ struct SkeletonShelves: View {
         .clipped()
         .modifier(SkeletonLabel())
         .gap()
+    }
+}
+
+extension MultiplexTile.Shape {
+    /// What `section` holds, before the first of it is here.
+    static func of(_ section: LibrarySection) -> MultiplexTile.Shape {
+        switch section.type {
+        case "artist": .album
+        case "photo": .photo
+        default: .poster
+        }
     }
 }
 

@@ -34,6 +34,7 @@ struct CuratedListView: View {
             }
         }
         .task(id: app.readings) { await load() }
+        .refreshable { await load() }
         .confirmationDialog("Delete \"\(list.title)\"?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if case let .playlist(playlist) = list {
                 Button("Delete Playlist", role: .destructive) {
@@ -213,6 +214,68 @@ struct CuratedListView: View {
             // A failed reload keeps what is already shown.
             if items.value == nil || next.value != nil { items = next }
         }
+    }
+}
+
+/// What the account wants to watch. A title the current server has opens its page.
+struct WatchlistPage: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let grid = CardLayout.grid(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
+        ScrollView {
+            Group {
+                if !app.watchlist.isEmpty {
+                    LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
+                        ForEach(app.watchlist) { WatchlistCard(entry: $0, width: grid.width) }
+                    }
+                    .padding(.horizontal, theme.edgeInset)
+                } else if app.isWatchlistKnown {
+                    Text(AppleScreenCopy.watchlistEmpty)
+                        .font(theme.font(.caption))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, theme.edgeInset)
+                } else {
+                    SkeletonGrid()
+                }
+            }
+            .padding(.vertical, theme.gap / 2)
+        }
+        .refreshable { await app.refreshWatchlist() }
+        .task(id: app.serverReturns) { await app.refreshWatchlist() }
+        .navigationTitle(AppleScreenCopy.watchlist)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// What a library has in one category, sorted as the viewer likes. The library itself stays as it was left.
+struct CategoryPage: View {
+    let category: LibraryCategory
+    @State private var model: LibraryModel
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    init(section: LibrarySection, category: LibraryCategory, app: AppModel) {
+        self.category = category
+        _model = State(initialValue: LibraryModel(section: section, app: app, category: category))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                LibraryControls(model: model, hasFilters: false)
+                PagedGrid(pages: model.pages, expected: .of(model.section), emptyMessage: LibraryTab.library.emptyMessage, loadMore: model.loadPage)
+            }
+            .padding(.vertical, theme.gap / 2)
+        }
+        .refreshable { await model.refresh() }
+        .task { await model.load(.library) }
+        .onChange(of: app.readings) { Task { await model.refresh() } }
+        .navigationTitle(category.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 #endif

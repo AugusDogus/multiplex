@@ -12,9 +12,19 @@ enum ProfilePhoto {
     /// icons at their own size and tint them, so the photo is cropped and marked original up front.
     @MainActor
     static func tabIcon(_ url: URL?) async -> UIImage? {
-        guard let url, case let .picture(photo) = await PictureStore.shared.picture(url, pixels: CGSize(width: tabIconSize * 3, height: tabIconSize * 3)),
-              photo.size.width > 0, photo.size.height > 0
-        else { return nil }
+        guard let url, case let .picture(photo) = await PictureStore.shared.picture(url, pixels: pixels) else { return nil }
+        return icon(of: photo)
+    }
+
+    /// The same, when the device has the photo and the app is just starting.
+    @MainActor
+    static func tabIconNow(_ url: URL?) -> UIImage? { url.flatMap { PictureStore.shared.drawn($0, pixels: pixels) }.flatMap(icon) }
+
+    private static var pixels: CGSize { CGSize(width: tabIconSize * 3, height: tabIconSize * 3) }
+
+    @MainActor
+    private static func icon(of photo: UIImage) -> UIImage? {
+        guard photo.size.width > 0, photo.size.height > 0 else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: tabIconSize, height: tabIconSize)
         let scale = max(bounds.width / photo.size.width, bounds.height / photo.size.height)
         let size = CGSize(width: photo.size.width * scale, height: photo.size.height * scale)

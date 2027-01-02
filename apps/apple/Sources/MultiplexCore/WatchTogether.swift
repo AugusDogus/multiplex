@@ -132,8 +132,6 @@ public enum AppleScreenCopy {
     public static let welcomeDetail = "Sign in with your Plex account to continue"
     public static let signInButton = "Sign in with Plex"
     public static let linkWaiting = "Waiting for plex.tv"
-    public static let finishSignIn = "Finish signing in on Plex"
-    public static let openSignIn = "Open Plex sign-in"
     public static let signInWaiting = "Waiting for Plex sign-in"
     public static let signInRequesting = "Connecting to Plex"
     public static let searchPrompt = "Search"
@@ -143,6 +141,16 @@ public enum AppleScreenCopy {
     public static let settings = "Settings"
     public static let switchProfile = "Switch Profile"
     public static let server = "Server"
+    public static let downloads = "Downloads"
+    public static let watchlist = "Watchlist"
+    public static let watchlistEmpty = "Nothing on your Watchlist. Add a movie or show from its menu and it shows up here."
+    public static let signOut = "Sign Out"
+    public static let signOutQuestion = "Sign out of Multiplex?"
+
+    /// What signing out takes along, and what it leaves.
+    public static func signOutDetail(user: String?) -> String {
+        "Finished downloads stay on this device and are back when \(user ?? "you") \(user == nil ? "sign" : "signs") in again. Unfinished ones start over. Recent searches are cleared."
+    }
     public static let offline = "Offline, waiting to reconnect"
     public static let homePinPrompt = "4-digit PIN"
     public static let homePinHint = "Enter the profile's 4-digit PIN."
@@ -160,7 +168,7 @@ public enum AppleScreenCopy {
     public static func strings(for screen: AppleScreen) -> [String] {
         switch screen {
         case .signIn:
-            ["Multiplex", welcome, welcomeDetail, signInButton, finishSignIn, openSignIn, signInWaiting, signInRequesting, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")] + ReachCopy.all
+            ["Multiplex", welcome, welcomeDetail, signInButton, signInWaiting, signInRequesting, linkWaiting, linkPrompt(address: "plex.tv/link"), linkButton(address: "plex.tv/link")] + ReachCopy.all
         case .home:
             [
                 "Home", WatchTogetherCopy.title, WatchTogetherCopy.badge, WatchTogetherCopy.joining, "Continue Watching", "Watchlist",

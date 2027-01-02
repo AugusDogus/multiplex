@@ -161,10 +161,14 @@ public final class RoomModel {
     /// Reloads the account's rooms for Home. Home never waits on Watch Together: a failure keeps
     /// the last known list and is only logged.
     public func refreshRooms() async {
-        guard let session else { return }
+        if let session { await refreshRooms(of: session) }
+    }
+
+    /// Also for somebody who is only just being signed in, whose Home opens with their rooms in it.
+    func refreshRooms(of session: PlexSession) async {
         do throws(PlexError) {
             let loaded = try await Together.list(context, session: session)
-            guard self.session == session else { return }
+            guard self.session == nil || self.session == session else { return }
             rooms = WatchTogether.listedRooms(loaded, active: room)
             loadMedia()
         } catch {

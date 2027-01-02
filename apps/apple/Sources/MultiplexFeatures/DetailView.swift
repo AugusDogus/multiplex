@@ -15,6 +15,8 @@ struct DetailView: View {
     /// An artist's songs, which the albums on the page only stand for.
     @State private var songs: [MediaItem] = []
     @State private var target: NextEpisode.Target?
+    /// Play was pressed before it was known what it starts.
+    @State private var isPlayWanted = false
     @State private var isLoading = true
     @State private var isSavingWatched = false
     /// Everything above the page: status bar, navigation bar and any banner.
@@ -142,7 +144,7 @@ struct DetailView: View {
         FlowLayout(spacing: theme.gap / 2) {
             ForEach(shown.detailFacts, id: \.self) { fact in
                 if fact == shown.episodeCode, let season = shown.parentRatingKey {
-                    Button(fact) { open(ratingKey: season) }
+                    Button(fact) { Task { await app.open(ratingKey: season) } }
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens the season")
                 } else {
@@ -194,6 +196,7 @@ struct DetailView: View {
         ListActions(
             list: PlayList(item.type == "artist" ? songs : children),
             isLoading: isLoading && isMusic,
+            holdsSongs: isMusic,
             title: shown.detailTitle,
             link: app.server.flatMap { MultiplexDeepLink.to(shown, on: $0).webURL }
         )
@@ -204,19 +207,29 @@ struct DetailView: View {
     }
 
     private func playButton(fills: Bool) -> some View {
-        Button {
-            if let target { app.play(target.episode, episodeQueue: target.season) }
+        let isMissing = target == nil && !isLoading
+        return Button {
+            if target == nil { isPlayWanted = true } else { play() }
         } label: {
-            ActionLabel(target?.episode.playVerb ?? "Play", "play.fill")
-                .frame(maxWidth: fills ? .infinity : nil)
+            ZStack {
+                // As wide for either word.
+                ForEach(["Play", "Resume"], id: \.self) { ActionLabel($0, "play.fill").hidden().accessibilityHidden(true) }
+                ActionLabel(target?.episode.playVerb ?? shown.playVerb, "play.fill", isBusy: isPlayWanted)
+            }
+            .frame(maxWidth: fills ? .infinity : nil)
         }
         .multiplexButton(prominent: true)
-        .disabled(target == nil)
-        .opacity(target == nil && !isLoading ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+        .disabled(isMissing)
+        .opacity(isMissing ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+    }
+
+    private func play() {
+        isPlayWanted = false
+        if let target { app.play(target.episode, episodeQueue: target.season) }
     }
 
     @ViewBuilder private func watchTogetherButton(fills: Bool) -> some View {
-        if MediaItemMenu.canWatchTogether(shown) {
+        if MediaMenu.canWatchTogether(shown) {
             Button { app.inviteToWatch(shown) } label: {
                 ActionLabel(WatchTogetherCopy.title, "person.2.fill").frame(maxWidth: fills ? .infinity : nil)
             }
@@ -241,11 +254,12 @@ struct DetailView: View {
             }
             .multiplexButton()
         }
-        Menu { MediaItemMenu(app: app, item: shown, onOwnPage: true) } label: {
-            Image(systemName: "ellipsis")
+        let menu = MediaItemMenu(app: app, item: shown, place: .ownPage)
+        if !menu.isEmpty {
+            Menu { menu } label: { Image(systemName: "ellipsis") }
+                .multiplexButton(shape: .circle)
+                .accessibilityLabel("More actions")
         }
-        .multiplexButton(shape: .circle)
-        .accessibilityLabel("More actions")
     }
 
     // MARK: Below the header
@@ -347,7 +361,10 @@ struct DetailView: View {
     // MARK: Loading
 
     private func load() async {
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            isPlayWanted = false
+        }
         for source in AppModel.Source.order(isEmpty: full == nil) { await load(from: source) }
     }
 
@@ -370,22 +387,17 @@ struct DetailView: View {
         case "season":
             target = NextEpisode.pick(from: children).map { NextEpisode.Target(episode: $0, season: children) }
         case "show":
-            if let next = await app.playTarget(for: item, from: source) { target = next }
+            if let next = await app.playTarget(for: item, seasons: children, from: source) { target = next }
         default:
             target = shown.playable == nil ? nil : NextEpisode.Target(episode: shown, season: [])
         }
+        if isPlayWanted, target != nil { play() }
     }
 
     private func toggleWatched() async {
         isSavingWatched = true
         await app.setWatched(!shown.isWatched, for: shown)
         isSavingWatched = false
-    }
-
-    private func open(ratingKey: String) {
-        Task {
-            if let item = await app.metadata(for: ratingKey) { app.open(item) }
-        }
     }
 }
 
@@ -406,9 +418,7 @@ private struct Breadcrumb: View {
             }
             if let show = showCrumb {
                 crumb(show.title) {
-                    Task {
-                        if let item = await app.metadata(for: show.key) { app.open(item) }
-                    }
+                    Task { await app.open(ratingKey: show.key) }
                 }
                 separator
             }
@@ -534,7 +544,7 @@ private struct SeasonCard: View {
             action: { app.open(season) }
         )
         .overlay(alignment: .topTrailing) {
-            Menu { MediaItemMenu(app: app, item: season) } label: { CardMenuLabel() }
+            Menu { MediaItemMenu(app: app, item: season, place: .inParent) } label: { CardMenuLabel() }
                 .accessibilityLabel("More actions for \(season.title)")
         }
     }
@@ -577,7 +587,7 @@ private struct EpisodeRow: View {
             .multiplexPressStyle()
             .accessibilityHint("Opens the episode")
         }
-        .contextMenu { MediaItemMenu(app: app, item: episode) }
+        .contextMenu { MediaItemMenu(app: app, item: episode, place: .inParent) }
     }
 
     static func stillWidth(_ theme: MultiplexTheme) -> CGFloat { theme.gap * 7.6 }

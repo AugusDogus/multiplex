@@ -27,7 +27,7 @@ struct TVAccountView: View {
                     }
                     Button(AppleScreenCopy.playback, systemImage: "play.circle") { app.router.sheet = .playback }
                     Button(AppleScreenCopy.about, systemImage: "info.circle") { app.router.sheet = .about }
-                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { confirmingSignOut = true }
+                    Button(AppleScreenCopy.signOut, systemImage: "rectangle.portrait.and.arrow.right") { confirmingSignOut = true }
                 }
                 .buttonStyle(TVActionStyle(isMain: true))
                 .focusSection()
@@ -35,12 +35,7 @@ struct TVAccountView: View {
             .padding(.leading, TVFrame.inset)
             .padding(.top, TVFrame.inset + theme.gap)
         }
-        .alert("Sign out of Multiplex?", isPresented: $confirmingSignOut) {
-            Button("Sign Out", role: .destructive) { app.signOut() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your Plex account and libraries stay as they are. Signing in again takes a code from plex.tv/link.")
-        }
+        .asksToSignOut($confirmingSignOut)
     }
 
     private var account: TVSpotlight {

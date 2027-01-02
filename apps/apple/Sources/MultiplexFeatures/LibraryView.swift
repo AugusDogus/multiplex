@@ -4,7 +4,8 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Library tab: the last library used, under a title that switches libraries across servers.
+/// Library tab: the last library used, under a title that switches libraries across servers, with Live TV and
+/// Downloads beside it.
 struct LibraryView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -12,16 +13,14 @@ struct LibraryView: View {
     var body: some View {
         let ref = app.currentLibrary
         Group {
-            if ref == .downloads {
-                DownloadsView().libraryHeader(title: "Downloads", detail: "On this device")
-            } else if app.isWaiting {
+            if app.isWaiting {
                 waiting
             } else if let ref, let server = app.servers.first(where: { $0.machineIdentifier == ref.server }) {
                 if server.machineIdentifier != app.server?.machineIdentifier {
                     // The current server has no libraries, so another one's open instead.
                     waiting.task { app.openLibrary(ref) }
                 } else if case .liveTV = ref {
-                    LiveTVView(embedded: true).libraryHeader(title: MediaKind.liveTV.label, detail: server.name)
+                    LiveTVView().libraryHeader(title: MediaKind.liveTV.label, detail: server.name)
                 } else if let section = app.section(for: ref) {
                     SectionView(section: section, server: server, app: app)
                         .id(ref)
@@ -97,7 +96,11 @@ private struct LibraryHeader<Tabs: View>: ViewModifier {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 0) {
-                        name
+                        HStack(spacing: theme.gap / 4) {
+                            name.frame(maxWidth: .infinity, alignment: .leading)
+                            places
+                        }
+                        .padding(.horizontal, theme.edgeInset)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nameHeight = $0 }
                             .opacity(1 - Double(gone / max(nameHeight, 1)))
                         tabs()
@@ -115,7 +118,7 @@ private struct LibraryHeader<Tabs: View>: ViewModifier {
             if let title, let detail {
                 Button { app.router.sheet = .libraries } label: {
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: theme.gap * 0.6) {
+                        HStack(spacing: theme.gap / 3) {
                             Text(title)
                                 .font(theme.font(.title).weight(.bold))
                                 .foregroundStyle(theme.palette.textPrimary.color)
@@ -147,10 +150,36 @@ private struct LibraryHeader<Tabs: View>: ViewModifier {
                 .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, theme.edgeInset)
-        .padding(.top, theme.gap / 2)
-        .padding(.bottom, theme.gap / 4)
     }
+
+    /// Live TV and Downloads, which belong to no library.
+    @ViewBuilder private var places: some View {
+        if app.hasLiveTV, app.currentLibrary?.isLiveTV != true {
+            place(MediaKind.liveTV.label, MediaKind.liveTV.systemImage, .liveTV)
+        }
+        place(AppleScreenCopy.downloads, "arrow.down.circle", .downloads)
+    }
+
+    private func place(_ title: String, _ symbol: String, _ route: AppRoute) -> some View {
+        Button { app.router.show(route) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: theme.size(.body), weight: .medium))
+                .foregroundStyle(theme.palette.textPrimary.color)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .multiplexPressStyle()
+        .accessibilityLabel(title)
+    }
+}
+
+extension AppModel {
+    /// Whether the current server is known to have channels.
+    var hasLiveTV: Bool { !channels.isEmpty || serverLibraries.first { $0.id == server?.machineIdentifier }?.hasLiveTV == true }
+}
+
+extension LibraryRef {
+    fileprivate var isLiveTV: Bool { if case .liveTV = self { true } else { false } }
 }
 
 extension View {
@@ -198,7 +227,7 @@ private struct SectionView: View {
     @ViewBuilder private func content(_ model: LibraryModel) -> some View {
         switch model.tab {
         case .recommended:
-            loaded(model.hubs, isEmpty: \.isEmpty, tab: .recommended, skeleton: { SkeletonShelves(shape: shape) }) { hubs in
+            loaded(model.hubs, isEmpty: \.isEmpty, tab: .recommended, skeleton: { SkeletonShelves(shape: .of(section)) }) { hubs in
                 LazyVStack(alignment: .leading, spacing: theme.gap * 1.6) {
                     ForEach(hubs) { HubShelf(hub: $0) }
                 }
@@ -206,7 +235,7 @@ private struct SectionView: View {
         case .library:
             VStack(alignment: .leading, spacing: theme.gap / 2) {
                 LibraryControls(model: model)
-                PagedGrid(pages: model.pages, expected: shape, emptyMessage: LibraryTab.library.emptyMessage, loadMore: model.loadPage)
+                PagedGrid(pages: model.pages, expected: .of(section), emptyMessage: LibraryTab.library.emptyMessage, loadMore: model.loadPage)
             }
         case .collections:
             loaded(model.collections, isEmpty: \.isEmpty, tab: .collections, skeleton: { SkeletonGrid() }) { collections in
@@ -232,17 +261,8 @@ private struct SectionView: View {
             }
         case .categories:
             loaded(model.categories, isEmpty: \.isEmpty, tab: .categories, skeleton: { CategoryGrid(categories: nil, columns: columns) { _ in } }) { categories in
-                CategoryGrid(categories: categories, columns: columns) { model.open($0) }
+                CategoryGrid(categories: categories, columns: columns) { app.router.push(.category(section, $0)) }
             }
-        }
-    }
-
-    /// What the library holds, before the first of it is here.
-    private var shape: MultiplexTile.Shape {
-        switch section.type {
-        case "artist": .album
-        case "photo": .photo
-        default: .poster
         }
     }
 
@@ -388,8 +408,10 @@ private struct LibraryTabsSkeleton: View {
 }
 
 /// Type, filter, sort and count, from what the server offers for this library.
-private struct LibraryControls: View {
+struct LibraryControls: View {
     let model: LibraryModel
+    /// Not on a page that is a filter itself.
+    var hasFilters = true
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
@@ -397,26 +419,22 @@ private struct LibraryControls: View {
         HStack(spacing: theme.gap / 2) {
             ScrollView(.horizontal) {
                 HStack(spacing: theme.gap / 2) {
-                    if model.types.count > 1 {
-                        Menu {
+                    if hasFilters, model.types.count > 1 {
+                        chip(type?.title ?? "Type", trailing: "chevron.down") {
                             ForEach(model.types) { option in
                                 Toggle(option.title, isOn: choice(option.number == model.query.typeNumber) {
                                     model.setQuery(model.query.selecting(type: option))
                                     Task { await model.loadValues() }
                                 })
                             }
-                        } label: {
-                            label(type?.title ?? "Type", trailing: "chevron.down")
                         }
                     }
-                    if let type, !type.filters.isEmpty {
-                        Menu { filterMenu(type) } label: {
-                            label(model.query.isFiltered ? "Filtered" : "All", trailing: "chevron.down")
-                        }
+                    if hasFilters, let type, !type.filters.isEmpty {
+                        chip(model.query.isFiltered ? "Filtered" : "All", trailing: "chevron.down") { filterMenu(type) }
                     }
                     if let type, !type.sorts.isEmpty { sortMenu(type) }
                     if model.types.isEmpty, model.pages.total == nil {
-                        ForEach(0..<2, id: \.self) { _ in
+                        ForEach(0..<(hasFilters ? 2 : 1), id: \.self) { _ in
                             SkeletonBlock(width: theme.gap * 4, height: theme.headerControlHeight).clipShape(Capsule())
                         }
                     }
@@ -463,7 +481,8 @@ private struct LibraryControls: View {
     private func sortMenu(_ type: LibraryType) -> some View {
         let active = type.sorts.first { $0.key == model.query.sortKey }
         let arrow = model.query.descending ? "arrow.down" : "arrow.up"
-        return Menu {
+        let name = "Sort by \(active?.title ?? "Title"), \(model.query.descending ? "descending" : "ascending")"
+        return chip(active?.title ?? "Title", leading: arrow, name: name) {
             ForEach(type.sorts) { sort in
                 Button {
                     model.setQuery(model.query.choosing(sort: sort))
@@ -471,13 +490,14 @@ private struct LibraryControls: View {
                     if sort.key == active?.key { Label(sort.title, systemImage: arrow) } else { Text(sort.title) }
                 }
             }
-        } label: {
-            label(active?.title ?? "Title", leading: arrow)
         }
-        .accessibilityLabel("Sort by \(active?.title ?? "Title"), \(model.query.descending ? "descending" : "ascending")")
     }
 
-    private func label(_ text: String, leading: String? = nil, trailing: String? = nil) -> some View {
+    /// Words that open a menu, which lies over them unseen: as its label they would be cut to the width of the words
+    /// before for as long as the menu takes to close.
+    private func chip(
+        _ text: String, leading: String? = nil, trailing: String? = nil, name: String? = nil, @ViewBuilder menu: () -> some View
+    ) -> some View {
         HStack(spacing: theme.gap / 4) {
             if let leading { symbol(leading) }
             Text(text)
@@ -489,7 +509,11 @@ private struct LibraryControls: View {
         .padding(.horizontal, theme.gap * 0.65)
         .frame(minHeight: theme.headerControlHeight)
         .overlay { Capsule().strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
-        .contentShape(Capsule())
+        .accessibilityHidden(true)
+        .overlay {
+            Menu(content: menu) { Color.clear.contentShape(Capsule()) }
+                .accessibilityLabel(name ?? text)
+        }
     }
 
     private func symbol(_ name: String) -> some View {
@@ -577,7 +601,7 @@ private struct CategoryTile: View {
         }
         .multiplexTileStyle()
         .accessibilityLabel(category.title)
-        .accessibilityHint("Shows \(category.title) in its library")
+        .accessibilityHint("Shows everything in \(category.title)")
     }
 }
 #endif

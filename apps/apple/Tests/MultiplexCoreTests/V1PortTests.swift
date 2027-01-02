@@ -235,13 +235,14 @@ struct LibraryBrowseTests {
         #expect(try await LibraryClient.categories(context(http), Fixtures.server, sectionKey: "9").isEmpty)
     }
 
-    @Test func homeHubsKeepPlexTitlesWithoutContinueWatching() async throws {
+    @Test func homeHubsKeepPlexTitlesWithoutContinueWatchingOrPlaylists() async throws {
         let http = FakeHTTP(["\(pms)/hubs": FakeHTTP.json(#"""
         {"MediaContainer":{"Hub":[
           {"hubIdentifier":"home.continue","type":"mixed","title":"Continue Watching","size":1,"Metadata":[{"ratingKey":"1","key":"/k","type":"movie","title":"X"}]},
           {"hubIdentifier":"home.movies.recent","key":"/library/sections/1/all?sort=addedAt:desc","type":"movie","title":"Recently Added Movies","size":1,"more":true,
            "Metadata":[{"ratingKey":"1","key":"/k","type":"movie","title":"X"},{"type":"person","tag":"No key"}]},
           {"hubIdentifier":"home.television.recent","key":"/tv","type":"show","title":"Recently Added TV","size":1,"Metadata":[{"ratingKey":"2","key":"/k","type":"show","title":"Y"}]},
+          {"hubIdentifier":"home.playlists","type":"playlist","title":"Recent Playlists","size":1,"Metadata":[{"ratingKey":"9","key":"/k","type":"playlist","title":"Friday"}]},
           {"hubIdentifier":"home.music.recent","type":"artist","title":"Recently Added Music","size":0}]}}
         """#)])
         let hubs = try await LibraryClient.homeHubs(context(http), Fixtures.server)

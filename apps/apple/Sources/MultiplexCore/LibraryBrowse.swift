@@ -442,14 +442,14 @@ extension LibraryClient {
         }
     }
 
-    /// The server's home hubs (`GET /hubs`) with Plex's titles, without empty ones and without
-    /// Continue Watching, which Home shows as its own row.
+    /// The server's home hubs (`GET /hubs`) with Plex's titles, without empty ones, without
+    /// Continue Watching, which Home shows as its own row, and without playlists.
     public static func homeHubs(_ ctx: PlexContext, _ server: VerifiedServer, count: Int = 8) async throws(PlexError) -> [SearchHub] {
         let hubs = try await load(
             ctx, server, "Load home hubs",
             key: "/hubs", items: [("count", String(max(1, count)))], as: Hubs.self
         ).MediaContainer.Hub?.elements ?? []
-        return hubs.filter { !$0.isContinueWatching && !$0.title.isEmpty && !$0.items.isEmpty }
+        return hubs.filter { !$0.isContinueWatching && !$0.isPlaylists && !$0.title.isEmpty && !$0.items.isEmpty }
     }
 
     /// Shelves of titles like `ratingKey` (`GET /library/metadata/{id}/related`), without empty ones.
