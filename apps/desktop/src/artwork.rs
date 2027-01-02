@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::{
     catalog::Catalog,
-    net::{Client, Session},
+    metadata::Metadata,
+    net::{Client, Company, Session},
 };
 use mpx_protocol::{ArtworkRef, LibraryShelf, MediaItem, MediaKind};
 use mpx_tokens::{Aspect, DARK, Rgba8, primitive};
@@ -722,6 +723,22 @@ impl ArtworkCache {
         self.asked.borrow_mut().retain(|_, failed| failed.is_none());
     }
 
+    /// Whether the poster of `item` is here, or will not come. One that was never asked for is asked for.
+    pub(crate) fn is_settled(&self, item: &Metadata) -> bool {
+        let (key, path) = item.poster();
+        let Some(path) = path else {
+            return true;
+        };
+        let request = ArtRequest {
+            key: key.into(),
+            kind: item.kind().media(),
+            slot: ArtSlot::Tile,
+            path: path.into(),
+            source: ArtSource::Server,
+        };
+        self.want(request).is_some() || self.has_failed(key, ArtSlot::Tile)
+    }
+
     /// Whether an image could not be loaded, and waits to be asked for again.
     pub(crate) fn has_failed(&self, key: &str, slot: ArtSlot) -> bool {
         let asked = self.asked.borrow();
@@ -901,6 +918,79 @@ pub(crate) fn fetch_room_posters(session: &Session, rooms: &[(String, String)]) 
         .collect();
     fetch_batch(session, &requests);
     take_staged()
+}
+
+/// What Home shows of itself at once in a large window.
+const FIRST_ROWS: usize = 4;
+const FIRST_TILES: usize = 12;
+/// Images decoded side by side for it.
+const FIRST_LANES: usize = 8;
+
+/// The pictures of the Home that was kept, as it is drawn first.
+pub(crate) fn first_page(session: &Session, catalog: &Catalog, company: &Company) -> ArtworkCache {
+    let recent = catalog.shelves.iter().find(|s| s.shelf_id == "recent");
+    let recent = recent.map(|shelf| shelf.items.iter().map(Metadata::from).collect::<Vec<_>>());
+    let rows = recent
+        .iter()
+        .map(Vec::as_slice)
+        .chain(catalog.hubs.iter().map(|hub| &*hub.items));
+    let posters = rows
+        .take(FIRST_ROWS)
+        .flat_map(|items| items.iter().take(FIRST_TILES))
+        .filter_map(|item| {
+            let (key, path) = item.poster();
+            Some(ArtRequest {
+                key: key.into(),
+                kind: item.kind().media(),
+                slot: ArtSlot::Tile,
+                path: path?.into(),
+                source: ArtSource::Server,
+            })
+        });
+    let rooms = company.rooms.as_deref().unwrap_or_default();
+    let is_here = |id| {
+        rooms
+            .iter()
+            .any(|room| room.users.iter().any(|u| u.id == id))
+    };
+    let friends = company.friends.iter().flatten();
+    let faces = friends
+        .filter(|friend| is_here(friend.id))
+        .filter_map(|friend| friend.thumb.as_ref())
+        .chain(&session.user.thumb)
+        // One that is not on disk would be asked of somebody.
+        .filter(|thumb| session.has_face(thumb))
+        .map(|thumb| ArtRequest {
+            key: thumb.clone(),
+            kind: MediaKind::Movie,
+            slot: ArtSlot::Avatar,
+            path: thumb.clone(),
+            source: ArtSource::Public,
+        });
+    let wanted: Vec<_> = posters.chain(faces).collect();
+    let rooms: Vec<_> = rooms
+        .iter()
+        .filter_map(|room| {
+            let (_, key) = session.room_source(&room.source_uri).ok()?;
+            Some((room.id.clone(), key.to_owned()))
+        })
+        .collect();
+    let all = ArtworkCache::default();
+    std::thread::scope(|scope| {
+        let lanes = wanted.chunks(wanted.len().div_ceil(FIRST_LANES).max(1));
+        let lanes: Vec<_> = lanes
+            .map(|lane| scope.spawn(|| fetch(session, lane)))
+            .chain([scope.spawn(|| fetch_room_posters(session, &rooms))])
+            .collect();
+        for lane in lanes {
+            if let Ok(pictures) = lane.join() {
+                all.extend(pictures);
+            }
+        }
+    });
+    // Nobody was asked for what is not there, so it is asked for as it is drawn.
+    all.ask_again();
+    all
 }
 
 /// Which server an image comes from.

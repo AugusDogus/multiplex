@@ -1,4 +1,5 @@
-//! v1 inset left sidebar: brand, Home, pinned libraries, More, Downloads, and the account.
+//! v1 inset left sidebar: brand, Home, Watchlist, pinned libraries, Live TV, More, Downloads, and the
+//! account.
 use std::sync::Arc;
 
 use mpx_tokens::TypeRole;
@@ -234,14 +235,25 @@ fn nav(s: &DesktopState) -> El {
 }
 
 fn main_items(s: &DesktopState) -> Vec<El> {
-    let open = s.open_library_index();
+    let open = s.current_library();
+    let live = s.live_tv_entry();
+    let is_watchlist = s.is_in_watchlist();
     let mut items = vec![item(
         "nav-home",
         "Home",
         &ICON_HOME,
-        s.screen == Screen::Home && s.page().is_none(),
+        s.screen == Screen::Home && !is_watchlist,
         DesktopState::open_home,
     )];
+    if s.is_live() {
+        items.push(item(
+            "nav-watchlist",
+            "Watchlist",
+            &ICON_BOOKMARK,
+            is_watchlist,
+            DesktopState::open_watchlist,
+        ));
+    }
     items.extend(s.sidebar_pins().into_iter().filter_map(|pin| match pin {
         SidebarPin::Shelf(index) => {
             let shelf = &s.shelves[index];
@@ -265,12 +277,21 @@ fn main_items(s: &DesktopState) -> Vec<El> {
     if s.is_arriving() {
         items.push(blank_items(s, BLANK_PINS));
     }
+    items.extend(live.map(|index| {
+        item(
+            "nav-live-tv",
+            "Live TV",
+            &ICON_RADIO,
+            open == Some(index),
+            move |s| s.open_library(Some(index)),
+        )
+    }));
     items.push(instant(item(
         "nav-more",
         "More",
         &ICON_MORE_HORIZONTAL,
         // An unpinned library has no row of its own here, so More holds its place.
-        open.is_some_and(|index| !s.pinned_shelves().contains(&index)),
+        open.is_some_and(|index| Some(index) != live && !s.pinned_shelves().contains(&index)),
         |s| s.set_sidebar_page(SidebarPage::All),
     )));
     if s.is_live() {
@@ -278,7 +299,7 @@ fn main_items(s: &DesktopState) -> Vec<El> {
             "sidebar-downloads",
             "Downloads",
             &ICON_DOWNLOAD,
-            s.screen == Screen::Library(LibraryTab::Downloads) && s.page().is_none(),
+            s.screen == Screen::Library(LibraryTab::Downloads),
             DesktopState::open_downloads,
         ));
     }
@@ -409,7 +430,7 @@ fn connected(s: &DesktopState, name: &str) -> Vec<El> {
                 format!("nav-more-shelf-{}", shelf.shelf_id),
                 &shelf.title,
                 kind_icon(shelf.kind),
-                s.open_library_index() == Some(index),
+                s.current_library() == Some(index),
                 move |s| s.open_library(Some(index)),
             );
             match s.section(index).filter(|_| s.is_live()) {

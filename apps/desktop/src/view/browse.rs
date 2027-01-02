@@ -6,7 +6,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, Pixels, ScrollPos, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, blank_line, blank_tile, c,
+    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, blank_line, blank_line_h, blank_tile, c,
     controls::{
         Art, art_box, card_shadow, enabled, floating, icon_button, progress_bar, square_button,
     },
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource, Artwork, discover_key},
     metadata::{Kind, Metadata},
-    state::{DesktopState, FocusTarget, HomeRow, Listing, Load},
+    state::{DesktopState, FocusTarget, HomeRow, Listing, Load, spot},
     tokens::{self, palette as p, space, veil, with_palette},
 };
 
@@ -29,6 +29,9 @@ pub(super) const INSET: f32 = space::XL + space::SM;
 /// Space between the rows of Home and of a library's recommendations.
 pub(super) const RAIL_GAP: f32 = space::XL + space::LG;
 const RAIL_TITLE_H: f32 = space::XL + space::SM;
+/// From the top of one row of Home to the next, or a little less: a name can have two lines under it.
+pub(crate) const HOME_ROW_H: f32 =
+    RAIL_TITLE_H + space::LG * 2.0 + POSTER_W * 1.5 + CAPTION_H + RAIL_GAP;
 /// Space between the rows of a grid.
 const ROW_GAP: f32 = space::LG + space::XS;
 /// Title and one caption line under a poster.
@@ -40,7 +43,7 @@ const ROOM_FACES: usize = 3;
 pub(super) fn home(s: &DesktopState, width: f32) -> El {
     let rows = s.home_rows();
     let page = col()
-        .key("multiplex-shelves")
+        .key(spot::HOME)
         .role("region")
         .label("Library Shelves")
         .scroll(rune::ScrollSpec::default())
@@ -48,7 +51,12 @@ pub(super) fn home(s: &DesktopState, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .pt(space::LG)
-        .gap(RAIL_GAP);
+        .gap(RAIL_GAP)
+        .on_scroll_offset_state(|s: &mut DesktopState, at: ScrollPos, tx: &mut Tx| {
+            s.home_scroll.set(at.offset[1]);
+            s.page_scrolled(at.offset[1]);
+            tx.live_only();
+        });
     if rows.is_empty() && (s.awaited_server().is_some() || s.is_arriving()) {
         return page.child(rails_skeleton(s, "Home", MediaKind::Movie, width, RAIL_GAP));
     }
@@ -68,9 +76,9 @@ pub(super) fn home(s: &DesktopState, width: f32) -> El {
     .child(el().key("shelves-end").w_full().h(0.0))
 }
 
-fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
+fn home_row(s: &DesktopState, index: usize, shown: HomeRow, width: f32) -> El {
     let tiles = |context| -> Vec<El> {
-        s.row_items(row)
+        s.row_items(shown)
             .iter()
             .enumerate()
             .map(|(i, item)| title_tile(s, (index, i), item, context))
@@ -79,7 +87,31 @@ fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
     let room = (width, INSET);
     let plain =
         |key: &str, title: &str, tiles| rail(s, key, title, heading(title), tiles, POSTER_W, room);
-    match row {
+    match shown {
+        // As high as it was with cards, for as long as the viewer may be looking at it.
+        HomeRow::WatchTogether if s.rooms().is_empty() => col()
+            .key("home-watch-together")
+            .w_full()
+            .px(INSET)
+            .pb(space::LG)
+            .gap(space::LG)
+            .child(
+                row()
+                    .h(RAIL_TITLE_H)
+                    .items_center()
+                    .child(heading("Watch Together")),
+            )
+            .child(
+                blank_poster(POSTER_W, poster_h(MediaKind::Movie, POSTER_W))
+                    .opacity(0.0)
+                    .inert(),
+            )
+            .child(note("Nobody is watching together any more.").pin(
+                Some(INSET),
+                Some(RAIL_TITLE_H + space::LG),
+                None,
+                None,
+            )),
         HomeRow::WatchTogether => {
             let cards = s.rooms().iter().enumerate();
             let cards = cards.map(|(i, room)| room_card(s, (index, i), room));
@@ -87,18 +119,6 @@ fn home_row(s: &DesktopState, index: usize, row: HomeRow, width: f32) -> El {
         }
         HomeRow::ContinueWatching => {
             plain("shelf-recent", "Continue Watching", tiles(Context::Browse))
-        }
-        HomeRow::Watchlist => {
-            let tiles: Vec<_> = (0..s.watchlist.len())
-                .map(|i| watchlist_tile(s, (index, i), POSTER_W))
-                .collect();
-            let title = opens(
-                "watchlist-open",
-                "Watchlist",
-                true,
-                DesktopState::open_watchlist,
-            );
-            rail(s, "watchlist", "Watchlist", title, tiles, POSTER_W, room)
         }
         HomeRow::Hub(i) => {
             let hub = &s.hubs[i];
@@ -575,6 +595,14 @@ pub(super) fn tile(
         )
 }
 
+/// Height of a title and one caption line under a poster, with the space above them. A grid counts on
+/// it for the rows it has not built yet.
+fn words_h() -> f32 {
+    let title = blank_line_h(font(TypeRole::Caption, 100.0));
+    let caption = blank_line_h(font(TypeRole::Overline, 0.0));
+    space::SM + title + space::LINE * 3.0 + caption
+}
+
 fn caption(line: &str) -> El {
     text(line.to_owned())
         .font(font(TypeRole::Overline, 0.0))
@@ -684,6 +712,15 @@ pub(super) fn face(s: &DesktopState, name: &str, thumb: Option<&str>, size: f32)
     }
 }
 
+/// The poster of a room, whose place is empty until it is here.
+pub(super) fn room_art(s: &DesktopState, room: &crate::net::Room) -> Art {
+    match s.room_poster(room) {
+        Some(poster) => Art::Image(poster),
+        None if s.is_room_here(room) => Art::Loading,
+        None => Art::Missing(&ICON_FILM),
+    }
+}
+
 fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -> El {
     let title = if room.title.is_empty() {
         "Watch Together"
@@ -725,7 +762,7 @@ fn room_card(s: &DesktopState, place: (usize, usize), room: &crate::net::Room) -
         )
     };
     let mut poster = with_palette(ART, || {
-        art_box(&Art::Image(s.room_poster(room)), w, h)
+        art_box(&room_art(s, room), w, h)
             .role("img")
             .label(format!("{title} poster"))
             .child(bottom_scrim(space::XL * 3.0))
@@ -781,7 +818,7 @@ pub(super) fn poster_grid(
         .virtual_grid_cols(across)
         .virtual_grid(
             count,
-            (w, poster_h(kind, w) + CAPTION_H),
+            (w, poster_h(kind, w) + words_h()),
             |_: &DesktopState, i| format!("cell-{i}").into(),
             // Rows are built after the page, once its palette is no longer set.
             move |s: &DesktopState, i| // The grid names each cell, so the tile inside keeps its own key.
@@ -861,7 +898,11 @@ pub(super) fn rails_skeleton(
 /// Scrolling page body for a grid.
 pub(super) fn scroller(body: El) -> El {
     col()
-        .key("page-scroll")
+        .key(spot::PAGE)
+        .on_scroll_offset_state(|s: &mut DesktopState, at: ScrollPos, tx: &mut Tx| {
+            s.page_scrolled(at.offset[1]);
+            tx.live_only();
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -934,6 +975,14 @@ pub(super) fn titles(
 pub(super) fn watchlist(s: &DesktopState, width: f32) -> El {
     if s.watchlist.is_empty() && s.watchlist_unread {
         return scroller(grid_skeleton(s, "your Watchlist", MediaKind::Movie, width));
+    }
+    if let Some(why) = s
+        .watchlist_failure
+        .as_ref()
+        .filter(|_| s.watchlist.is_empty())
+    {
+        let why = format!("Your Watchlist could not be read. {why}");
+        return whole_page_failure(&why, "retry-watchlist", DesktopState::retry_watchlist);
     }
     if s.watchlist.is_empty() {
         return scroller(

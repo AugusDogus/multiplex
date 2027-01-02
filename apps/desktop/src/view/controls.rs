@@ -15,7 +15,7 @@ use crate::{
 pub(super) const BUTTON_H: f32 = space::XL + space::MD;
 /// Height of every other button.
 pub(super) const CONTROL_H: f32 = space::XL + space::SM;
-const MENU_ROW_H: f32 = space::XL + space::XS;
+pub(super) const MENU_ROW_H: f32 = space::XL + space::XS;
 /// Width of a dialog with a short form or list, as Web's `max-w-md`.
 pub(super) const DIALOG_W: f32 = space::XL * 18.0 + space::LG;
 
@@ -141,13 +141,16 @@ pub(super) fn enabled(button: El, on: bool) -> El {
 
 /// Covers a button's label with a spinner while its action runs, so the button keeps its size.
 pub(super) fn busy(button: El) -> El {
-    button.disabled(true).child(
-        el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .radius(tokens::tile_radius())
-            .center()
-            .fill(c(p().surface2))
-            .child(spinner(space::LG).color(c(p().text_primary))),
-    )
+    button.disabled(true).child(spun())
+}
+
+/// The spinner over the label of a button.
+pub(super) fn spun() -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(tokens::tile_radius())
+        .center()
+        .fill(c(p().surface2))
+        .child(spinner(space::LG).color(c(p().text_primary)))
 }
 
 /// Row in a menu. The caller adds what it does.
@@ -255,14 +258,14 @@ pub(super) fn menu(anchor: &str, side: Side, align: Align, label: &str, rows: Ve
     sized_menu(anchor, side, align, label, None, None, rows)
 }
 
-/// [`menu`] of a fixed width, for one whose rows change while it is open. `back` leads out of a list
+/// [`menu`] of a fixed width, and maybe height, for one whose rows change while it is open. `back` leads out of a list
 /// inside it, and stays while the list scrolls.
 pub(super) fn sized_menu(
     anchor: &str,
     side: Side,
     align: Align,
     label: &str,
-    width: Option<f32>,
+    size: Option<(f32, Option<f32>)>,
     back: Option<El>,
     rows: Vec<El>,
 ) -> El {
@@ -273,9 +276,14 @@ pub(super) fn sized_menu(
         .shrink()
         .scroll(rune::ScrollSpec::default())
         .padding(space::XS);
-    let list = match width {
-        Some(width) => list.w(width),
-        None => list.min_w(space::XL * 5.0),
+    let (list, height) = match size {
+        Some((width, Some(height))) => (list.w(width).grow(1.0), Some(height)),
+        Some((width, None)) => (list.w(width), None),
+        None => (list.min_w(space::XL * 5.0), None),
+    };
+    let card = match height {
+        Some(height) => col().h(height),
+        None => col(),
     };
     // A scroll area gives up its width to what holds it, so a row around it asks for all of it.
     row()
@@ -286,8 +294,7 @@ pub(super) fn sized_menu(
         // A list longer than the room beside its button scrolls instead of leaving the window.
         .anchored_fit(anchor, side, align, space::XS)
         .child(floating(
-            col()
-                .min_h(0.0)
+            card.min_h(0.0)
                 .children(back.map(|back| {
                     let back = col().w_full().px(space::XS).pt(space::XS).child(back);
                     back.child(separator().mb(0.0))

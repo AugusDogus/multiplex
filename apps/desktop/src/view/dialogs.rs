@@ -17,10 +17,10 @@ use crate::{
     artwork::{ArtSlot, ArtSource, discover_key},
     catalog::{Playlist, WatchlistItem},
     live::LibraryCommand,
-    metadata::{InfoRow, MediaFile, MediaVersion, Metadata},
+    metadata::{InfoRow, MediaFile, MediaVersion, Metadata, StreamInfo, tracks_line},
     net::{Profile, User},
     reach::{Picked, Reaching},
-    state::{AddTheme, DesktopState, InviteTo, Panel, ThemeSearch},
+    state::{AddTheme, DesktopState, InviteTo, Load, Panel, ThemeSearch},
     themes::{Theme, open_vsx::Extension},
     tokens::{self, palette as p, space, veil},
 };
@@ -31,6 +31,12 @@ const FRIEND_FACE: f32 = space::XL + space::MD;
 /// Rows of a list in a dialog before it scrolls.
 const LIST_H: f32 = space::XL * 12.0;
 const INFO_COLUMNS: usize = 3;
+/// A line that unfolds the tracks of one kind, and the box of the picture's track above it.
+const INFO_FOLD_H: f32 = space::XL + space::LG + space::XS;
+const INFO_TRACK_H: f32 = space::XL * 4.0;
+
+/// The lists of tracks that are unfolded.
+type Folds = BTreeSet<&'static str>;
 
 pub(super) fn dialog_of(s: &DesktopState) -> Option<El> {
     Some(match &s.panel {
@@ -61,7 +67,8 @@ pub(super) fn dialog_of(s: &DesktopState) -> Option<El> {
             selected,
             to,
         } => friends(s, users.as_deref(), selected, to),
-        Panel::Info(key) => info(s, key)?,
+        Panel::Info(key, open) => info(s, key, open)?,
+        Panel::SignOut => sign_out(s),
         Panel::AddTheme(state) => add_theme(state),
         Panel::RemoveTheme(theme) => remove_theme(theme),
     })
@@ -399,6 +406,32 @@ fn profiles(s: &DesktopState) -> El {
     })
 }
 
+/// Asks before signing out. Only what would be a surprise is said.
+fn sign_out(s: &DesktopState) -> El {
+    let lost = s.has_unsent_places().then_some(
+        "Where you stopped while your server was away is not saved there yet, and will be lost.",
+    );
+    let stays = (!s.downloads.rows.is_empty())
+        .then_some("Your downloads stay on this computer for when you sign in again.");
+    dialog(Dialog {
+        label: "Sign out".into(),
+        title: "Sign out of Multiplex?".into(),
+        description: lost.or(stays).map(Into::into),
+        width: DIALOG_W,
+        body: vec![],
+        footer: vec![
+            cancel().autofocus(),
+            button(
+                "confirm-sign-out",
+                "Sign Out",
+                None,
+                Tone::Primary,
+                DesktopState::sign_out,
+            ),
+        ],
+    })
+}
+
 fn confirm_delete(playlist: &Playlist) -> El {
     let key = playlist.rating_key.clone();
     dialog(Dialog {
@@ -599,7 +632,91 @@ fn info_rows(rows: &[InfoRow]) -> El {
         }))
 }
 
-fn info_file(file: &MediaFile) -> Vec<El> {
+/// A box in Get Info, as every track has one.
+fn info_box() -> El {
+    col()
+        .w_full()
+        .radius(tokens::tile_radius())
+        .fill(c(p().surface1))
+        .border(space::LINE, a(p().text_primary, veil::SOFT))
+}
+
+/// One track by itself.
+fn info_track(stream: &StreamInfo) -> El {
+    info_box()
+        .role("group")
+        .label(format!("{} stream, {}", stream.kind, stream.title))
+        .padding(space::MD)
+        .gap(space::SM)
+        .child(
+            row()
+                .items_center()
+                .gap(space::SM)
+                .child(badge(stream.kind, true))
+                .child(strong(stream.title.clone()).shrink().min_w(0.0)),
+        )
+        .child(info_rows(&stream.rows))
+}
+
+/// Every track of one kind behind one line. A single one needs no line.
+fn info_tracks(name: &'static str, tracks: &[&StreamInfo], index: usize, is_open: bool) -> El {
+    let (Some(first), true) = (tracks.first(), tracks.len() > 1) else {
+        return el().children(tracks.first().map(|track| info_track(track)));
+    };
+    let (kind, line) = (first.kind, tracks_line(tracks));
+    let chevron = if is_open {
+        &ICON_CHEVRON_UP
+    } else {
+        &ICON_CHEVRON_DOWN
+    };
+    let head = row()
+        .key(format!("info-{}-{index}", kind.to_lowercase()))
+        .role("button")
+        .label(format!("{name}, {line}"))
+        .a11y_selected(is_open)
+        .focusable(true)
+        .on_press(move |s: &mut DesktopState| s.fold_info(kind))
+        .w_full()
+        .h(INFO_FOLD_H)
+        .items_center()
+        .gap(space::MD)
+        .px(space::MD)
+        .radius(tokens::tile_radius())
+        .hover(a(p().text_primary, veil::FAINT / 2.0))
+        .child(strong(name).grow(1.0))
+        .child(note(line))
+        .child(icon(chevron, space::LG).color(c(p().text_secondary)));
+    let listed = tracks.iter().filter(|_| is_open).flat_map(|track| {
+        [
+            separator().my(0.0),
+            col()
+                .role("group")
+                .label(format!("{kind} stream, {}", track.title))
+                .w_full()
+                .padding(space::MD)
+                .gap(space::SM)
+                .child(strong(track.title.clone()))
+                .child(info_rows(&track.rows)),
+        ]
+    });
+    info_box().child(head).children(listed)
+}
+
+/// The place of the tracks until the server has named them, so that nothing grows then.
+fn blank_tracks() -> El {
+    let blanks = [INFO_TRACK_H, INFO_FOLD_H, INFO_FOLD_H];
+    let blanks = blanks.map(|h| blank(el().w_full().h(h).radius(tokens::tile_radius())));
+    skeleton(
+        col()
+            .role("status")
+            .label("Loading the tracks")
+            .w_full()
+            .gap(space::LG)
+            .children(blanks),
+    )
+}
+
+fn info_file((index, file): (usize, &MediaFile), open: &Folds, is_coming: bool) -> Vec<El> {
     let mut parts = vec![];
     parts.extend(file.file.as_ref().map(|path| {
         row()
@@ -612,61 +729,70 @@ fn info_file(file: &MediaFile) -> Vec<El> {
     if !file.rows.is_empty() {
         parts.push(info_rows(&file.rows));
     }
-    parts.extend(file.streams.iter().map(|stream| {
-        col()
-            .role("group")
-            .label(format!("{} stream, {}", stream.kind, stream.title))
-            .w_full()
-            .padding(space::MD)
-            .gap(space::SM)
-            .radius(tokens::tile_radius())
-            .fill(c(p().surface1))
-            .border(space::LINE, a(p().text_primary, veil::SOFT))
-            .child(
-                row()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(badge(stream.kind, true))
-                    .child(strong(stream.title.clone()).shrink().min_w(0.0)),
-            )
-            .child(info_rows(&stream.rows))
-    }));
+    if file.streams.is_empty() && is_coming {
+        parts.push(blank_tracks());
+    }
+    let of = |kind| {
+        file.streams
+            .iter()
+            .filter(move |stream| stream.kind == kind)
+    };
+    parts.extend(
+        file.streams
+            .iter()
+            .filter(|stream| !matches!(stream.kind, "Audio" | "Subtitle"))
+            .map(info_track),
+    );
+    for (name, kind) in [("Audio", "Audio"), ("Subtitles", "Subtitle")] {
+        let tracks: Vec<_> = of(kind).collect();
+        if !tracks.is_empty() {
+            parts.push(info_tracks(name, &tracks, index, open.contains(kind)));
+        }
+    }
     parts
 }
 
-fn info_version(version: &MediaVersion) -> Vec<El> {
+fn info_version(version: &MediaVersion, open: &Folds, is_coming: bool) -> Vec<El> {
     let mut parts = vec![strong(version.label.clone()).role("heading")];
     parts.push(info_rows(&version.rows));
-    parts.extend(version.files.iter().flat_map(info_file));
+    let files = version.files.iter().enumerate();
+    parts.extend(files.flat_map(|file| info_file(file, open, is_coming)));
     parts
 }
 
-fn info(s: &DesktopState, key: &str) -> Option<El> {
-    let page = &s.item_view(key)?.page;
-    let xml = s.info_xml.ready().then(|| {
-        button(
+fn info(s: &DesktopState, key: &str, open: &Folds) -> Option<El> {
+    let view = s.item_view(key)?;
+    let (page, is_coming) = (&view.page, view.load == Load::Loading);
+    let xml = s.is_live().then(|| {
+        let view = button(
             "view-xml",
             "View XML",
             Some(&ICON_EXTERNAL),
             Tone::Secondary,
-            |s| {
-                if s.info_xml.open().is_err() {
-                    s.status = "Could not open the XML: this system has no app set for XML files. Set a default one and try again.".into();
-                }
-            },
-        )
+            DesktopState::view_xml,
+        );
+        if s.info_xml.is_wanted() {
+            busy(view)
+        } else {
+            view
+        }
     });
+    let versions = page.item.media_info();
+    let body = match &view.load {
+        _ if !versions.is_empty() => versions
+            .iter()
+            .flat_map(|version| info_version(version, open, is_coming))
+            .collect(),
+        Load::Loading => vec![blank_tracks()],
+        Load::Ready => vec![note("The server names no file for this title.")],
+        Load::Failed(why) => vec![alert(why)],
+    };
     Some(dialog(Dialog {
         label: "Get Info".into(),
         title: "Get Info".into(),
         description: Some(page.item.title.clone()),
         width: INFO_W,
-        body: page
-            .item
-            .media_info()
-            .iter()
-            .flat_map(info_version)
-            .collect(),
+        body,
         footer: xml.into_iter().collect(),
     }))
 }

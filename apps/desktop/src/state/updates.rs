@@ -14,7 +14,7 @@ use crate::{
     servers::{Libraries, Server},
 };
 use mpx_protocol::MediaKind;
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 /// Until Plex answers again, or the viewer dismisses it.
 const UNSAVED: &str = "The server does not hear where you are right now. Multiplex keeps your place and sends it later.";
@@ -146,8 +146,11 @@ impl DesktopState {
                             self.load_faces();
                         }
                         Err(error) => {
-                            self.invitations = None;
-                            // Home hides the row; only the room surfaces report the failure.
+                            // Those that were read before stay when nobody answers.
+                            if !error.is_lost() {
+                                self.invitations = None;
+                            }
+                            // Home says nothing of it; only the room surfaces report the failure.
                             if self.screen == Screen::Rooms {
                                 self.status = error.to_string();
                             }
@@ -228,9 +231,16 @@ impl DesktopState {
                         open,
                         renews,
                         is_kept,
+                        company,
+                        places,
                     } = *installed;
+                    self.unsent_places = places;
+                    let is_live_due = catalog.is_live_due && !is_kept;
                     if renews {
                         self.renew(servers, active, account, catalog);
+                        if is_live_due {
+                            self.read_guide();
+                        }
                         continue;
                     }
                     let downloads = self.screen == Screen::Library(LibraryTab::Downloads)
@@ -245,8 +255,12 @@ impl DesktopState {
                         // What was not kept is missing only until the server is there.
                         self.status.clear();
                     }
+                    if is_live_due {
+                        self.read_guide();
+                    }
                     self.load_watchlist();
                     self.refresh_rooms();
+                    self.take_company(company);
                     self.send_auto_play();
                     self.send_playback_defaults();
                     if downloads {
@@ -292,7 +306,7 @@ impl DesktopState {
                 | Update::Guide(..) => self.page_update(update),
                 Update::Xml(request, file) => {
                     if request.upgrade().is_some() {
-                        self.info_xml.file = Some(file);
+                        self.xml_arrived(file);
                     }
                 }
                 Update::Found(..) | Update::SearchDone(_) => self.search_update(update),
@@ -313,7 +327,7 @@ impl DesktopState {
                         continue;
                     }
                     self.watchlist_unread = false;
-                    // Discover is optional. Keep Home usable if it is offline.
+                    self.watchlist_failure = result.as_ref().err().map(ToString::to_string);
                     if let Ok(watchlist) = result {
                         self.watchlist = watchlist.items;
                         self.watchlist_titles = watchlist.titles;
@@ -499,7 +513,24 @@ impl DesktopState {
             }
         }
         self.tell_watching();
+        let changed = self.settle_grid(Instant::now()) || changed;
+        if changed {
+            self.settle_home();
+        }
         self.update_chrome() || changed
+    }
+
+    /// Shows who was there the last time, until their own answers are here.
+    fn take_company(&mut self, company: crate::net::Company) {
+        if !company.profiles.is_empty() {
+            self.show_profiles(company.profiles);
+        }
+        if let Some(friends) = company.friends {
+            self.keep_faces(&friends);
+        }
+        if let Some(rooms) = company.rooms {
+            self.show_invitations(rooms);
+        }
     }
 
     /// Where the viewer went while the server was looked for. What was open over the card about that is
@@ -567,6 +598,7 @@ impl DesktopState {
         self.watchlist_titles.clear();
         self.watchlist_request = Arc::new(());
         self.watchlist_unread = true;
+        self.watchlist_failure = None;
         self.pinned_sources.clear();
         self.pending_pin = None;
         self.library_shelf_count = 0;
@@ -680,7 +712,7 @@ impl DesktopState {
         }
         self.catalog_id = catalog.id;
         self.sections = catalog.sections;
-        self.hubs = catalog.hubs;
+        self.take_hubs(catalog.hubs);
         self.pinned_sources = catalog.pinned_sources.unwrap_or_default();
         self.pins_edited = false;
         self.watched = catalog.watched;
@@ -689,7 +721,8 @@ impl DesktopState {
         self.shelves = catalog.shelves;
         self.guide = catalog.guide;
         self.library_shelf_count = catalog.totals.len();
-        self.live_unread = catalog.live_error.is_some();
+        self.live_unread =
+            catalog.live_error.is_some() || (catalog.is_live_due && catalog.has_tuner);
         self.recent_unread = catalog.recent_error.is_some();
         let live = catalog
             .live_error
@@ -738,6 +771,12 @@ impl DesktopState {
         self.catalog_request = Arc::new(());
         self.hubs_request = Arc::new(());
         self.library = LibraryView::empty();
+        self.spots = Default::default();
+        self.home_order.clear();
+        self.hubs_gone.clear();
+        self.home_scroll.set(0.0);
+        self.libraries_before.clear();
+        self.plays_when_here = None;
         self.hubs.clear();
         self.pages.clear();
         self.item_views.clear();

@@ -268,7 +268,12 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     address: "https://app.plex.tv/auth".into(),
                     browser: Browser::Opened,
                 });
-                &["Finish signing in on Plex", "Open Plex sign-in", "Cancel"]
+                &[
+                    "Sign in with your Plex account",
+                    "Waiting for Plex sign-in",
+                    "Copy Link",
+                    "Cancel",
+                ]
             }
             "home" => {
                 state.show_invitations(vec![serde_json::from_value(

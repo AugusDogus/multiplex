@@ -916,11 +916,21 @@ fn plex_sidebar_tracks_distinct_sections_and_persists_pin_changes() -> TestResul
         .filter_map(|e| e.key)
         .filter(|key| key.starts_with("nav-"))
         .collect();
-    assert_eq!(nav, ["nav-home", "nav-pin-4", "nav-pin-2", "nav-more"]);
+    assert_eq!(
+        nav,
+        [
+            "nav-home",
+            "nav-watchlist",
+            "nav-pin-4",
+            "nav-pin-2",
+            "nav-live-tv",
+            "nav-more"
+        ]
+    );
     assert!(rt.find("sidebar-downloads").is_some());
     assert!(rt.find("nav-rooms").is_none());
     assert!(rt.find("nav-library").is_none());
-    // Active Watch Together rooms load alongside Home and appear in the top Home row.
+    // Active Watch Together rooms load alongside Home and have a row on it.
     wait(&mut rt, |s| !s.rooms().is_empty())?;
     assert!(rt.find("home-watch-together").is_some());
     assert!(rt.find("home-room-0").is_some());
@@ -1083,14 +1093,10 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
         Ok(())
     };
     // This profile's Watchlist holds Afterglow. Taking it off and putting it back round-trips.
-    wait(&mut rt, "watchlist", true)?;
     let on_list = |rt: &rune::Runtime<DesktopState>| {
-        rt.state
-            .row_items(HomeRow::Watchlist)
-            .iter()
-            .any(|item| item.title == "Afterglow")
+        let mut listed = rt.state.watchlist_items().into_iter();
+        listed.any(|item| item.title == "Afterglow")
     };
-    assert!(on_list(&rt));
     let wait_listed = |rt: &mut rune::Runtime<DesktopState>, listed: bool| -> TestResult {
         let deadline = Instant::now() + Duration::from_secs(12);
         while on_list(rt) != listed {
@@ -1103,10 +1109,12 @@ fn watchlist_and_library_actions_in_the_live_ui() -> TestResult {
         rt.frame(0.);
         Ok(())
     };
+    wait_listed(&mut rt, true)?;
+    let listed = rt.state.watchlist_items();
     let open = |rt: &mut rune::Runtime<DesktopState>, title: &str| -> TestResult {
-        let state = &rt.state;
-        let home = state.home_rows();
-        let mut items = home.into_iter().flat_map(|row| state.row_items(row));
+        let home = rt.state.home_rows().into_iter();
+        let home = home.flat_map(|row| rt.state.row_items(row));
+        let mut items = listed.iter().cloned().chain(home);
         let item = items
             .find(|item| item.title == title)
             .ok_or("missing title")?;

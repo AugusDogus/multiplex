@@ -8,8 +8,8 @@ use rune::{Align, El, Side, Tx, col, el, icon, row, text};
 use super::{
     a, c,
     controls::{
-        BUTTON_H, Tone, button, enabled, floating, icon_button, menu, menu_choice, menu_item,
-        menu_label, menu_removal, menu_row, separator, sized_menu, switch,
+        BUTTON_H, MENU_ROW_H, Tone, button, enabled, floating, icon_button, menu, menu_choice,
+        menu_item, menu_label, menu_removal, menu_row, separator, sized_menu, switch,
     },
     detail, episode_code, font,
     icons::*,
@@ -34,6 +34,8 @@ const PLAYER_MENU_W: f32 = space::XL * 12.0;
 const QUEUE_MENU_W: f32 = space::XL * 18.0;
 const ROOM_MENU_W: f32 = space::XL * 14.0;
 const USER_MENU_W: f32 = space::XL * 9.0 + space::SM;
+/// Who is signed in, over the rows of the account menu.
+const ACCOUNT_HEAD_H: f32 = AVATAR + space::SM * 2.0;
 /// Rows a submenu shows before it scrolls.
 const LIST_H: f32 = space::XL * 16.0;
 
@@ -82,18 +84,15 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
         ));
     }
     if video && !on_page {
-        let room = target.clone();
-        rows.push(enabled(
-            action(
-                "watch-together",
-                &ICON_USERS,
-                "Watch Together",
-                Box::new(move |s| {
-                    s.panel = Panel::Closed;
-                    s.watch_together(room.clone())
-                }),
-            ),
-            target.is_some(),
+        let room = item.clone();
+        rows.push(action(
+            "watch-together",
+            &ICON_USERS,
+            "Watch Together",
+            Box::new(move |s| {
+                s.panel = Panel::Closed;
+                s.watch_together_later(&room)
+            }),
         ));
     }
     // Without something like it playing there is no queue to join.
@@ -185,7 +184,7 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             ready,
         ));
     }
-    rows.push(separator());
+    let about = rows.len();
     if !on_page {
         let item = item.clone();
         rows.push(action(
@@ -198,16 +197,41 @@ fn item_menu(s: &DesktopState, anchor: &str, listed: &Metadata) -> El {
             }),
         ));
     }
-    let info = key.clone();
-    rows.push(enabled(
-        action(
+    // An episode leads to what it is part of, unless that is the page it is on.
+    for (id, glyph, label, kind, parent) in [
+        ("show", &ICON_TV, "Go to Show", Kind::Show, item.series()),
+        (
+            "season",
+            &ICON_LAYERS,
+            "Go to Season",
+            Kind::Season,
+            item.season(),
+        ),
+    ] {
+        let parent = parent.filter(|(key, _)| !s.is_open_title(key));
+        rows.extend(parent.map(|(key, title)| {
+            let (key, title) = (key.to_owned(), title.to_owned());
+            action(
+                id,
+                glyph,
+                label,
+                Box::new(move |s| s.open_parent(&key, kind, &title)),
+            )
+        }));
+    }
+    // What holds other titles has no file to tell of.
+    if plays_itself(kind) {
+        let info = key.clone();
+        rows.push(action(
             "get-info",
             &ICON_FILE,
             "Get Info",
             Box::new(move |s| s.show_info(info.clone())),
-        ),
-        !item.media.is_empty(),
-    ));
+        ));
+    }
+    if about > 0 && about < rows.len() {
+        rows.insert(about, separator());
+    }
     if s.in_continue_watching(item) {
         rows.push(separator());
         rows.push(menu_removal(
@@ -240,6 +264,14 @@ pub(super) const fn plays(kind: Kind) -> bool {
             | Kind::Clip
             | Kind::Album
             | Kind::Track
+    )
+}
+
+/// Whether a title is a file of its own, and not a list of others.
+const fn plays_itself(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Movie | Kind::Episode | Kind::Clip | Kind::Track | Kind::Photo
     )
 }
 
@@ -277,13 +309,17 @@ fn user_menu(s: &DesktopState, pane: AccountPane) -> El {
         })
         .label(format!("Back from {title}"))
     });
+    // As high as the account itself, whatever list is in it.
+    let lists = [s.account_lists.0, s.account_lists.1];
+    let links = lists.into_iter().filter(|is_there| *is_there).count() + 2;
+    let height = ACCOUNT_HEAD_H + separator_h() * 2.0 + links as f32 * MENU_ROW_H + space::XS * 2.0;
     sized_menu(
         // Over the sidebar, not over what is on the page.
         "user-menu",
         Side::Top,
         Align::Start,
         "Account",
-        Some(USER_MENU_W),
+        Some((USER_MENU_W, Some(height))),
         back,
         rows,
     )
@@ -309,7 +345,7 @@ fn account_rows(s: &DesktopState) -> Vec<El> {
                 .items_center()
                 .gap(space::SM)
                 .px(space::XS)
-                .py(space::SM)
+                .h(ACCOUNT_HEAD_H)
                 .child(portrait(s, name, thumb, AVATAR))
                 .child(
                     col()
@@ -347,7 +383,8 @@ fn account_rows(s: &DesktopState) -> Vec<El> {
         .child(icon(&ICON_CHEVRON_RIGHT, space::LG).color(c(p().text_tertiary)))
     };
     let profiles = s.profiles.len();
-    if profiles > 1 {
+    let (has_profiles, has_servers) = s.account_lists;
+    if has_profiles {
         rows.push(list(
             "menu-profiles",
             &ICON_USERS,
@@ -356,7 +393,7 @@ fn account_rows(s: &DesktopState) -> Vec<El> {
             AccountPane::Profiles,
         ));
     }
-    if s.servers.len() > 1 {
+    if has_servers {
         rows.push(list(
             "menu-servers",
             &ICON_MONITOR,
@@ -376,10 +413,7 @@ fn account_rows(s: &DesktopState) -> Vec<El> {
         "menu-log-out",
         Some(&ICON_LOG_OUT),
         "Sign Out",
-        |s| {
-            s.panel = Panel::Closed;
-            s.send(Command::SignOut)
-        },
+        |s| s.panel = Panel::SignOut,
     ));
     rows
 }
@@ -925,7 +959,7 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         Side::Top,
         Align::End,
         label,
-        Some(width),
+        Some((width, None)),
         back,
         rows,
     )
@@ -1022,7 +1056,7 @@ fn room_menu(s: &DesktopState) -> El {
         Side::Top,
         Align::End,
         "Watch Together",
-        Some(ROOM_MENU_W),
+        Some((ROOM_MENU_W, None)),
         None,
         std::iter::once(header)
             .chain(seats)

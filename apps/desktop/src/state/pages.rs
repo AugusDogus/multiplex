@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mpx_protocol::{MediaItem, MediaKind};
 
-use super::{DesktopState, LibraryTab, Menu, Panel, Screen, live_now::refreshed};
+use super::{DesktopState, LibraryTab, Menu, Panel, PlaysLater, Screen, live_now::refreshed};
 use crate::{
     catalog::{Appearances, Hub, ItemPage, Page as Titles, Playlist, WatchlistItem},
     live::{Command, LibraryCommand, ListSource, Look, Opening, QueueEnd, Update},
@@ -99,6 +99,9 @@ impl Listing {
 pub struct ItemView {
     pub page: ItemPage,
     pub load: Load,
+    /// Whether its page was opened before all of it was known. Lines that come later have a place on it
+    /// from the start, so that the buttons under them stay where they are.
+    pub is_early: bool,
 }
 
 pub enum Page {
@@ -143,6 +146,11 @@ impl DesktopState {
         }
     }
 
+    /// Whether the page on screen is that of this title.
+    pub(crate) fn is_open_title(&self, key: &str) -> bool {
+        matches!(self.pages.last(), Some(Page::Item(open)) if open == key)
+    }
+
     pub(crate) fn item_view(&self, key: &str) -> Option<&ItemView> {
         self.item_views.get(key)
     }
@@ -165,6 +173,9 @@ impl DesktopState {
                 return;
             }
             _ => {}
+        }
+        if let Some(view) = self.item_views.get_mut(&item.rating_key) {
+            view.is_early = view.load != Load::Ready;
         }
         self.load_item(item);
         self.show_page(Page::Item(item.rating_key.clone()));
@@ -193,6 +204,7 @@ impl DesktopState {
                 } else {
                     Load::Ready
                 },
+                is_early: self.is_online(),
             };
             self.item_views.insert(item.rating_key.clone(), view);
             look = Look::First;
@@ -257,6 +269,7 @@ impl DesktopState {
 
     pub(super) fn show_page(&mut self, page: Page) {
         self.panel = Panel::Closed;
+        self.plays_when_here = None;
         self.shared_key = None;
         // Reopening the page on top replaces it instead of stacking a copy.
         if let (Some(Page::Item(top)), Page::Item(new)) = (self.pages.last(), &page)
@@ -270,6 +283,8 @@ impl DesktopState {
     /// Returns to the page this one was opened from.
     pub(crate) fn close_page(&mut self) {
         self.pages.pop();
+        self.returns();
+        self.plays_when_here = None;
         self.panel = Panel::Closed;
         if let Some(view) = self.open_item() {
             self.active_title = view.page.item.title.clone();
@@ -306,8 +321,20 @@ impl DesktopState {
         }
     }
 
+    /// Whether the open collection or playlist is still on its way: songs would stop in the middle.
+    fn is_list_coming(&self) -> bool {
+        matches!(
+            self.pages.last(),
+            Some(Page::Titles { list, .. } | Page::Playlist { list, .. }) if !list.is_settled()
+        )
+    }
+
     /// Plays the open collection or playlist. Songs go on through it.
     pub(crate) fn play_list(&mut self) {
+        if self.is_list_coming() {
+            self.plays_when_here = Some(PlaysLater::List);
+            return;
+        }
         let Some(first) = play_list::first(self.listed()).cloned() else {
             return;
         };
@@ -320,6 +347,10 @@ impl DesktopState {
     }
 
     pub(crate) fn shuffle_list(&mut self) {
+        if self.is_list_coming() {
+            self.plays_when_here = Some(PlaysLater::Shuffled);
+            return;
+        }
         let songs = play_list::shuffled(self.listed());
         if !songs.is_empty() {
             self.play_songs(&songs, 0);
@@ -591,6 +622,16 @@ impl DesktopState {
         self.pages.clear();
         self.screen = Screen::Home;
         self.show_page(Page::Watchlist);
+        if self.watchlist_failure.is_some() {
+            self.retry_watchlist();
+        }
+    }
+
+    /// Reads the Watchlist again that could not be read.
+    pub(crate) fn retry_watchlist(&mut self) {
+        self.watchlist_failure = None;
+        self.watchlist_unread = true;
+        self.load_watchlist();
     }
 
     pub(crate) fn open_watchlist_item(&mut self, index: usize) {
@@ -601,6 +642,15 @@ impl DesktopState {
             Some(found) => self.open_metadata(&found),
             None => self.panel = Panel::Watchlist(item.clone()),
         }
+    }
+
+    /// The Watchlist, with this server's own copy of every title that it has.
+    pub fn watchlist_items(&self) -> Vec<Metadata> {
+        let own = |item| self.watchlist_metadata(item);
+        let items = self.watchlist.iter();
+        items
+            .map(|item| own(item).unwrap_or_else(|| item.into()))
+            .collect()
     }
 
     /// The copy of a Watchlist title on this server, if it has one.
@@ -832,10 +882,14 @@ impl DesktopState {
                 .as_ref()
                 .is_none_or(|(_, at)| at.elapsed() >= MAX_AGE)
         {
-            let request = Arc::new(());
-            self.send_online(Command::Guide(Arc::downgrade(&request)));
-            self.guide_read = Some((request, std::time::Instant::now()));
+            self.read_guide();
         }
+    }
+
+    pub(super) fn read_guide(&mut self) {
+        let request = Arc::new(());
+        self.send_online(Command::Guide(Arc::downgrade(&request)));
+        self.guide_read = Some((request, std::time::Instant::now()));
     }
 
     /// Whether the guide is on its way.
@@ -864,7 +918,6 @@ impl DesktopState {
                     .shelves
                     .iter_mut()
                     .find(|s| s.kind == MediaKind::LiveTv)
-                    && !live.channels.is_empty()
                 {
                     // Channels in a library section are listed once, ahead of the tuner's own.
                     for channel in live.channels {
@@ -885,7 +938,8 @@ impl DesktopState {
         match update {
             Update::Item(request, key, page) if request.upgrade().is_some() => {
                 self.item_arrived(&key, page);
-                self.together_arrived(&key)
+                self.together_arrived(&key);
+                self.play_what_came();
             }
             Update::Songs(request, songs) if request.upgrade().is_some() => {
                 // Let go first: they are here, so nothing is on its way.
@@ -893,7 +947,8 @@ impl DesktopState {
                 self.songs_arrived(songs)
             }
             Update::List(request, page) if request.upgrade().is_some() => {
-                self.list_arrived(&request, page)
+                self.list_arrived(&request, page);
+                self.play_what_came();
             }
             Update::Person(request, found) if request.upgrade().is_some() => {
                 self.person_arrived(&request, found)

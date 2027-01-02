@@ -40,8 +40,8 @@ impl Worker {
             return false;
         }
         self.retuned = Some(Instant::now());
-        let mut items = self.catalog.shelves.iter().flat_map(|shelf| &shelf.items);
-        let channel = items.find(|item| item.key() == self.playing_key).cloned();
+        let channel = self.now.clone();
+        let channel = channel.filter(|item| item.key() == self.playing_key);
         channel.is_some_and(|channel| self.load(&channel, None).is_ok())
     }
 

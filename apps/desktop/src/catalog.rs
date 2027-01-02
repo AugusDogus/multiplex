@@ -10,7 +10,7 @@ use mpx_core_rs::{EpisodeProgress, LibraryMeta, LibraryQuery, episode_to_play};
 use mpx_protocol::{
     ArtworkRef, EpgAiring, LibraryShelf, LiveTvChannel, MediaItem, MediaKind, lenient,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -436,6 +436,18 @@ impl Hub {
         })
     }
 
+    /// What tells it from the other rows, whatever is in it.
+    pub(crate) fn id(&self) -> String {
+        let id = self.hub_identifier.as_deref().unwrap_or_default();
+        format!("{id}/{}", self.title)
+    }
+
+    /// Playlists are in the library they are of.
+    fn is_playlists(&self) -> bool {
+        self.kind.as_deref() == Some("playlist")
+            || self.items.iter().all(|item| item.kind() == Kind::Playlist)
+    }
+
     /// Continue Watching has its own Home row, which also covers every library.
     fn is_continue_watching(&self) -> bool {
         self.hub_identifier.as_deref().is_some_and(|id| {
@@ -542,8 +554,14 @@ fn people(hubs: &mut [RawHub]) -> Vec<Person> {
     people
 }
 
+/// How much longer than the rest of the library the answer may take to whether there is a tuner.
+const TUNER_GRACE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The name Live TV is kept under.
+const LIVE_TV: &str = "live-tv";
+
 /// Channels and what they air, read together because each names the other.
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 pub(crate) struct LiveTv {
     pub channels: Vec<MediaItem>,
     pub guide: Vec<EpgAiring>,
@@ -675,6 +693,10 @@ pub struct Catalog {
     /// Why Live TV, Continue Watching or Home's rows could not be read. The libraries open without
     /// them.
     pub(crate) live_error: Option<String>,
+    /// Whether Live TV is still to be read. Its channels are those of the last time.
+    pub(crate) is_live_due: bool,
+    /// Whether the server has a tuner, as far as it has said so.
+    pub(crate) has_tuner: bool,
     pub(crate) recent_error: Option<String>,
     pub(crate) hubs_error: Option<String>,
     channels: HashMap<String, String>,
@@ -879,6 +901,8 @@ impl Catalog {
             watched: HashSet::new(),
             totals: vec![0; sections.len()],
             live_error: None,
+            is_live_due: false,
+            has_tuner: false,
             recent_error: None,
             hubs_error: None,
             channels: HashMap::new(),
@@ -949,7 +973,20 @@ impl Session {
                 items: vec![],
             })
             .collect();
-        let directories = self.pms::<Response>("/library/sections")?.data.directory;
+        let is_launch = titles == Titles::LiveTv;
+        let (directories, recent, tuner) = std::thread::scope(|scope| {
+            let recent = scope.spawn(|| self.continue_watching());
+            let tuner = (is_launch && !self.is_on_disk()).then(|| {
+                let (said, tuner) = std::sync::mpsc::channel();
+                let session = self.clone();
+                std::thread::spawn(move || said.send(session.has_tuner()));
+                tuner
+            });
+            let directories = self.pms::<Response>("/library/sections")?.data.directory;
+            let recent = recent.join();
+            let recent = recent.unwrap_or_else(|_| Err(Error::Invalid("hubs".into())));
+            Ok::<_, Error>((directories, recent, tuner))
+        })?;
         let mut sections = HashMap::new();
         let machine = &self.endpoint.machine_identifier;
         let mut shows = Vec::new();
@@ -1000,19 +1037,18 @@ impl Session {
                 });
             }
         }
-        // Live TV and Continue Watching need nothing from the libraries, so all three load at once.
-        let (loaded, live, recent) = std::thread::scope(|scope| {
-            let live = scope.spawn(|| self.live_tv());
-            let recent = scope.spawn(|| self.continue_watching());
-            Ok::<_, Error>((
-                self.section_pages(&reads)?,
-                live.join()
-                    .unwrap_or_else(|_| Err(Error::Invalid("live TV".into()))),
-                recent
-                    .join()
-                    .unwrap_or_else(|_| Err(Error::Invalid("hubs".into()))),
-            ))
+        let (loaded, live) = std::thread::scope(|scope| {
+            // Home shows nothing of the guide, which can take long to read.
+            let live = (!is_launch).then(|| scope.spawn(|| self.live_tv()));
+            let loaded = self.section_pages(&reads)?;
+            let live = live.map(|live| {
+                let live = live.join();
+                live.unwrap_or_else(|_| Err(Error::Invalid("live TV".into())))
+            });
+            Ok::<_, Error>((loaded, live))
         })?;
+        let is_live_due = live.is_none();
+        let live = live.unwrap_or_else(|| Ok(self.live_tv_before()));
         for (section, (total, pages)) in reads.iter().zip(loaded) {
             let SectionRead { filter, slot, .. } = *section;
             totals[slot] += total;
@@ -1048,6 +1084,9 @@ impl Session {
         }
         // The libraries open without these two. A failure is kept, so neither looks empty.
         let (live, live_error) = optional(live);
+        // It was asked beside the rest. Later than that Live TV comes with its channels.
+        let has_tuner = tuner.and_then(|tuner| tuner.recv_timeout(TUNER_GRACE).ok());
+        let has_tuner = has_tuner.unwrap_or(!live.channels.is_empty());
         shelves[2].items.extend(live.channels);
         channels.extend(live.parts);
         tuners.extend(live.tuners);
@@ -1062,6 +1101,8 @@ impl Session {
             watched,
             totals,
             live_error,
+            is_live_due,
+            has_tuner,
             recent_error,
             hubs_error: None,
             shows,
@@ -1186,8 +1227,28 @@ impl Session {
         Ok(page)
     }
 
-    /// Tuner channels and their programs. A server without a DVR has neither.
+    fn has_tuner(&self) -> bool {
+        let dvrs = self.pms::<Response>("/livetv/dvrs");
+        dvrs.is_ok_and(|dvrs| !dvrs.data.dvr.is_empty())
+    }
+
+    /// Live TV as it was read last, which needs nobody's answer.
+    fn live_tv_before(&self) -> LiveTv {
+        self.read_kept(LIVE_TV).unwrap_or_default()
+    }
+
+    /// [`Self::tuner_channels`], which are kept for the next start.
     pub(crate) fn live_tv(&self) -> Result<LiveTv> {
+        if self.is_on_disk() {
+            return Ok(self.live_tv_before());
+        }
+        let live = self.tuner_channels()?;
+        self.keep_value(LIVE_TV, &live);
+        Ok(live)
+    }
+
+    /// Tuner channels and their programs. A server without a DVR has neither.
+    fn tuner_channels(&self) -> Result<LiveTv> {
         let machine = &self.endpoint.machine_identifier;
         let mut live = LiveTv {
             channels: vec![],
@@ -1361,7 +1422,7 @@ impl Session {
             Err(Error::Status(_, 403 | 404)) => vec![],
             hubs => hubs?,
         };
-        hubs.retain(|hub| !hub.is_continue_watching());
+        hubs.retain(|hub| !hub.is_continue_watching() && !hub.is_playlists());
         Ok(hubs)
     }
 

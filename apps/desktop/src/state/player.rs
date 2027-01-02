@@ -1,5 +1,5 @@
 //! The player: opening, docking and closing it, its transport, volume and settings.
-use super::{DesktopState, FocusTarget, Mode, Panel, RoomPhase, Screen};
+use super::{DesktopState, FocusTarget, Load, Mode, Panel, RoomPhase, Screen};
 use crate::{
     catalog::PlaybackDetails,
     in_window::Setting,
@@ -13,6 +13,16 @@ use std::sync::Arc;
 
 /// How far the skip buttons, arrow keys and scrubber steps move, shared with Web.
 pub const SKIP_MS: i64 = 10_000;
+
+/// What was asked to play before it was known what that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PlaysLater {
+    /// The title whose page is open, by rating key.
+    Title(String),
+    /// The collection or playlist that is open.
+    List,
+    Shuffled,
+}
 
 /// Focusable controls in the bottom Transport overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,9 +270,42 @@ impl DesktopState {
         !matches!(self.mode, Mode::Demo)
     }
 
+    /// Whether Play was pressed on the open title or list before it was known what plays.
+    pub(crate) fn plays_later(&self, wanted: &PlaysLater) -> bool {
+        self.plays_when_here.as_ref() == Some(wanted)
+    }
+
+    /// Goes on with a Play that had to wait, now that more of the page is here.
+    pub(super) fn play_what_came(&mut self) {
+        match self.plays_when_here.take() {
+            Some(PlaysLater::Title(key)) => {
+                let view = self.open_item();
+                let Some(view) = view.filter(|view| view.page.item.rating_key == key) else {
+                    return;
+                };
+                // The page says itself why it could not be read.
+                let has_target = view.page.target.is_some();
+                if has_target || view.load == Load::Loading {
+                    self.play_selected();
+                }
+            }
+            Some(PlaysLater::List) => self.play_list(),
+            Some(PlaysLater::Shuffled) => self.shuffle_list(),
+            None => {}
+        }
+    }
+
     pub fn play_selected(&mut self) {
         if self.is_live() {
             if let Some(view) = self.open_item() {
+                if view.page.target.is_none()
+                    && view.load == Load::Loading
+                    && view.page.item.kind() != Kind::Artist
+                {
+                    let key = view.page.item.rating_key.clone();
+                    self.plays_when_here = Some(PlaysLater::Title(key));
+                    return;
+                }
                 match view.page.item.kind() {
                     Kind::Album => return self.play_album(),
                     Kind::Artist => {

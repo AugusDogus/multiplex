@@ -620,6 +620,13 @@ impl Metadata {
         Some((key.as_deref()?, title.as_deref()?))
     }
 
+    /// The season an episode is in.
+    pub fn season(&self) -> Option<(&str, &str)> {
+        let (key, title) = (&self.parent_rating_key, &self.parent_title);
+        let is_episode = self.kind() == Kind::Episode;
+        is_episode.then_some((key.as_deref()?, title.as_deref()?))
+    }
+
     /// Whether the server sent this as a stream it can play.
     pub fn is_playable(&self) -> bool {
         self.media.first().is_some_and(|m| m.part().is_some())
@@ -915,6 +922,21 @@ pub struct StreamInfo {
     pub kind: &'static str,
     pub title: String,
     pub rows: Vec<InfoRow>,
+}
+
+/// How many tracks of one kind there are, in a few words: a film can have dozens of subtitles.
+pub(crate) fn tracks_line(tracks: &[&StreamInfo]) -> String {
+    let languages: std::collections::HashSet<_> = tracks
+        .iter()
+        .flat_map(|track| &track.rows)
+        .filter(|(label, _)| *label == "Language")
+        .map(|(_, language)| language)
+        .collect();
+    let (count, one) = match languages.len() {
+        0 | 1 => (tracks.len(), "track"),
+        many => (many, "language"),
+    };
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
 fn rows<const N: usize>(entries: [(&'static str, Option<String>); N]) -> Vec<InfoRow> {

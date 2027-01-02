@@ -3,7 +3,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, PILL, a, backdrop, blank, blank_line,
+    ART, PILL, a, backdrop, blank, blank_line, blank_line_h,
     browse::{
         Context, INSET, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, poster_h,
         rail, rails_skeleton, scroller, tile, tiles_skeleton, title_tile,
@@ -22,7 +22,7 @@ use crate::{
     live::Command,
     metadata::{Kind, Metadata, count},
     play_list,
-    state::{DesktopState, FocusTarget, ItemView, Listing, Load, Menu, Panel},
+    state::{DesktopState, FocusTarget, ItemView, Listing, Load, Menu, Panel, PlaysLater},
     tokens::{self, palette as p, space, veil, with_palette},
 };
 
@@ -192,7 +192,7 @@ fn hero(s: &DesktopState, view: &ItemView, width: f32) -> El {
             .font(font(TypeRole::Caption, 100.0))
             .color(c(p().text_primary))
     });
-    let words = titles(s, item, hero_text_w(width));
+    let words = titles(s, view, hero_text_w(width));
     hero_frame(s, item, left, words, actions(s, view), width)
 }
 
@@ -242,8 +242,12 @@ pub(super) fn list_hero(
             Tone::Primary,
             DesktopState::play_list,
         );
-        // Until all of it is here, songs would stop in the middle.
-        bar = bar.child(enabled(play.h(BUTTON_H), list.is_settled()));
+        let play = play.h(BUTTON_H);
+        bar = bar.child(if s.plays_later(&PlaysLater::List) {
+            busy(play)
+        } else {
+            play
+        });
     }
     if play_list::songs(&list.items).len() > 1 {
         let shuffle = button(
@@ -253,7 +257,12 @@ pub(super) fn list_hero(
             Tone::Secondary,
             DesktopState::shuffle_list,
         );
-        bar = bar.child(enabled(shuffle.h(BUTTON_H), list.is_settled()));
+        let shuffle = shuffle.h(BUTTON_H);
+        bar = bar.child(if s.plays_later(&PlaysLater::Shuffled) {
+            busy(shuffle)
+        } else {
+            shuffle
+        });
     }
     hero_frame(s, about, None, words, bar.children(more), width)
 }
@@ -275,8 +284,19 @@ fn relaxed(role: TypeRole, spacing: f32) -> TextStyle {
     style.lh((style.size * spacing).round())
 }
 
-fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
+fn titles(s: &DesktopState, view: &ItemView, width: f32) -> El {
+    let item = &view.page.item;
     let kind = item.kind();
+    // A line that the server names later has its place from the start, and keeps it without one.
+    let later = |is_due: bool, style: TextStyle, w: f32| {
+        (is_due && view.is_early).then(|| match view.load {
+            Load::Loading => pulsing(s, blank_line(style, w)),
+            _ => row().h(blank_line_h(style)),
+        })
+    };
+    // Of a series hardly any server names them. One that does has them there the next time.
+    let has_directors = !view.is_early || matches!(kind, Kind::Movie | Kind::Episode);
+    let directors = item.directors().filter(|_| has_directors);
     let library = item.library_section_title.clone().or_else(|| {
         let shelf = s.item_library(item).and_then(|i| s.shelves.get(i));
         shelf.map(|shelf| shelf.title.clone())
@@ -329,30 +349,46 @@ fn titles(s: &DesktopState, item: &Metadata, width: f32) -> El {
         })
         .children(second.map(|line| muted(line, font(TypeRole::Title, 0.0)).key("item-subtitle")))
         .children(
-            item.directors()
-                .map(|names| muted(format!("Directed by {names}"), font(TypeRole::Body, 0.0))),
+            directors
+                .map(|names| muted(format!("Directed by {names}"), font(TypeRole::Body, 0.0)))
+                .or_else(|| later(has_directors, font(TypeRole::Body, 0.0), space::XL * 8.0)),
         )
-        .children((!facts.is_empty()).then(|| {
-            row()
-                .key("item-facts")
-                .flex_wrap()
-                .gap(space::SM)
-                .children(facts.into_iter().map(|fact| muted(fact, caption)))
-        }))
-        .children(item.genres().map(|genres| muted(genres, caption)))
-        .children(item.score().map(|score| {
-            row()
-                .role("img")
-                .label(format!("Rated {score}"))
-                .items_center()
-                .gap(space::SM)
-                .child(icon(&ICON_STAR, space::LG).color(c(p().text_primary)))
-                .child(
-                    text(score)
-                        .font(font(TypeRole::Caption, 100.0))
-                        .color(c(p().text_primary)),
-                )
-        }))
+        .children(if facts.is_empty() {
+            let is_due = matches!(kind, Kind::Movie | Kind::Show | Kind::Episode);
+            later(is_due, caption, space::XL * 5.0)
+        } else {
+            let facts = facts.into_iter().map(|fact| muted(fact, caption));
+            let line = row().key("item-facts").flex_wrap().gap(space::SM);
+            Some(line.children(facts))
+        })
+        .children(
+            item.genres()
+                .map(|genres| muted(genres, caption))
+                .or_else(|| {
+                    let is_due = matches!(kind, Kind::Movie | Kind::Show);
+                    later(is_due, caption, space::XL * 6.0)
+                }),
+        )
+        .children(
+            item.score()
+                .map(|score| {
+                    row()
+                        .role("img")
+                        .label(format!("Rated {score}"))
+                        .items_center()
+                        .gap(space::SM)
+                        .child(icon(&ICON_STAR, space::LG).color(c(p().text_primary)))
+                        .child(
+                            text(score)
+                                .font(font(TypeRole::Caption, 100.0))
+                                .color(c(p().text_primary)),
+                        )
+                })
+                .or_else(|| {
+                    let is_due = matches!(kind, Kind::Movie | Kind::Show | Kind::Episode);
+                    later(is_due, caption, space::XL * 2.0)
+                }),
+        )
 }
 
 /// Whether a title can be marked watched.
@@ -393,9 +429,12 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
             DesktopState::play_selected,
         )
         .h(BUTTON_H);
-        // An artist's songs are asked for when they are to play.
-        let is_ready = target.is_some() || item.kind() == Kind::Artist;
-        let is_starting = target.is_some_and(|t| s.is_starting(t.key()));
+        // An artist's songs are asked for when they are to play. What else is not known yet is waited
+        // for after the press.
+        let is_ready =
+            target.is_some() || item.kind() == Kind::Artist || view.load == Load::Loading;
+        let is_starting = target.is_some_and(|t| s.is_starting(t.key()))
+            || s.plays_later(&PlaysLater::Title(item.rating_key.clone()));
         let play = if is_starting || (item.kind() == Kind::Artist && s.is_finding_songs()) {
             busy(play)
         } else {
@@ -404,16 +443,20 @@ fn actions(s: &DesktopState, view: &ItemView) -> El {
         bar = bar.child(play);
     }
     if is_markable(item) {
-        let room = target.cloned();
+        let room = item.clone();
         let together = button(
             "details-watch-together",
             "Watch Together",
             Some(&ICON_USERS),
             Tone::Secondary,
-            move |s| s.watch_together(room.clone()),
+            move |s| s.watch_together_later(&room),
         )
         .h(BUTTON_H);
-        bar = bar.child(enabled(together, target.is_some()));
+        bar = bar.child(if s.is_opening_together(&item.rating_key) {
+            busy(together)
+        } else {
+            enabled(together, target.is_some() || view.load == Load::Loading)
+        });
         let watched = item.is_watched();
         let key = item.rating_key.clone();
         let label = if watched {

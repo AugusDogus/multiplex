@@ -37,11 +37,12 @@ mod room;
 mod search;
 mod sidebar;
 mod sign_in;
+pub(crate) mod spot;
 mod title;
 mod titles;
 mod updates;
 pub use appearance::{AddTheme, ThemeSearch};
-pub use browse::{HomeRow, LibraryView};
+pub use browse::{Choice, HomeRow, LibraryView};
 use demo::demo_shelves;
 use downloads::LocalPlayback;
 pub use downloads::{Downloads, Failed, Transfer};
@@ -51,6 +52,7 @@ pub use pages::{ItemView, Listing, Load, Page};
 pub(crate) use photo::PhotoView;
 pub(crate) use player::Cinema;
 use player::HOLD_RATE;
+pub(crate) use player::PlaysLater;
 pub use player::{PlayerPane, SKIP_MS, TransportControl};
 pub(crate) use room::InviteTo;
 pub use room::{Connection, RoomPhase, WatchTogetherState};
@@ -211,8 +213,10 @@ pub(crate) enum Panel {
         selected: std::collections::BTreeSet<u64>,
         to: InviteTo,
     },
-    /// Media, file and stream details of a title, by rating key.
-    Info(String),
+    /// Media, file and stream details of a title, by rating key, with the lists that are unfolded.
+    Info(String, std::collections::BTreeSet<&'static str>),
+    /// Whether to sign out.
+    SignOut,
     AddTheme(Box<AddTheme>),
     RemoveTheme(crate::themes::Theme),
 }
@@ -223,14 +227,16 @@ pub(crate) struct InfoXml {
     /// Held while the answer is still wanted.
     request: Arc<()>,
     file: Option<tempfile::NamedTempFile>,
+    /// Whether it was asked for before it was here.
+    is_wanted: bool,
 }
 
 impl InfoXml {
-    pub(crate) const fn ready(&self) -> bool {
-        self.file.is_some()
+    pub(crate) const fn is_wanted(&self) -> bool {
+        self.is_wanted
     }
     /// Shows the file in whatever the system reads XML with.
-    pub(crate) fn open(&self) -> std::io::Result<()> {
+    fn open(&self) -> std::io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
@@ -267,9 +273,29 @@ pub struct DesktopState {
     /// server that was left is dropped.
     catalog_request: Arc<()>,
     pub(crate) library: LibraryView,
+    /// Where the viewer was in titles that the server has not heard of yet.
+    unsent_places: Arc<crate::places::Places>,
+    /// Whether the account menu that is open lists profiles and servers. What arrives meanwhile is in it
+    /// the next time.
+    pub(crate) account_lists: (bool, bool),
+    /// Libraries that were open before, by section.
+    libraries_before: HashMap<String, LibraryView>,
+    /// Whether the grid took the place of another one, and is to be looked at from its top.
+    is_grid_new: bool,
+    /// A title, or the list on screen, that is to play once it is here.
+    plays_when_here: Option<PlaysLater>,
     /// The server's own Home rows.
     pub(crate) hubs: Vec<Hub>,
     hubs_request: Arc<()>,
+    /// The rows of Home as they stand on screen, top to bottom.
+    home_order: Vec<String>,
+    /// Rows that the server has no more, and that only stand for who looks at them.
+    hubs_gone: Vec<String>,
+    spots: spot::Spots,
+    /// How far down Home is scrolled.
+    pub(crate) home_scroll: Cell<f32>,
+    /// The height of the window, as the view last saw it.
+    pub(crate) window_height: Cell<f32>,
     /// Pages open on top of the screen, the visible one last.
     pages: Vec<Page>,
     /// Titles opened, prefetched or asked about on this server, by rating key.
@@ -284,6 +310,8 @@ pub struct DesktopState {
     watchlist_request: Arc<()>,
     /// Whether it is still to be read for the first time.
     pub(crate) watchlist_unread: bool,
+    /// Why it could not be read, with nothing of it from before.
+    pub(crate) watchlist_failure: Option<String>,
     pub(crate) watchlist: Vec<WatchlistItem>,
     /// The title that friends are picked for once it is read in full.
     together_with: Option<String>,
@@ -407,8 +435,18 @@ impl DesktopState {
             catalog_id: uuid::Uuid::nil(),
             catalog_request: Arc::new(()),
             library: LibraryView::empty(),
+            unsent_places: Arc::default(),
+            account_lists: (false, false),
+            libraries_before: HashMap::new(),
+            is_grid_new: false,
+            plays_when_here: None,
             hubs: vec![],
             hubs_request: Arc::new(()),
+            home_order: vec![],
+            hubs_gone: vec![],
+            spots: Default::default(),
+            home_scroll: Cell::new(0.0),
+            window_height: Cell::new(0.0),
             pages: vec![],
             item_views: HashMap::new(),
             live_unread: false,
@@ -417,6 +455,7 @@ impl DesktopState {
             watchlist_titles: HashMap::new(),
             watchlist_request: Arc::new(()),
             watchlist_unread: false,
+            watchlist_failure: None,
             watchlist: vec![],
             together_with: None,
             songs_request: Arc::new(()),
@@ -558,6 +597,20 @@ impl DesktopState {
         }
         if let Mode::Starting(client, token) = &mut self.mode {
             self.mode = Mode::Online(Controller::start(client.clone(), token.take(), wake));
+            self.draw_what_was_kept();
+        }
+    }
+
+    /// Has the first frame show the library as it was last time, without a skeleton before it. It is on
+    /// disk, so it is there before a window is.
+    fn draw_what_was_kept(&mut self) {
+        /// A skeleton sooner is better than an empty screen for longer.
+        const LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
+        if self.reaching().is_some()
+            && let Mode::Online(controller) = &self.mode
+        {
+            controller.wait_to_draw(LIMIT);
+            self.poll_live();
         }
     }
 
@@ -666,8 +719,40 @@ impl DesktopState {
         self.info_xml = InfoXml::default();
         let request = Arc::downgrade(&self.info_xml.request);
         self.send_online(Command::Xml(request, key.clone()));
-        self.panel = Panel::Info(key);
+        self.panel = Panel::Info(key, Default::default());
     }
+    /// Opens or folds one list of tracks in Get Info.
+    pub(crate) fn fold_info(&mut self, kind: &'static str) {
+        if let Panel::Info(_, open) = &mut self.panel
+            && !open.remove(kind)
+        {
+            open.insert(kind);
+        }
+    }
+
+    /// Opens the XML, or has it open once it is here.
+    pub(crate) fn view_xml(&mut self) {
+        self.info_xml.is_wanted = self.info_xml.file.is_none();
+        if self.info_xml.open().is_err() {
+            self.status = "Could not open the XML: this system has no app set for XML files. Set a default one and try again.".into();
+        }
+    }
+
+    fn xml_arrived(&mut self, file: crate::net::Result<tempfile::NamedTempFile>) {
+        let is_wanted = std::mem::take(&mut self.info_xml.is_wanted);
+        match file {
+            Ok(file) => {
+                self.info_xml.file = Some(file);
+                if is_wanted {
+                    self.view_xml();
+                }
+            }
+            // It is asked for again with the next Get Info.
+            Err(error) if is_wanted => self.status = format!("The XML did not come. {error}"),
+            Err(_) => {}
+        }
+    }
+
     fn send_online(&mut self, cmd: Command) {
         if let Mode::Online(controller) = &self.mode
             && controller.commands.send(cmd).is_err()
@@ -714,9 +799,13 @@ impl DesktopState {
     pub fn open_home(&mut self) {
         self.screen = Screen::Home;
         self.sidebar_page = SidebarPage::Main;
-        self.library = LibraryView::empty();
+        self.put_library_aside();
         self.panel = Panel::Closed;
         self.pages.clear();
+        self.drop_gone_hubs();
+        self.home_order.clear();
+        self.home_scroll.set(0.0);
+        self.settle_home();
         self.focus = FocusTarget::HeroCta;
         if !self.in_room() {
             self.refresh_rooms();
@@ -777,6 +866,7 @@ impl DesktopState {
             start: offset <= 1.0,
             end: offset >= max - 1.0,
         };
+        self.row_scrolled(row, offset);
         let last = self.rail_ends.insert(row.to_owned(), ends);
         last.unwrap_or_default() != ends
     }

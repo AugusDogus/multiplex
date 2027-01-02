@@ -1,7 +1,7 @@
 //! What the app asks of the worker, and what the worker tells it.
 use super::{Flow, NextEpisode};
 use crate::{
-    artwork::{ArtRequest, ArtworkCache},
+    artwork::{ArtRequest, ArtworkCache, first_page},
     catalog::{
         Appearances, Catalog, Category, Collection, FilterValue, Hub, ItemPage, LiveTv, Page,
         Person, PlaybackDetails, Playlist, PlaylistType, SearchPage, Watchlist,
@@ -9,8 +9,8 @@ use crate::{
     downloads::{Control, Saved, Scope, Step, Wanted},
     in_window::Setting,
     metadata::Metadata,
-    net::{Account, Client, Error, PinnedSource, Profile, Result, Room, Session},
-    places::Known,
+    net::{Account, Client, Company, Error, PinnedSource, Profile, Result, Room, Session},
+    places::{Known, Places},
     playback::{PlaybackTelemetry, SeekTarget},
     playback_defaults::{Pick, Picks, PlaybackDefaults},
     reach::Reaching,
@@ -238,6 +238,10 @@ pub(crate) struct Installed {
     pub renews: bool,
     /// Whether it is as it was last time, and nobody was asked yet.
     pub is_kept: bool,
+    /// Where the viewer was in titles, as far as the server does not know it yet.
+    pub places: Arc<Places>,
+    /// Who was there last time, with one that is kept.
+    pub company: Company,
 }
 
 impl Installed {
@@ -247,10 +251,23 @@ impl Installed {
         open: Option<Opening>,
         renews: bool,
     ) -> Self {
+        let company = if session.is_on_disk() {
+            session.company_before()
+        } else {
+            Company::default()
+        };
+        // Views ask for the images they draw, so a library that was read never waits for artwork. What
+        // is on disk takes no time, and comes with its first page complete.
+        let art = if session.is_on_disk() {
+            first_page(session, &catalog, &company)
+        } else {
+            ArtworkCache::default()
+        };
         Self {
             catalog,
-            // Views ask for the images they draw, so the library never waits for artwork.
-            art: ArtworkCache::default(),
+            art,
+            company,
+            places: session.places().clone(),
             servers: session.servers.iter().map(Server::of).collect(),
             active: session.server_index(&session.endpoint.machine_identifier),
             account: session.user.clone(),
@@ -322,7 +339,7 @@ pub(crate) enum Update {
     Found(Weak<()>, String, Result<SearchPage>),
     /// Every server has answered.
     SearchDone(Weak<()>),
-    Xml(Weak<()>, tempfile::NamedTempFile),
+    Xml(Weak<()>, Result<tempfile::NamedTempFile>),
     Guide(Weak<()>, Result<LiveTv>),
     /// What plays next, in order.
     Queue(Vec<MediaItem>),

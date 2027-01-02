@@ -59,6 +59,8 @@ use watch::Watch;
 pub(crate) struct Controller {
     pub commands: Sender<Command>,
     pub updates: Receiver<Update>,
+    /// Hears that there is something to draw: a library, or that one is waited for.
+    drawable: Receiver<()>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Controller {
@@ -70,6 +72,7 @@ impl Controller {
             Self {
                 commands,
                 updates,
+                drawable: mpsc::channel().1,
                 worker: None,
             },
             rx,
@@ -80,9 +83,18 @@ impl Controller {
     pub fn start(client: Client, token: Option<String>, wake: Waker) -> Self {
         let (commands, rx) = mpsc::channel();
         let (tx, updates) = mpsc::channel();
+        let (draws, drawable) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
             let send = std::sync::Arc::new(move |update| {
-                if tx.send(update).is_ok() {
+                let is_drawable = matches!(
+                    update,
+                    Update::Library(_) | Update::SignIn(_) | Update::SignInFailed(..)
+                );
+                let is_taken = tx.send(update).is_ok();
+                if is_drawable {
+                    let _ = draws.try_send(());
+                }
+                if is_taken {
                     wake()
                 }
             });
@@ -93,8 +105,14 @@ impl Controller {
         Self {
             commands,
             updates,
+            drawable,
             worker: Some(worker),
         }
+    }
+
+    /// Waits for the library that was kept, or to hear that there is none, but no longer than `limit`.
+    pub fn wait_to_draw(&self, limit: Duration) {
+        let _ = self.drawable.recv_timeout(limit);
     }
 }
 impl Drop for Controller {
@@ -1043,13 +1061,9 @@ impl Worker {
                     move |request, page| Update::Item(request, key.clone(), page),
                 )
             }
-            // Get Info is complete without it, so a failure only leaves View XML out.
             Command::Xml(request, key) => {
-                let (session, send) = (self.session.clone(), self.send.clone());
-                thread::spawn(move || {
-                    if let Ok(file) = session.xml(&key) {
-                        send(Update::Xml(request, file));
-                    }
+                self.ask(request, move |session, request| {
+                    Update::Xml(request, session.xml(&key))
                 });
             }
             Command::List(request, source, held) => self.list(request, source, held),
@@ -1493,12 +1507,12 @@ pub(crate) mod tests {
         };
         let catalog = &installed.catalog;
         let (libraries, recent) = catalog.shelves.split_at(catalog.totals.len());
-        // Every library is there to open, and only channels are listed before one is.
+        // Every library is there to open, and nothing is listed before one is. That there is a tuner is
+        // known, and its guide still to be read.
         assert_eq!(catalog.sections.len(), 4);
         assert!(catalog.shows.is_empty());
-        for library in libraries {
-            assert_eq!(library.items.is_empty(), library.kind != MediaKind::LiveTv);
-        }
+        assert!(libraries.iter().all(|library| library.items.is_empty()));
+        assert!(catalog.is_live_due && catalog.has_tuner);
         let movie = &recent[0].items[0];
         assert!(crate::artwork::references(movie).thumb.is_some());
         let poster = installed

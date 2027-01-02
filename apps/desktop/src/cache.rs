@@ -147,6 +147,10 @@ impl Kept {
         Some(bytes)
     }
 
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.path(name).exists()
+    }
+
     pub(crate) fn drop(&self, name: &str) {
         let _ = fs::remove_file(self.path(name));
     }

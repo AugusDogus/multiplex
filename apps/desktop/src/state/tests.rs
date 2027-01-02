@@ -1,4 +1,5 @@
 //! State transitions, driven through the headless view where a control is involved.
+mod steady;
 use super::*;
 use crate::{
     catalog::{Catalog, Collection, Watchlist},
@@ -57,7 +58,7 @@ fn stale_section_and_watchlist_updates_do_not_repopulate_the_new_catalog() -> Te
     assert!(matches!(state.panel, Panel::Watchlist(_)));
     // One the server has opens as that server's own title, and is marked with it.
     state.apply_watched("7", true);
-    assert!(state.row_items(HomeRow::Watchlist)[0].is_watched());
+    assert!(state.watchlist_items()[0].is_watched());
     state.open_watchlist_item(0);
     assert!(matches!(state.page(), Some(Page::Item(key)) if key == "7"));
     Ok(())
@@ -691,7 +692,11 @@ fn an_album_of_long_tracks_gives_its_length_and_counts_no_songs() -> TestResult 
         };
         let load = Load::Ready;
         rt.update(|state, _| {
-            let view = ItemView { page, load };
+            let view = ItemView {
+                page,
+                load,
+                is_early: false,
+            };
             state.item_views.insert("album".into(), view);
             state.show_page(Page::Item("album".into()));
         });
@@ -796,12 +801,13 @@ fn home_leads_with_rooms_and_continue_watching_then_the_servers_own_rows() -> Te
     let rooms = serde_json::from_value(serde_json::json!([{"id": "one", "title": "Orbit"}]))?;
     let request = Arc::downgrade(&rt.state.rooms_request);
     deliver(&mut rt, &updates, Update::Rooms(request, Ok(rooms)))?;
+    // They came while the viewer looked at Home, and lead it the next time.
+    rt.state.open_home();
     assert_eq!(
         rt.state.home_rows(),
         [
             HomeRow::WatchTogether,
             HomeRow::ContinueWatching,
-            HomeRow::Watchlist,
             HomeRow::Hub(0),
             HomeRow::Hub(1)
         ]
@@ -835,6 +841,7 @@ fn a_member_of_a_cast_opens_with_what_they_are_in() -> TestResult {
                 target: None,
             },
             load: Load::Ready,
+            is_early: false,
         },
     );
     rt.state.show_page(Page::Item("heat".into()));
@@ -1042,6 +1049,8 @@ pub(super) fn installed(active: usize, account: u64, open: Option<&str>) -> Upda
         open: open.map(|key| Opening::Library(key.into())),
         renews: false,
         is_kept: false,
+        company: Default::default(),
+        places: Default::default(),
     }))
 }
 

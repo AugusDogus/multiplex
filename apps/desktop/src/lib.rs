@@ -97,6 +97,8 @@ pub fn build_app_spec() -> AppSpec<DesktopState> {
             let changed = state.poll_live();
             let signed_in = state.follow_sign_in(tx);
             state.follow_title(tx);
+            state.follow_grid(tx);
+            state.follow_place(tx);
             signed_in || changed
         }),
         scenes: &[

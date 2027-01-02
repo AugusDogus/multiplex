@@ -68,7 +68,7 @@ fn one_press_opens_the_page_and_the_window_comes_back_signed_in() -> TestResult 
     deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
     rt.frame(0.);
     assert_eq!(rt.take_url_requests(), [PAGE]);
-    assert!(reads(&rt, "Finish signing in on Plex") && reads(&rt, "Waiting for Plex sign-in"));
+    assert!(reads(&rt, "Waiting for Plex sign-in"));
     assert!(!reads(&rt, "could not be opened"));
     rt.frame(1.);
     assert!(rt.take_url_requests().is_empty(), "opened by itself");
@@ -280,6 +280,9 @@ fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
     ));
 
     rt.click("reach-sign-out");
+    rt.frame(0.);
+    assert!(commands.try_recv().is_err());
+    rt.click("confirm-sign-out");
     assert!(matches!(commands.try_recv()?, Command::SignOut));
     Ok(())
 }
@@ -597,6 +600,11 @@ fn the_account_menu_is_short_and_its_lists_lead_back() -> TestResult {
     };
     rt.update(|state, _| state.show_profiles(vec![profile("Kim"), profile("Maya")]));
     rt.frame(0.);
+    // Nothing moves in a menu that is open. They are in it the next time.
+    assert!(rt.find("menu-profiles").is_none());
+    rt.update(|state, _| state.dismiss_panel());
+    rt.frame(1.);
+    open(&mut rt, "user-menu");
     assert!(reads(&rt, "2 profiles"));
     open(&mut rt, "menu-profiles");
     assert!(rt.find("profile-Maya").is_some() && rt.find("menu-settings").is_none());
@@ -613,5 +621,23 @@ fn the_account_menu_is_short_and_its_lists_lead_back() -> TestResult {
     open(&mut rt, "account-server-1");
     assert!(commands.try_iter().any(|c| matches!(c, Command::Switch(1))));
     assert!(matches!(rt.state.panel, Panel::Closed));
+    Ok(())
+}
+
+#[test]
+fn the_sign_in_card_keeps_its_words_and_its_size() -> TestResult {
+    let (mut rt, _commands, updates) = signed_out()?;
+    rt.frame(1.);
+    let card = |rt: &rune::Runtime<DesktopState>, button| (rt.find("sign-in"), rt.find(button));
+    let before = card(&rt, "sign-in-start");
+    assert!(before.0.is_some() && before.1.is_some());
+    rt.click("sign-in-start");
+    rt.frame(1.);
+    assert_eq!(card(&rt, "sign-in-start"), before);
+    deliver(&mut rt, &updates, Update::SignInPage(PAGE.into()))?;
+    rt.frame(0.);
+    rt.frame(1.);
+    assert!(rt.state.is_in_browser() && reads(&rt, "Welcome to Multiplex"));
+    assert_eq!(card(&rt, "sign-in-open"), before);
     Ok(())
 }
