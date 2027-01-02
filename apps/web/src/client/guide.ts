@@ -38,6 +38,15 @@ export type Program = {
   readonly beginsAtMs: number;
   readonly endsAtMs: number;
 };
+/** The same as it is kept over a reload. */
+export const KeptProgram: S.Codec<Program, unknown> = S.Struct({
+  title: S.String,
+  episode: S.UndefinedOr(S.String).pipe(S.withDecodingDefaultKey(Effect.succeed(undefined))),
+  code: S.UndefinedOr(S.String).pipe(S.withDecodingDefaultKey(Effect.succeed(undefined))),
+  summary: S.UndefinedOr(S.String).pipe(S.withDecodingDefaultKey(Effect.succeed(undefined))),
+  beginsAtMs: S.Finite,
+  endsAtMs: S.Finite,
+});
 export type ChannelGuide = { readonly channel: Channel; readonly programs: readonly Program[] };
 
 /** What the grid shows: four hours from the half hour under way. */

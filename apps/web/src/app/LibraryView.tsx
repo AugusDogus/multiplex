@@ -27,7 +27,7 @@ import { InAppLink } from "./inAppLink";
 import { useKept, useStored } from "./kept";
 import { GridSkelly } from "./Loading";
 import { type GridShape, PagedGrid } from "./PagedGrid";
-import { PlaylistSkelly, RowsSkelly, SongsSkelly } from "./pageSkeletons";
+import { GuideSkelly, PlaylistSkelly, RowsSkelly, SongsSkelly } from "./pageSkeletons";
 import { HiddenHeading } from "./PageTitle";
 import { type PlaylistEdits, PlaylistList, PlaylistName, usePlaylistEdits } from "./PlaylistList";
 import { type ListAbout, ListHeader } from "./ListHeader";
@@ -109,7 +109,12 @@ export const LibraryTabs = {
     ];
   },
 
-  select: (tabs: readonly LibraryTab[], route: LibraryRoute): LibraryTab | undefined => {
+  select: (
+    tabs: readonly LibraryTab[],
+    route: LibraryRoute,
+    /** Whether the server has Live TV is not known yet, so the way to it is not a wrong one. */
+    isPartial = false,
+  ): LibraryTab | undefined => {
     const wanted =
       route.kind === "Section"
         ? tabs.find((t) => t.kind === "Section" && t.library.section.key === route.sectionKey)
@@ -118,6 +123,8 @@ export const LibraryTabs = {
           : tabs.find((t) =>
               t.kind === "LiveTv" ? route.media === "liveTv" : t.library.kind === route.media,
             );
+    if (wanted === undefined && isPartial && route.kind === "Library" && route.media === "liveTv")
+      return { kind: "LiveTv" };
     return wanted ?? tabs[0];
   },
 
@@ -184,7 +191,7 @@ export function LibraryView(
 ) {
   const { client, catalog, route, isPhone = false } = props;
   const current = useMemo(
-    () => LibraryTabs.select(LibraryTabs.of(catalog), route),
+    () => LibraryTabs.select(LibraryTabs.of(catalog), route, catalog.partial),
     [catalog, route],
   );
   return (
@@ -201,6 +208,8 @@ export function LibraryView(
           {catalog.server.name} has no movie, TV, music, Live TV or photo libraries yet. Add one in
           Plex and it shows up here.
         </p>
+      ) : current.kind === "LiveTv" && catalog.channels.length === 0 ? (
+        <GuideSkelly label="Loading the TV guide" />
       ) : current.kind === "LiveTv" ? (
         <TvGuide
           client={client}

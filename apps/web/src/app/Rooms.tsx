@@ -1,7 +1,7 @@
 /** The account's Watch Together rooms, on their own page and on Home. */
 import { Result } from "effect";
 import { Film, Link2, RotateCw, Users } from "lucide-react";
-import { type FormEvent, memo, useEffect, useId, useMemo, useState } from "react";
+import { type FormEvent, memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Session } from "../client/auth";
 import type { VerifiedServer } from "../client/discovery";
 import { Facts } from "../client/facts";
@@ -24,7 +24,7 @@ import { Skeleton } from "../components/ui/skeleton";
 import { RoomMenu } from "../components/v1/RoomMenu";
 import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { cn } from "../lib/utils";
-import { useBegun } from "./begun";
+import { type BegunOn, useBegun } from "./begun";
 import { BegunRow, Home, type HomeProps } from "./Home";
 import { useHomeRefresh } from "./homeRefresh";
 import { ListSkelly } from "./Loading";
@@ -34,6 +34,9 @@ import { Faces } from "./pictures";
 import { RoomPoster, type RoomSource, useRoomTitle } from "./roomTitle";
 import { Route } from "./router";
 import { runResult } from "./run";
+
+const noRooms: readonly RoomData[] = [];
+const noneBegun: readonly BegunOn[] = [];
 
 /** Memoized, so a dialog or notice over Home does not redraw it. */
 export const HomeWithRooms = memo(function HomeWithRooms({
@@ -47,8 +50,10 @@ export const HomeWithRooms = memo(function HomeWithRooms({
   isShown,
   isLive,
   onLook,
+  onRooms,
+  onBegunElsewhere,
   ...props
-}: Omit<HomeProps, "rooms" | "begun"> & {
+}: Omit<HomeProps, "rooms" | "begun" | "isShown"> & {
   /** What cards of another server than Home's act with. */
   readonly of: Servers;
   /** Whether Home is on screen, with nothing over it. */
@@ -57,6 +62,9 @@ export const HomeWithRooms = memo(function HomeWithRooms({
   readonly isLive: boolean;
   /** Looks for what was watched elsewhere on Home's server. */
   readonly onLook: () => void;
+  /** Hears the rooms there are now, and what was begun on the other servers, for the next start. */
+  readonly onRooms: (rooms: readonly RoomData[]) => void;
+  readonly onBegunElsewhere: (others: readonly BegunOn[]) => void;
   readonly client: WebClient;
   /** The servers a room may play from. */
   readonly servers: readonly VerifiedServer[];
@@ -67,18 +75,22 @@ export const HomeWithRooms = memo(function HomeWithRooms({
   /** Resolves to whether this account is out of the room. */
   readonly onRemoveRoom: (id: string) => Promise<boolean>;
 }) {
-  const [rooms, setRooms] = useState<readonly RoomData[]>([]);
+  const { catalog } = props;
+  const { rooms = noRooms } = catalog;
+  const heard = useRef(onRooms);
+  heard.current = onRooms;
   useEffect(
     () =>
       watchRooms(client, session, (result) => {
-        if (Result.isSuccess(result)) setRooms(result.success);
+        if (Result.isSuccess(result)) heard.current(result.success);
       }),
     [client, session, revision],
   );
-  const { catalog } = props;
   const begun = useBegun({
     client,
     own: { server: catalog.server, items: catalog.continueWatching },
+    last: catalog.begunElsewhere ?? noneBegun,
+    onOthers: onBegunElsewhere,
     servers,
     pinned: catalog.pinned,
     caches: of.caches,
@@ -98,25 +110,22 @@ export const HomeWithRooms = memo(function HomeWithRooms({
       <HiddenHeading>Home</HiddenHeading>
       <Home
         {...props}
+        isShown={isShown}
         begun={
-          begun.row.length === 0 && !begun.isComing ? null : (
-            <BegunRow
-              row={begun.row}
-              isComing={begun.isComing}
-              of={of}
-              server={catalog.server}
-              onTouch={begun.onTouch}
-            />
+          begun.row.length === 0 ? null : (
+            <BegunRow row={begun.row} of={of} server={catalog.server} />
           )
         }
         rooms={
-          <WatchTogetherRow
-            rooms={rooms}
-            source={{ client, servers }}
-            knownTitle={(room) => known.get(room.sourceUri ?? "")}
-            onOpenRoom={onOpenRoom}
-            onRemoveRoom={onRemoveRoom}
-          />
+          rooms.length === 0 ? null : (
+            <WatchTogetherRow
+              rooms={rooms}
+              source={{ client, servers }}
+              knownTitle={(room) => known.get(room.sourceUri ?? "")}
+              onOpenRoom={onOpenRoom}
+              onRemoveRoom={onRemoveRoom}
+            />
+          )
         }
       />
     </>

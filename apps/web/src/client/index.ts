@@ -55,6 +55,9 @@ export function createWebClient(ctx: PlexContext) {
     openServer: (session: Pick<Session, "token">, options?: Parameters<typeof Discovery.open>[2]) =>
       Discovery.open(ctx, session.token, options),
     libraries: (server: VerifiedServer) => Library.all(ctx, server),
+    /** The libraries of a server that has said which it has, with their items. */
+    filled: (server: VerifiedServer, sections: readonly LibrarySection[]) =>
+      Library.filled(ctx, server, sections),
     /** One light request: which libraries a server has, without their items. */
     sections: (server: VerifiedServer) => Library.sections(ctx, server),
     /** A page of a section, narrowed and sorted as the viewer asked. */

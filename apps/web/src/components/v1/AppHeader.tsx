@@ -15,6 +15,7 @@ import { Separator } from "~/components/ui/separator";
 import { SidebarInput, SidebarTrigger } from "~/components/ui/sidebar";
 import { useSidebar } from "~/components/ui/sidebar-context";
 import { cn } from "~/lib/utils";
+import { HeaderPlaces, type Places } from "./HeaderPlaces";
 
 export interface AppHeaderBreadcrumb {
   readonly label: string;
@@ -28,6 +29,8 @@ export interface AppHeaderProps {
   readonly breadcrumbs?: readonly AppHeaderBreadcrumb[] | undefined;
   readonly center?: ReactNode;
   readonly trailing?: ReactNode;
+  /** Where else a phone can go from here. */
+  readonly places?: Places | undefined;
   readonly onSearch: () => void;
   readonly onHome: () => void;
 }
@@ -41,7 +44,14 @@ function isMacClient() {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 }
 
-export function AppHeader({ breadcrumbs, center, trailing, onSearch, onHome }: AppHeaderProps) {
+export function AppHeader({
+  breadcrumbs,
+  center,
+  trailing,
+  places,
+  onSearch,
+  onHome,
+}: AppHeaderProps) {
   const isMac = useSyncExternalStore(subscribePlatform, isMacClient, () => false);
   const isCollapsed = useSidebar().state === "collapsed";
   const centerLayout = center !== undefined;
@@ -125,6 +135,7 @@ export function AppHeader({ breadcrumbs, center, trailing, onSearch, onHome }: A
   const search = (
     <div className="flex shrink-0 items-center gap-2">
       {trailing}
+      {places === undefined ? null : <HeaderPlaces {...places} />}
       <div className="hidden md:block">
         {/* Only the icon where the field would take the title's room, as with enlarged text. */}
         <Button

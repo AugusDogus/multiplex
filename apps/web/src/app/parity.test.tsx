@@ -541,14 +541,11 @@ const screens: readonly Screen[] = [
     element: (
       <Home
         catalog={catalog()}
-        watchlist={{ kind: "Unknown" }}
-        onSelectWatchlist={noop}
         onSelect={noop}
         onPlay={noop}
         begun={begunOf(catalog())}
         onWatchTogether={noop}
         onOpenHub={noop}
-        onOpenWatchlist={noop}
       />
     ),
     controls: ["Continue Watching", "S1 · E1", "The Show", "Recently Added in Movies"],

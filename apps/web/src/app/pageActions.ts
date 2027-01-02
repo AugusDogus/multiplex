@@ -1,6 +1,7 @@
 import { type RefObject, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
+import { awaitedToken } from "./catalogCache";
 import type { HomeProps } from "./Home";
 import type { PosterActionsContextValue } from "./posterActions";
 
@@ -20,7 +21,7 @@ export type CardActions = Pick<
 };
 
 /** What Home can do besides. */
-type PageActions = Pick<HomeProps, "onSelectWatchlist" | "onOpenHub" | "onOpenWatchlist"> & {
+type PageActions = Pick<HomeProps, "onOpenHub"> & {
   readonly onOpenRoom: (roomId: string) => void;
   /** Resolves to whether this account is out of the room. */
   readonly onRemoveRoom: (roomId: string) => Promise<boolean>;
@@ -29,6 +30,8 @@ type PageActions = Pick<HomeProps, "onSelectWatchlist" | "onOpenHub" | "onOpenWa
 type Latest = {
   readonly page: PageActions;
   readonly cards: (server: VerifiedServer) => CardActions;
+  /** A server that was there last time, once plex.tv has named it, or nothing when it does not. */
+  readonly connected: (server: VerifiedServer) => Promise<VerifiedServer | undefined>;
 };
 
 const PageActions = {
@@ -37,26 +40,29 @@ const PageActions = {
    * App makes new ones on every render; handing those out would redraw every card each time.
    */
   through: (latest: RefObject<Latest>): PageActions => ({
-    onSelectWatchlist: (entry) => latest.current.page.onSelectWatchlist(entry),
     onOpenHub: (hub) => latest.current.page.onOpenHub(hub),
-    onOpenWatchlist: () => latest.current.page.onOpenWatchlist(),
     onOpenRoom: (roomId) => latest.current.page.onOpenRoom(roomId),
     onRemoveRoom: (roomId) => latest.current.page.onRemoveRoom(roomId),
   }),
 
   cards: (latest: RefObject<Latest>, server: VerifiedServer): CardActions => {
-    const now = () => latest.current.cards(server);
+    async function act(run: (cards: CardActions) => void) {
+      if (server.accessToken !== awaitedToken) return run(latest.current.cards(server));
+      const named = await latest.current.connected(server);
+      if (named !== undefined) run(latest.current.cards(named));
+    }
     return {
-      onSelect: (item) => now().onSelect(item),
-      onPlay: (item) => now().onPlay(item),
-      onRestart: (item) => now().onRestart(item),
-      onWatchTogether: (item) => now().onWatchTogether(item),
-      onRemoveFromContinueWatching: (item) => now().onRemoveFromContinueWatching(item),
-      onSetWatched: (item, watched) => now().onSetWatched(item, watched),
-      onToggleWatchlist: (item, on) => now().onToggleWatchlist(item, on),
-      onAddToPlaylist: (item) => now().onAddToPlaylist(item),
-      onGetInfo: (item) => now().onGetInfo(item),
-      onQueue: (item, end) => now().onQueue(item, end),
+      onSelect: (item) => void act((cards) => cards.onSelect(item)),
+      onPlay: (item) => void act((cards) => cards.onPlay(item)),
+      onRestart: (item) => void act((cards) => cards.onRestart(item)),
+      onWatchTogether: (item) => void act((cards) => cards.onWatchTogether(item)),
+      onRemoveFromContinueWatching: (item) =>
+        void act((cards) => cards.onRemoveFromContinueWatching(item)),
+      onSetWatched: (item, watched) => void act((cards) => cards.onSetWatched(item, watched)),
+      onToggleWatchlist: (item, on) => void act((cards) => cards.onToggleWatchlist(item, on)),
+      onAddToPlaylist: (item) => void act((cards) => cards.onAddToPlaylist(item)),
+      onGetInfo: (item) => void act((cards) => cards.onGetInfo(item)),
+      onQueue: (item, end) => void act((cards) => cards.onQueue(item, end)),
     };
   },
 } as const;

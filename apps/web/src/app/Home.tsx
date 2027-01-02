@@ -1,11 +1,12 @@
 import { ChevronRight } from "lucide-react";
-import { memo, type MouseEvent, type ReactNode, useState } from "react";
+import { Fragment, memo, type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import type { HomeHub, LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
 import type { PinnedSource } from "../client/pinnedSources";
+import type { Room } from "../client/together";
 import type { WatchlistEntry } from "../client/watchlist";
-import { Begun } from "./begun";
+import { Begun, type BegunOn } from "./begun";
 import { ContinueWatchingDrawer } from "../components/v1/ContinueWatchingDrawer";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPosterCard";
@@ -18,6 +19,7 @@ import { OfServer, type Servers } from "./OfServer";
 import { usePosterActions } from "./posterActions";
 import type { Route } from "./router";
 import { useServerHref } from "./serverImages";
+import { useSettledRows } from "./settledRows";
 import { useWarm } from "./warm";
 
 export type Catalog = {
@@ -36,12 +38,16 @@ export type Catalog = {
    * does not mean that they are empty.
    */
   readonly partial?: true | undefined;
-  /** Account watchlist fetched in parallel with the catalog so Home renders with zero CLS. */
+  /** The account's watchlist, once plex.tv has said what is on it. */
   readonly watchlist?: readonly WatchlistEntry[] | undefined;
+  /** The account's Watch Together rooms, as they were last read. */
+  readonly rooms?: readonly Room[] | undefined;
+  /** What was begun on the account's other servers when Home was last open. */
+  readonly begunElsewhere?: readonly BegunOn[] | undefined;
 };
 
 /** What a server says of itself, without what the account keeps on plex.tv. */
-export type ServerCatalog = Omit<Catalog, "pinned" | "watchlist">;
+export type ServerCatalog = Omit<Catalog, "pinned" | "watchlist" | "rooms" | "begunElsewhere">;
 
 export type WatchlistState =
   | { readonly kind: "Unknown" }
@@ -163,26 +169,17 @@ export const ItemTile = memo(function ItemTile(props: {
 
 export interface HomeProps {
   readonly catalog: Catalog;
-  readonly watchlist: WatchlistState;
-  /** The row of Watch Together rooms. */
+  /** The row of Watch Together rooms, if there are any. */
   readonly rooms?: ReactNode;
   /** Continue Watching, of every server. */
   readonly begun: ReactNode;
-  readonly onSelectWatchlist: (entry: WatchlistEntry) => void;
+  /** Whether Home is on screen, with nothing over it. */
+  readonly isShown?: boolean;
   readonly onSelect: (item: MediaItem) => void;
   readonly onPlay: (item: MediaItem) => void;
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onOpenHub: (hub: HubPage) => void;
-  readonly onOpenWatchlist: () => void;
 }
-
-const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 14 }, (_, index) => ({
-  ratingKey: `placeholder-${index}`,
-  key: `/library/metadata/placeholder-${index}`,
-  type: "movie",
-  title: ["A Placeholder", "Placeholder", "A Longer Placeholder"][index % 3] ?? "",
-  year: 2025,
-}));
 
 /**
  * The rows Home shows: the server's own, else (servers without `/hubs`) what each movie and show
@@ -206,65 +203,51 @@ const asksFirst = () => window.matchMedia("(max-width: 767px), (pointer: coarse)
 /** Continue Watching. Each card acts on the server it is from. */
 export function BegunRow(props: {
   readonly row: readonly Begun[];
-  /** Nothing is there yet, but it may be about to be. */
-  readonly isComing: boolean;
   readonly of: Servers;
   /** Home's, whose cards need nothing of their own. */
   readonly server: VerifiedServer;
-  /** The viewer points at the row, touches it or moves it. */
-  readonly onTouch: () => void;
 }) {
-  const { row, server, onTouch } = props;
+  const { row, server } = props;
   const [chosen, setChosen] = useState<Begun | null>(null);
   const { cardsOf } = props.of;
   const isOwn = (begun: Begun) => begun.server.machineIdentifier === server.machineIdentifier;
-  if (row.length === 0 && !props.isComing && chosen === null) return null;
+  if (row.length === 0 && chosen === null) return null;
   const drawer = chosen ?? { server, item: null };
   const drawerActions = cardsOf(drawer.server);
   return (
     <>
-      {row.length > 0 || props.isComing ? (
-        <div
-          className="contents"
-          onPointerOver={onTouch}
-          onPointerDown={onTouch}
-          onFocus={onTouch}
-          onWheel={onTouch}
-        >
-          <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
-            {props.isComing
-              ? PLACEHOLDER_ITEMS.map(placeholderCard)
-              : row.map((begun, index) => {
-                  const actions = cardsOf(begun.server);
-                  const key = Begun.key(begun);
-                  const tile = (
-                    <ItemTile
-                      key={key}
-                      item={begun.item}
-                      priority={index < 6}
-                      onSelect={actions.onSelect}
-                      onPlay={actions.onPlay}
-                      onWatchTogether={actions.onWatchTogether}
-                      onRemoveFromContinueWatching={actions.onRemoveFromContinueWatching}
-                      onNavigateClick={(event) => {
-                        if (!asksFirst()) return;
-                        event.preventDefault();
-                        // A song has nothing to ask.
-                        if (begun.item.type === "track") actions.onPlay(begun.item);
-                        else setChosen(begun);
-                      }}
-                    />
-                  );
-                  return isOwn(begun) ? (
-                    tile
-                  ) : (
-                    <OfServer key={key} server={begun.server} of={props.of}>
-                      {tile}
-                    </OfServer>
-                  );
-                })}
-          </MediaCarousel>
-        </div>
+      {row.length > 0 ? (
+        <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
+          {row.map((begun, index) => {
+            const actions = cardsOf(begun.server);
+            const key = Begun.key(begun);
+            const tile = (
+              <ItemTile
+                key={key}
+                item={begun.item}
+                priority={index < 6}
+                onSelect={actions.onSelect}
+                onPlay={actions.onPlay}
+                onWatchTogether={actions.onWatchTogether}
+                onRemoveFromContinueWatching={actions.onRemoveFromContinueWatching}
+                onNavigateClick={(event) => {
+                  if (!asksFirst()) return;
+                  event.preventDefault();
+                  // A song has nothing to ask.
+                  if (begun.item.type === "track") actions.onPlay(begun.item);
+                  else setChosen(begun);
+                }}
+              />
+            );
+            return isOwn(begun) ? (
+              tile
+            ) : (
+              <OfServer key={key} server={begun.server} of={props.of}>
+                {tile}
+              </OfServer>
+            );
+          })}
+        </MediaCarousel>
       ) : null}
       <OfServer server={drawer.server} of={props.of}>
         <ContinueWatchingDrawer
@@ -285,70 +268,85 @@ export function BegunRow(props: {
   );
 }
 
+/** How long the pictures on screen have the connection for themselves. */
+const restMs = 1_000;
+
 /** Around Home's rows, and around the skeleton of them. */
 export const homeClass = "flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8";
 
 export function Home(props: HomeProps) {
-  const { catalog } = props;
+  const { catalog, rooms = null, begun } = props;
   const hubs = homeRows(catalog);
-  const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
-  const empty = props.begun === null && hubs.length === 0;
+  const now: readonly HomeRow[] = [
+    ...(rooms === null ? [] : [{ id: "rooms", kind: "Own" as const, node: rooms }]),
+    ...(begun === null ? [] : [{ id: "begun", kind: "Own" as const, node: begun }]),
+    ...hubs.map((hub) => ({ id: `hub:${hub.id}`, kind: "Hub" as const, hub })),
+  ];
+  const { rows, list, onPress } = useSettledRows(now, props.isShown ?? true);
+  const warm = useWarm();
+  // The rest of Home, for whoever scrolls to it, once what is on screen has had its turn.
+  useEffect(() => {
+    if (warm === undefined) return;
+    let stop = () => {};
+    const timer = setTimeout(() => {
+      stop = warm.posters(catalog.hubs.flatMap(({ items }) => items));
+    }, restMs);
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [warm, catalog.hubs]);
 
   return (
-    <div className={homeClass}>
-      {props.rooms}
-      {props.begun}
+    <div ref={list} className={homeClass} onClickCapture={onPress}>
+      {rows.map((row) =>
+        row.kind === "Own" ? (
+          <Fragment key={row.id}>{row.node}</Fragment>
+        ) : (
+          <HubRow key={row.id} hub={row.hub} of={props} />
+        ),
+      )}
 
-      {watchlist.length > 0 ? (
-        <MediaCarousel
-          header={
-            <RowLink route={{ kind: "Watchlist" }} onOpen={props.onOpenWatchlist}>
-              Watchlist
-            </RowLink>
-          }
-        >
-          {watchlist.map((entry, index) => (
-            <WatchlistTile
-              key={entry.ratingKey}
-              entry={entry}
-              priority={index < 6}
-              onSelect={props.onSelectWatchlist}
-            />
-          ))}
-        </MediaCarousel>
-      ) : null}
-
-      {hubs.map((hub) => (
-        <MediaCarousel
-          key={hub.id}
-          header={
-            hub.key === undefined ? (
-              <RowTitle>{hub.title}</RowTitle>
-            ) : (
-              <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={props.onOpenHub} />
-            )
-          }
-        >
-          {hub.items.map((item, index) => (
-            <ItemTile
-              key={item.ratingKey}
-              item={item}
-              priority={index < 6}
-              onSelect={props.onSelect}
-              onPlay={props.onPlay}
-              onWatchTogether={props.onWatchTogether}
-            />
-          ))}
-        </MediaCarousel>
-      ))}
-
-      {empty ? (
+      {rows.length === 0 ? (
         <p className="text-muted-foreground px-4 text-sm md:px-8">
           {catalog.server.name} has nothing to show on Home yet. Add movies or shows to it in Plex
           and they appear here.
         </p>
       ) : null}
     </div>
+  );
+}
+
+type HomeRow =
+  | { readonly id: string; readonly kind: "Own"; readonly node: ReactNode }
+  | { readonly id: string; readonly kind: "Hub"; readonly hub: HomeHub };
+
+function HubRow(props: {
+  readonly hub: HomeHub;
+  readonly of: Pick<HomeProps, "onSelect" | "onPlay" | "onWatchTogether" | "onOpenHub">;
+}) {
+  const { hub, of } = props;
+  return (
+    <MediaCarousel
+      header={
+        hub.key === undefined ? (
+          <RowTitle>{hub.title}</RowTitle>
+        ) : (
+          <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={of.onOpenHub} />
+        )
+      }
+    >
+      {hub.items.map((item, index) => (
+        <ItemTile
+          key={item.ratingKey}
+          item={item}
+          priority={index < 6}
+          onSelect={of.onSelect}
+          onPlay={of.onPlay}
+          onWatchTogether={of.onWatchTogether}
+        />
+      ))}
+    </MediaCarousel>
   );
 }
 
@@ -413,14 +411,3 @@ export function WatchlistTile(props: {
 export function RowTitle({ children }: { readonly children: string }) {
   return <h2 className="w-fit text-2xl font-semibold tracking-tight">{children}</h2>;
 }
-
-const placeholderCard = (item: MediaItem) => (
-  <MediaPosterCard
-    key={item.ratingKey}
-    title={item.title}
-    subtitle={itemSubtitle(item)}
-    shape="poster"
-    skeleton
-    onOpen={() => {}}
-  />
-);

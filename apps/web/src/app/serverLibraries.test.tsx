@@ -106,6 +106,7 @@ const renderMain = (data: Catalog) => {
   return renderToStaticMarkup(
     <SidebarProvider>
       <AppSidebar
+        onOpenWatchlist={() => {}}
         session={session}
         server={data.server}
         servers={servers}

@@ -3,6 +3,7 @@ import "./styles/globals.css";
 import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { readEarly } from "./app/pageStore";
+import { readEarlyPictures } from "./app/pictureStore";
 import { About } from "./site/About";
 import { Front } from "./site/Front";
 import { Privacy } from "./site/Privacy";
@@ -14,7 +15,7 @@ const root = createRoot(element);
 const show = (page: ReactNode) => root.render(<StrictMode>{page}</StrictMode>);
 
 /** The longest that the first page waits for what was read before. */
-const keptMs = 30;
+const keptMs = 80;
 
 // The script in index.html has decided this already, to fetch the right files first.
 switch (document.documentElement.dataset["page"]) {
@@ -29,7 +30,7 @@ switch (document.documentElement.dataset["page"]) {
     break;
   default: {
     // What pages had last time is read while the app is on its way.
-    const kept = readEarly();
+    const kept = Promise.all([readEarly(), readEarlyPictures()]);
     import("./app/start").then(
       async ({ Start }) => {
         // It is there by now, but its turn comes after the app's own start. A slow disk is not

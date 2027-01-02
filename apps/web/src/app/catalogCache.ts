@@ -21,6 +21,12 @@ export type Ready = {
 export const titleOn = (machineIdentifier: string, ratingKey: string) =>
   `${machineIdentifier}/${ratingKey}`;
 
+/**
+ * In place of the token of a server that plex.tv has not named yet, which is not kept. Not an empty
+ * one: a server can do without, as the one on the front page does.
+ */
+export const awaitedToken = "awaited";
+
 const sameServer = (a: VerifiedServer, b: VerifiedServer) =>
   a.uri === b.uri && a.accessToken === b.accessToken && a.name === b.name;
 
@@ -97,10 +103,17 @@ export const Ready = {
 } as const;
 
 /** What a server says of itself, with what the account keeps on plex.tv for all of them. */
-const ofAccount = ({ catalog }: Ready, read: ServerCatalog): Catalog => ({
-  ...read,
-  pinned: catalog.pinned,
-  ...(catalog.watchlist === undefined ? {} : { watchlist: catalog.watchlist }),
+const ofAccount = ({ catalog }: Ready, read: ServerCatalog): Catalog => {
+  const { pinned, watchlist, rooms, begunElsewhere } = catalog;
+  return { ...read, pinned, watchlist, rooms, begunElsewhere };
+};
+
+const keptServer = ({ name, machineIdentifier, uri, local, relay }: VerifiedServer) => ({
+  name,
+  machineIdentifier,
+  uri,
+  local,
+  relay,
 });
 
 /**
@@ -119,13 +132,7 @@ export const CatalogCache = {
     const { id, uuid, username, title, thumb } = session.user;
     return {
       user: { id, uuid, username, title, ...(thumb === undefined ? {} : { thumb }) },
-      server: {
-        name: server.name,
-        machineIdentifier: server.machineIdentifier,
-        uri: server.uri,
-        local: server.local,
-        relay: server.relay,
-      },
+      server: keptServer(server),
       access: server.accessToken === session.token ? "Account" : "Server",
       libraries: catalog.libraries,
       continueWatching: catalog.continueWatching,
@@ -133,6 +140,16 @@ export const CatalogCache = {
       pinned: catalog.pinned,
       ...(catalog.pivots === undefined ? {} : { pivots: catalog.pivots }),
       ...(catalog.watchlist === undefined ? {} : { watchlist: catalog.watchlist }),
+      ...(catalog.rooms === undefined ? {} : { rooms: catalog.rooms }),
+      ...(catalog.channels.length === 0 ? {} : { channels: catalog.channels }),
+      ...(catalog.begunElsewhere === undefined
+        ? {}
+        : {
+            begunElsewhere: catalog.begunElsewhere.map((begun) => ({
+              server: keptServer(begun.server),
+              items: begun.items,
+            })),
+          }),
     };
   },
 
@@ -167,6 +184,8 @@ export const CatalogCache = {
     ...live,
     // Plex can be slow to say what is on the watchlist. The row does not go away meanwhile.
     watchlist: since.watchlistChanged ? shown.watchlist : (live.watchlist ?? shown.watchlist),
+    rooms: live.rooms ?? shown.rooms,
+    begunElsewhere: shown.begunElsewhere,
     pinned: since.pinsChanged ? shown.pinned : live.pinned,
     continueWatching: live.continueWatching.filter(
       (item) => !since.removed.has(titleOn(idOf(live), item.ratingKey)),
@@ -193,12 +212,17 @@ export const CatalogCache = {
       catalog: {
         server,
         libraries: snapshot.libraries,
-        channels: [],
+        channels: snapshot.channels ?? [],
         continueWatching: snapshot.continueWatching,
         hubs: snapshot.hubs ?? [],
         pinned: snapshot.pinned ?? [],
         ...(snapshot.pivots === undefined ? {} : { pivots: snapshot.pivots }),
-        ...(snapshot.watchlist === undefined ? {} : { watchlist: snapshot.watchlist }),
+        watchlist: snapshot.watchlist,
+        rooms: snapshot.rooms,
+        begunElsewhere: snapshot.begunElsewhere?.map((begun) => ({
+          server: { ...begun.server, accessToken: awaitedToken },
+          items: begun.items,
+        })),
       },
     };
   },

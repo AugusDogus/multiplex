@@ -118,12 +118,14 @@ test("a server that was only visited is missed on its own pages, and Home is not
 
 test("a title of the watchlist that cannot be looked for has the banner say why", async () => {
   await openHome();
+  await until(() => app.account?.current()?.catalog.watchlist !== undefined, "no watchlist came");
   await act(async () =>
     app.account?.changeAccount(servers.token, (now) => ({
       ...now,
       watchlist: [{ type: "movie", ratingKey: "elsewhere1", title: "Elsewhere" }],
     })),
   );
+  await click('a[href="/watchlist"]');
   servers.haus.mode = 503;
   await click('main [aria-label*="Elsewhere"]');
   await until(isGone("Haus"), "nothing says that Haus is gone");

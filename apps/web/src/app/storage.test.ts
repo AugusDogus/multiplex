@@ -3,7 +3,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { Endpoints } from "../client/config";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
-import { CatalogCache, type Ready, titleOn } from "./catalogCache";
+import { awaitedToken, CatalogCache, type Ready, titleOn } from "./catalogCache";
 import { PendingAuth } from "./pendingAuth";
 import { type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
@@ -171,12 +171,21 @@ describe("catalog snapshot", () => {
     expect(memory.length).toBe(0);
   });
 
-  test("clearing drops only the snapshot", () => {
+  test("a profile that comes back gets its last Home, under its new sign-in only", () => {
     Storage.saveSession({ mode: "Live", token });
     Storage.saveCachedCatalog(live, account, snapshot, [token]);
-    Storage.clearCachedCatalog();
-    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
+    const other = SessionFingerprint.of("another-profile");
+    Storage.switchCatalog("u-2", other);
+    expect(Storage.cachedCatalog(live, other)).toBeUndefined();
     expect(Storage.session()).toEqual({ mode: "Live", token });
+    const again = SessionFingerprint.of("signed-in-again");
+    Storage.switchCatalog("u-1", again);
+    expect(Storage.cachedCatalog(live, account)).toBeUndefined();
+    expect(Storage.cachedCatalog(live, again)).toEqual(snapshot);
+    // Nothing of any profile stays once the account signs out.
+    Storage.switchCatalog("u-2", other);
+    Storage.forget();
+    expect(memory.length).toBe(0);
   });
 });
 
@@ -189,6 +198,29 @@ test("a snapshot saved before pins were synced still restores, with no pins", ()
 describe("CatalogCache", () => {
   beforeEach(() => Storage.saveSession({ mode: "Live", token }));
   const server = { ...snapshot.server, accessToken: token };
+  test("what was begun on another server comes back without that server's token", () => {
+    const cabin = {
+      ...server,
+      name: "Cabin",
+      machineIdentifier: "cabin",
+      accessToken: "cabins-own",
+    };
+    const now = ready(token);
+    const open: Ready = {
+      ...now,
+      catalog: { ...now.catalog, rooms: [], begunElsewhere: [{ server: cabin, items: [movie] }] },
+    };
+    expect(CatalogCache.save(open)).toBe("Saved");
+    expect(memory.getItem("mpx.catalog")).not.toContain("cabins-own");
+    const last = Storage.cachedCatalog(live, account);
+    if (last === undefined) throw new Error("Nothing was kept.");
+    const { catalog } = CatalogCache.restore(now.client, token, last, token);
+    expect(catalog.begunElsewhere).toEqual([
+      { server: { ...cabin, accessToken: awaitedToken }, items: [movie] },
+    ]);
+    expect(catalog.rooms).toEqual([]);
+  });
+
   const ready = (accessToken: string, sessionToken = token): Ready => ({
     client: fromPartial<WebClient>({ ctx: { endpoints: { kind: "Live" } } }),
     session: { user: { ...snapshot.user, authToken: sessionToken }, token: sessionToken },

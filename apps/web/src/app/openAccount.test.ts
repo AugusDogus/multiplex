@@ -166,3 +166,49 @@ test("a film with an odd detail among a library's newest does not keep the app f
   expect(oddFilms.map(({ title }) => title)).toEqual(films.map(({ title }) => title));
   expect(oddFilms.filter((film) => film.year === undefined)).toHaveLength(1);
 });
+
+test("Home is there before the guide and the newest titles of every library", async () => {
+  const late = new Set(["/library/sections/1/all", "/livetv/dvrs"]);
+  let isHeld = true;
+  const hold = (path: string) => isHeld && late.has(path);
+  const asked: string[] = [];
+  const answer = globalThis.fetch;
+  // The server itself keeps those two back until Home has been shown.
+  const holding = Object.assign(
+    async (...args: Parameters<typeof answer>) => {
+      const [to] = args;
+      const { pathname } = new URL(to instanceof Request ? to.url : String(to));
+      asked.push(pathname);
+      while (hold(pathname)) await Bun.sleep(5);
+      return answer(...args);
+    },
+    { preconnect: answer.preconnect },
+  );
+  globalThis.fetch = holding;
+  try {
+    const shown: { rows: number; partial: boolean | undefined; rooms: boolean }[] = [];
+    const opened = await openAccount(client, token, {
+      ...both,
+      onHome: ({ catalog }) => {
+        shown.push({
+          rows: catalog.hubs.length,
+          partial: catalog.partial,
+          rooms: catalog.rooms !== undefined,
+        });
+        isHeld = false;
+      },
+    });
+    expect(shown).toHaveLength(1);
+    expect(shown[0]?.rows).toBeGreaterThan(0);
+    expect(shown[0]).toMatchObject({ partial: true, rooms: true });
+    expect(opened).toMatchObject({ kind: "Opened" });
+    if (opened.kind !== "Opened") return;
+    const { catalog } = opened.value.ready;
+    expect(catalog.partial).toBeUndefined();
+    expect(catalog.channels.length).toBeGreaterThan(0);
+    // The watchlist has a page of its own, and nothing waits for it.
+    expect(asked.some((path) => path.includes("watchlist"))).toBe(false);
+  } finally {
+    globalThis.fetch = answer;
+  }
+});

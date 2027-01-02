@@ -140,6 +140,8 @@ export function MediaPosterCard({
   // Off-screen cards keep their title and link but load no artwork and mount no menu.
   const [tile, near] = useNearViewport<HTMLDivElement>();
   const picture = useServerPicture(thumb, posterSize.width, posterSize.height, near);
+  /** There from the start, it is drawn with the card and not a moment after it. */
+  const [wasThere] = useState(picture.kind === "Shown");
   const rest = useRest(onRest);
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -183,7 +185,7 @@ export function MediaPosterCard({
           src={artworkSrc}
           alt={title}
           loading={priority ? "eager" : "lazy"}
-          decoding="async"
+          decoding={wasThere ? "sync" : "async"}
           className="h-full w-full rounded-[inherit] object-cover"
           onError={() => setFailedSrc(artworkSrc)}
         />

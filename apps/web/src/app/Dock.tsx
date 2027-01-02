@@ -5,9 +5,17 @@ import { Button } from "../components/ui/button";
 import { ProblemCard } from "../components/ui/problem";
 import type { Notices } from "./useNotice";
 
+/** Around a card here, whose own color lets the page through. */
+export const dockedClass = "bg-popover pointer-events-auto w-full max-w-xl rounded-xl shadow-lg";
+
 const doneShownMs = 4_000;
 
-export function Dock(props: { readonly notices: Notices; readonly children: ReactNode }) {
+export function Dock(props: {
+  readonly notices: Notices;
+  /** What is said of the server or the page as a whole. In the page it would push all else down. */
+  readonly above?: ReactNode;
+  readonly children: ReactNode;
+}) {
   const { problem, done, dismiss, forget } = props.notices;
 
   useEffect(() => {
@@ -20,8 +28,9 @@ export function Dock(props: { readonly notices: Notices; readonly children: Reac
     <div className="sticky bottom-[calc(--spacing(16)+env(safe-area-inset-bottom))] z-30 mx-2 mt-auto md:bottom-2 md:has-[>section]:mb-2">
       {/* Above the music and over the page, which stays where it is. */}
       <div className="pointer-events-none absolute inset-x-0 bottom-full flex flex-col items-center gap-2 pb-2">
+        {props.above}
         {problem === null ? null : (
-          <div className="bg-popover pointer-events-auto w-full max-w-xl rounded-xl shadow-lg">
+          <div className={dockedClass}>
             <ProblemCard problem={problem}>
               <Button type="button" variant="ghost" size="sm" onClick={dismiss}>
                 Dismiss

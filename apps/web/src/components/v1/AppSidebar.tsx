@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bookmark,
   CircleUserRound,
   ChevronsUpDown,
   Command,
@@ -49,6 +50,8 @@ import { Skeleton } from "~/components/ui/skeleton";
 import { Account } from "./account";
 import type { AccountActions } from "./AccountDrawer";
 import { AccountFace } from "./AccountFace";
+import { isLiveTv } from "./HeaderPlaces";
+import { libraryIcon } from "./libraryIcon";
 import {
   hasTwin,
   type LibraryRowActions,
@@ -69,7 +72,10 @@ export interface AppSidebarProps extends SidebarAllProps, AccountActions {
   readonly serverName?: string | undefined;
   /** Pinned libraries on any server, in Plex order; nothing until they are known. */
   readonly pins: readonly LibraryRow[] | undefined;
+  /** The server whose Live TV is one press away, if one of them has it. */
+  readonly liveTvOn?: string | undefined;
   readonly onNavigate: (destination: Destination) => void;
+  readonly onOpenWatchlist: () => void;
   readonly onSettings: (page: SettingsPage) => void;
 }
 
@@ -86,7 +92,9 @@ export function AppSidebar({
   pins,
   current,
   pinning,
+  liveTvOn,
   onNavigate,
+  onOpenWatchlist,
   onOpenServerSection,
   onOpenLiveTv,
   onTogglePin,
@@ -216,6 +224,17 @@ export function AppSidebar({
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
+              <PlaceRow
+                route={{ kind: "Watchlist" }}
+                isActive={current.kind === "Watchlist"}
+                icon={Bookmark}
+                name="Watchlist"
+                onOpen={() => {
+                  closeMobile();
+                  onOpenWatchlist();
+                }}
+              />
+
               {pins === undefined ? <ComingRows /> : null}
               {pins?.map((row) => (
                 <SidebarLibraryItem
@@ -225,6 +244,19 @@ export function AppSidebar({
                   {...rowActions}
                 />
               ))}
+
+              {liveTvOn === undefined ? null : (
+                <PlaceRow
+                  route={{ kind: "Library", media: "liveTv", server: liveTvOn }}
+                  isActive={isLiveTv(current)}
+                  icon={libraryIcon("liveTv")}
+                  name="Live TV"
+                  onOpen={() => {
+                    closeMobile();
+                    onOpenLiveTv(liveTvOn);
+                  }}
+                />
+              )}
 
               <SidebarMenuItem>
                 <SidebarMenuButton onClick={() => setPage("all")}>
@@ -290,6 +322,33 @@ export function AppSidebar({
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
+  );
+}
+
+/** A place of its own, beside the libraries. */
+function PlaceRow(props: {
+  readonly route: Route;
+  readonly isActive: boolean;
+  readonly icon: LucideIcon;
+  readonly name: string;
+  readonly onOpen: () => void;
+}) {
+  const { icon: Icon } = props;
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        isActive={props.isActive}
+        render={
+          <a
+            href={Route.format(props.route)}
+            onClick={(event) => InAppLink.follow(event, props.onOpen)}
+          />
+        }
+      >
+        <Icon />
+        <span>{props.name}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
   );
 }
 

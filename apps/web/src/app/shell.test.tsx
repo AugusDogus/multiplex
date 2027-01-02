@@ -313,14 +313,11 @@ const renderHome = (data: Catalog) =>
   renderToStaticMarkup(
     <Home
       catalog={data}
-      watchlist={{ kind: "Unknown" }}
-      onSelectWatchlist={noop}
       onSelect={noop}
       onPlay={noop}
       begun={begunOf(data)}
       onWatchTogether={noop}
       onOpenHub={noop}
-      onOpenWatchlist={noop}
     />,
   );
 /** Home's row with one room, for which Home has `known` already. */

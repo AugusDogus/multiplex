@@ -166,6 +166,7 @@ export function Demo(props: {
                 onNavigate={() => openLibrary({ ...start, pivot: "recommended" })}
                 onOpenServerSection={() => openLibrary()}
                 onOpenLiveTv={nothing}
+                onOpenWatchlist={() => setWish("Sign in to see your watchlist.")}
                 onTogglePin={nothing}
                 onRetryServer={nothing}
                 onSettings={() => setWish("Sign in to change settings.")}

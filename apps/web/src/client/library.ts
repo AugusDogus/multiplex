@@ -656,16 +656,18 @@ export const Library = {
   /** Every presentable section with its items, fetched concurrently. */
   all: (ctx: PlexContext, server: VerifiedServer) =>
     Library.sections(ctx, server).pipe(
-      Effect.flatMap((sections) =>
-        Effect.forEach(
-          sections,
-          ({ kind, section }) =>
-            Library.items(ctx, server, section.key).pipe(
-              Effect.map((items): Library => ({ kind, section, items })),
-            ),
-          { concurrency: 5 },
+      Effect.flatMap((sections) => Library.filled(ctx, server, sections)),
+    ),
+
+  /** `sections` with the items of each. */
+  filled: (ctx: PlexContext, server: VerifiedServer, sections: readonly LibrarySection[]) =>
+    Effect.forEach(
+      sections,
+      ({ kind, section }) =>
+        Library.items(ctx, server, section.key).pipe(
+          Effect.map((items): Library => ({ kind, section, items })),
         ),
-      ),
+      { concurrency: 5 },
     ),
 
   /**

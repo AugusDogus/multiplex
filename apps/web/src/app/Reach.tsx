@@ -386,7 +386,7 @@ export function ReachBanner(props: {
       className={
         isAlone
           ? "flex flex-1 flex-col items-center justify-center gap-6 px-6 pt-10 pb-28 text-center text-sm md:pb-10"
-          : cn(problemCard, "mx-4 mt-4 flex-col py-3 pr-4 md:mx-8 lg:flex-row lg:items-center")
+          : cn(problemCard, "flex-col py-3 pr-4 lg:flex-row lg:items-center")
       }
     >
       <div
