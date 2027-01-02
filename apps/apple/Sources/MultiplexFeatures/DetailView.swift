@@ -320,7 +320,7 @@ struct DetailView: View {
                 picture: CGSize(width: width, height: width / CGFloat(MultiplexTokens.Primitive.tileStill.ratio)),
                 lines: 3, spacing: theme.gap * 0.7, heading: (SectionTitle.font(theme, isCompact: isCompact), theme.gap * 0.7)
             )
-        case "album": SkeletonRows.songs(theme)
+        case "album": SkeletonRows.songs(theme, heading: SectionTitle.font(theme, isCompact: isCompact))
         case "artist": SkeletonShelves(shape: .album)
         case "photoalbum": SkeletonGrid(shape: .photo)
         default: SkeletonShelves()

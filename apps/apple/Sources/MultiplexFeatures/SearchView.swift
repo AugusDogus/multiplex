@@ -189,10 +189,10 @@ struct SearchView: View {
 
     private static let tiles = 6
 
-    /// Two across on a phone, and as many as keep that size elsewhere.
+    /// Two across on a phone, one with very large text, and as many as keep that size elsewhere.
     private var columns: [GridItem] {
         isCompact
-            ? Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: 2)
+            ? Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: theme.dynamicTypeSize.isAccessibilitySize ? 1 : 2)
             : [GridItem(.adaptive(minimum: theme.posterWidth * 1.3), spacing: theme.compactGap)]
     }
 

@@ -218,20 +218,27 @@ private struct AccountDrawer: View {
     }
 
     private func row(_ title: String, _ symbol: String, value: String? = nil, leads: Bool = true) -> some View {
-        HStack(spacing: theme.gap * 0.7) {
+        // Very large words leave no room for two beside each other.
+        let isLarge = theme.dynamicTypeSize.isAccessibilitySize
+        let words = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: theme.gap / 2))
+        return HStack(spacing: theme.gap * 0.7) {
             Image(systemName: symbol)
-                .font(theme.font(.caption))
+                // It does not grow with the words, which need the room.
+                .font(.system(size: theme.size(.caption)))
                 .frame(width: theme.gap * 1.3)
                 .accessibilityHidden(true)
-            Text(title)
-                .font(theme.font(.caption))
-                .layoutPriority(1)
-            Spacer(minLength: theme.gap / 2)
-            if let value {
-                Text(value)
-                    .font(theme.font(.overline))
-                    .foregroundStyle(theme.palette.textSecondary.color)
+            words {
+                Text(title)
+                    .font(theme.font(.caption))
+                    .layoutPriority(1)
+                if !isLarge { Spacer(minLength: 0) }
+                if let value {
+                    Text(value)
+                        .font(theme.font(.overline))
+                        .foregroundStyle(theme.palette.textSecondary.color)
+                }
             }
+            if isLarge { Spacer(minLength: 0) }
             if leads {
                 Image(systemName: "chevron.right")
                     .font(theme.font(.overline).weight(.semibold))
@@ -242,6 +249,7 @@ private struct AccountDrawer: View {
         .lineLimit(1)
         .foregroundStyle(theme.palette.textPrimary.color)
         .padding(.horizontal, theme.gap * 0.8)
+        .padding(.vertical, theme.gap / 2)
         .frame(minHeight: theme.gap * 3)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

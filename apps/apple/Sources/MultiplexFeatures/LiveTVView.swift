@@ -108,16 +108,29 @@ public struct LiveTVView: View {
     private var skeleton: some View {
         GeometryReader { proxy in
             let grid = grid(in: proxy.size, now: Date())
-            VStack(alignment: .leading, spacing: theme.gap / 6) {
+            VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(height: grid.headerHeight)
                 ForEach(0..<Skeletons.rows(filling: proxy.size.height, rowHeight: grid.rowHeight), id: \.self) { row in
-                    HStack(spacing: theme.gap / 6) {
-                        SkeletonBlock(width: grid.logoWidth, height: grid.logoWidth / CGFloat(ChannelLogo.aspect.ratio))
-                            .frame(width: grid.channelWidth, height: grid.rowHeight)
-                        // Programs of an hour and of half an hour, by turns.
-                        SkeletonBlock(width: grid.hourWidth / (row.isMultiple(of: 2) ? 1 : 2), height: grid.rowHeight - theme.gap / 6)
-                        SkeletonBlock(height: grid.rowHeight - theme.gap / 6)
+                    HStack(spacing: 0) {
+                        let layout = grid.isStacked ? AnyLayout(VStackLayout(spacing: theme.gap / 4)) : AnyLayout(HStackLayout(spacing: theme.gap / 2))
+                        layout {
+                            SkeletonBlock(width: grid.logoWidth, height: grid.logoWidth / CGFloat(ChannelLogo.aspect.ratio))
+                            VStack(alignment: grid.isStacked ? .center : .leading, spacing: 0) {
+                                SkeletonLine(font: theme.fineFont, width: grid.logoWidth * 0.8)
+                                SkeletonLine(font: theme.fineFont, width: grid.logoWidth * 0.3)
+                            }
+                            .frame(maxWidth: .infinity, alignment: grid.isStacked ? .center : .leading)
+                        }
+                        .padding(.horizontal, theme.gap / 2)
+                        .frame(width: grid.channelWidth)
+                        HStack(spacing: theme.gap / 6) {
+                            // Programs of an hour and of half an hour, by turns.
+                            SkeletonBlock(width: grid.hourWidth / (row.isMultiple(of: 2) ? 1 : 2) - theme.gap / 6)
+                            SkeletonBlock()
+                        }
+                        .frame(height: grid.rowHeight - theme.gap / 6)
                     }
+                    .frame(height: grid.rowHeight)
                 }
             }
             .background(theme.palette.surface1.color)

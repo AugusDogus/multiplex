@@ -119,8 +119,11 @@ private struct LibraryHeader<Tabs: View>: ViewModifier {
                             Text(title)
                                 .font(theme.font(.title).weight(.bold))
                                 .foregroundStyle(theme.palette.textPrimary.color)
+                                .lineLimit(theme.dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                .multilineTextAlignment(.leading)
                             Image(systemName: "chevron.down")
-                                .font(theme.font(.overline).weight(.bold))
+                                // As large as its circle allows, however large the words are.
+                                .font(.system(size: theme.size(.overline), weight: .bold))
                                 .foregroundStyle(theme.palette.textPrimary.color)
                                 .frame(width: theme.size(.title), height: theme.size(.title))
                                 .background(theme.palette.surface3.color, in: Circle())
@@ -128,8 +131,8 @@ private struct LibraryHeader<Tabs: View>: ViewModifier {
                         Text(detail)
                             .font(theme.font(.overline))
                             .foregroundStyle(theme.palette.textSecondary.color)
+                            .lineLimit(1)
                     }
-                    .lineLimit(1)
                     .contentShape(Rectangle())
                 }
                 .multiplexPressStyle()
@@ -604,16 +607,26 @@ struct CategoryName: View {
             dark.opacity(MultiplexTokens.Primitive.sheetScrimOpacity * 0.75)
                 .overlay { name.font(middleFont).multilineTextAlignment(.center) }
         case .foot:
-            LinearGradient(
-                stops: [
-                    .init(color: dark.opacity(0), location: 0.3),
-                    .init(color: dark.opacity(MultiplexTokens.Primitive.heroScrimOpacity), location: 1),
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-            .overlay(alignment: .bottomLeading) {
-                name.font(theme.font(.caption).weight(.bold)).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
-            }
+            name
+                .font(theme.font(.caption).weight(.bold))
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.leading)
+                .padding(.top, theme.gap)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // As tall as the words need it, however many lines they take.
+                .background {
+                    let strong = MultiplexTokens.Primitive.heroScrimOpacity
+                    LinearGradient(
+                        stops: [
+                            .init(color: dark.opacity(0), location: 0),
+                            .init(color: dark.opacity(strong * 0.7), location: 0.45),
+                            .init(color: dark.opacity(strong), location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
         }
     }
 

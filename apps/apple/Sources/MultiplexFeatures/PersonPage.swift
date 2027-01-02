@@ -21,9 +21,9 @@ struct PersonPage: View {
                 header(photo: theme.gap * (isCompact ? 5.5 : 7))
                 switch found {
                 case .loading:
-                    SkeletonGrid()
+                    skeleton
                 case let .failed(problem):
-                    LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { SkeletonGrid() }
+                    LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { skeleton }
                 case let .loaded(found) where found.rows.isEmpty:
                     Text(person.nothing(on: app.server?.name))
                         .font(theme.font(.overline))
@@ -51,6 +51,15 @@ struct PersonPage: View {
                 let next = await app.appearances(of: person, from: source)
                 if found.value == nil || next.value != nil { found = next }
             }
+        }
+    }
+
+    /// The first library they are in, under its name.
+    private var skeleton: some View {
+        VStack(alignment: .leading, spacing: theme.gap * 0.7) {
+            SkeletonLine(font: SectionTitle.font(theme, isCompact: CardLayout.isCompact(sizeClass)), width: theme.posterWidth)
+                .padding(.horizontal, theme.edgeInset)
+            SkeletonGrid()
         }
     }
 
