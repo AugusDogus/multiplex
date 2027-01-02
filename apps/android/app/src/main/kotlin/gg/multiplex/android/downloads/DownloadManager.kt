@@ -123,6 +123,8 @@ class DownloadManager(
     private val clock: () -> Long = System::currentTimeMillis,
     /** How long to wait after each break in a row without a byte in between. */
     private val pausesMs: List<Long> = PAUSES_MS,
+    /** How many bytes this device has left. The folder is not there before the first download. */
+    private val room: () -> Long = { generateSequence(root, File::getParentFile).first(File::exists).usableSpace },
 ) {
     private val transfer = FileTransfer(client)
     private val _states = MutableStateFlow<Map<DownloadKey, DownloadState>>(emptyMap())
@@ -237,6 +239,18 @@ class DownloadManager(
     fun missingBytes(): Long? = _tickets.value.filter { it.failure == null }.sumOf { ticket ->
         val size = ticket.file?.size ?: return null
         size - partFile(ticket.key, ticket.record.item).length()
+    }
+
+    /** What [items] of [scope] need and what there is, when they do not fit beside what is on its way already. Files of unknown size, and those the server converts first, are not counted. */
+    fun shortOfRoom(scope: OfflineScope, items: List<MediaItem>): Pair<Long, Long>? {
+        fun size(item: MediaItem) = if (OfflineConversions.isNeeded(item, decoders)) 0 else item.firstPart?.size ?: 0
+        val keys = items.mapTo(HashSet()) { scope.key(it.ratingKey) }
+        val others = _tickets.value.filter { it.key !in keys }.sumOf { ticket ->
+            ((ticket.file?.size ?: if (ticket.converts) 0 else size(ticket.record.item)) - partFile(ticket.key, ticket.record.item).length()).coerceAtLeast(0)
+        }
+        val needed = items.sumOf(::size)
+        val free = (room() - others).coerceAtLeast(0)
+        return if (needed > free) needed to free else null
     }
 
     /** Whether something of [profileUuid] waits to go on. */

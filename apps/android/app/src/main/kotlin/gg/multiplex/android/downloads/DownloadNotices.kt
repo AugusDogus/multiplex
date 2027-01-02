@@ -74,8 +74,8 @@ class DownloadNotices(private val context: Context) {
                 val was = before[key]
                 if (was == null || was::class == state::class) continue
                 when (state) {
-                    is DownloadState.Done -> show(key, state.item.title, "Downloaded to this device")
-                    is DownloadState.Failed -> show(key, "Download failed", state.error.message)
+                    is DownloadState.Done -> show(key, state.item.title, "Downloaded to this device", channel(key, downloads.tickets.value))
+                    is DownloadState.Failed -> show(key, "Download failed", state.error.message, channel(key, downloads.tickets.value))
                     is DownloadState.Waiting, is DownloadState.Preparing, is DownloadState.Running -> manager.cancel(key.toString(), RESULT)
                 }
             }
@@ -83,9 +83,9 @@ class DownloadNotices(private val context: Context) {
         }
     }
 
-    private fun show(key: DownloadKey, title: String, text: String) = manager.notify(
+    private fun show(key: DownloadKey, title: String, text: String, channel: String) = manager.notify(
         key.toString(), RESULT,
-        builder(RESULT_CHANNEL).setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).build(),
+        builder(channel).setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text)).setAutoCancel(true).build(),
     )
 
     companion object {
@@ -93,6 +93,10 @@ class DownloadNotices(private val context: Context) {
         private const val RESULT = 2
         private const val PROGRESS_CHANNEL = "downloads"
         private const val RESULT_CHANNEL = "download-results"
+
+        /** Only the last of several makes a sound: a season would otherwise make one for every episode. */
+        internal fun channel(key: DownloadKey, tickets: List<DownloadTicket>): String =
+            if (tickets.any { it.failure == null && it.key != key && it.key.profileUuid == key.profileUuid }) PROGRESS_CHANNEL else RESULT_CHANNEL
         private const val PERCENT = 100
         private const val UPDATE_MS = 1_000L
     }

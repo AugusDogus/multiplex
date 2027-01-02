@@ -40,6 +40,7 @@ import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistTitle
@@ -1464,14 +1465,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (scopeOn(server) != scope) return@launch
             if (parts.isEmpty()) return@launch notify("${item.title} has nothing more to download.")
+            graph.downloads.shortOfRoom(scope, parts)?.let { (needed, free) ->
+                return@launch notify("${item.title} needs ${MediaReport.fileSize(needed)}, and this device has room for ${MediaReport.fileSize(free)}. Nothing of it was downloaded. Free up some space, or download less of it.")
+            }
             if (!graph.preferences.hasAskedForNotices) _noticeRequests.trySend(Unit)
-            parts.forEach { part ->
+            startEach(parts) { part ->
                 val full = if (part.firstPart == null) graph.library.metadata(server, part.ratingKey).valueOrNull() ?: part else part
-                if (scopeOn(server) != scope) return@launch
-                graph.downloads.start(scope.key(full.ratingKey), server.name, full)
-                graph.downloadHost.begin()
+                if (scopeOn(server) == scope) graph.downloads.start(scope.key(full.ratingKey), server.name, full)
             }
         }
+    }
+
+    /** Goes on with what stopped of [item], and asks for nothing that was not asked for before. */
+    fun resumeDownloads(server: VerifiedServer, item: MediaItem) {
+        val scope = scopeOn(server) ?: return
+        viewModelScope.launch { startEach(openWithin(scope, item).filter { it.failure != null }, ::retry) }
+    }
+
+    /** The system is asked for time with the first and the last of [all]: an app that asks hundreds of times in a row gets less of it. */
+    private suspend fun <T> startEach(all: List<T>, start: suspend (T) -> Unit) = all.forEachIndexed { index, one ->
+        start(one)
+        if (index == 0 || index == all.lastIndex) graph.downloadHost.begin()
     }
 
     private fun openWithin(scope: OfflineScope, item: MediaItem): List<DownloadTicket> =
@@ -1527,14 +1541,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Goes on with a download that stopped, on whichever server it is from. */
     fun retryDownload(ticket: DownloadTicket) {
-        viewModelScope.launch {
-            val old = ticket.record.item
-            val server = home?.servers?.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }
-            // A file that was replaced meanwhile can have another address.
-            val item = server?.let { graph.library.metadata(it, old.ratingKey).valueOrNull() } ?: old
-            graph.downloads.start(ticket.key, ticket.record.serverName, item)
-            graph.downloadHost.begin()
-        }
+        viewModelScope.launch { startEach(listOf(ticket), ::retry) }
+    }
+
+    private suspend fun retry(ticket: DownloadTicket) {
+        val old = ticket.record.item
+        val server = home?.servers?.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId }
+        // A file that was replaced meanwhile can have another address.
+        val item = server?.let { graph.library.metadata(it, old.ratingKey).valueOrNull() } ?: old
+        graph.downloads.start(ticket.key, ticket.record.serverName, item)
     }
 
     fun cancelDownload(key: DownloadKey) {

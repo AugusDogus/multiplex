@@ -264,7 +264,8 @@ internal fun runItemAction(action: ItemAction, server: VerifiedServer, item: Med
         ItemAction.AddToWatchlist, ItemAction.RemoveFromWatchlist -> watchlist?.let { viewModel.toggleWatchlist(it.entry) }
         ItemAction.MarkWatched -> viewModel.markWatched(server, item, true)
         ItemAction.MarkUnwatched -> viewModel.markWatched(server, item, false)
-        ItemAction.Download, ItemAction.ResumeDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.downloadAll(server, item) else viewModel.download(server, item)
+        ItemAction.Download -> if (item.type in DOWNLOADED_WHOLE) viewModel.downloadAll(server, item) else viewModel.download(server, item)
+        ItemAction.ResumeDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.resumeDownloads(server, item) else viewModel.download(server, item)
         ItemAction.CancelDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.cancelDownloads(server, item) else viewModel.deleteDownload(server, item)
         ItemAction.DeleteDownload -> if (item.type in DOWNLOADED_WHOLE) viewModel.deleteDownloads(server, item) else viewModel.deleteDownload(server, item)
         ItemAction.GetInfo -> onSheet(ItemSheet.Info(server, item))
