@@ -496,6 +496,8 @@ static void enter(MpxApp *app) {
     }
     break;
   case MPX_SCREEN_SEARCH:
+    if (app->browse_load == MPX_LOAD_FAILED)
+      app->browse_load = MPX_LOAD_IDLE;
     app->shelf_count = 0u;
     app->shelves_load =
         mpx_app_query_len(app) > 0u ? MPX_LOAD_WANTED : MPX_LOAD_IDLE;
@@ -535,10 +537,13 @@ static MpxList *focused_list(MpxApp *app) {
                : NULL;
   case MPX_SCREEN_SEASON:
     return &app->shelves[0].list;
-  case MPX_SCREEN_SEARCH:
-    return app->row >= 1u && app->row <= app->shelf_count
+  case MPX_SCREEN_SEARCH: {
+    const int browse = mpx_search_browsed(app);
+    return browse >= 0 ? &app->browse[browse].list
+           : mpx_search_asks(app) && app->row >= 1u && app->row <= app->shelf_count
                ? &app->shelves[app->row - 1u].list
                : NULL;
+  }
   default:
     return NULL;
   }
@@ -571,6 +576,12 @@ const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
                ? NULL
                : mpx_list_at(&app->grid.list, app->grid.items,
                              app->grid.list.focus);
+  if (app->screen == MPX_SCREEN_SEARCH && !mpx_search_asks(app)) {
+    const int at = mpx_search_browsed(app);
+    return at >= 0 ? mpx_list_at(&app->browse[at].list, app->browse[at].items,
+                                 app->browse[at].list.focus)
+                   : NULL;
+  }
   size_t shelf = app->screen == MPX_SCREEN_SEASON ? 0u
                  : app->row > 0u                  ? app->row - 1u
                                                   : 0u;
@@ -689,6 +700,8 @@ bool mpx_nav_back(MpxApp *app) {
   if (list == NULL)
     return true;
   list->focus = ref.col;
+  if (list->load == MPX_LOAD_READY && list->focus >= list->total)
+    list->focus = list->total > 0u ? list->total - 1u : 0u;
   if (list == &app->grid.list) {
     if (list->shape == MPX_SHAPE_ROW) {
       mpx_page_grid_focus(app, ref.col);
@@ -773,6 +786,50 @@ MpxStatus mpx_app_set_screen(MpxApp *app, MpxScreen screen) {
   else
     mpx_nav_go(app, screen);
   return MPX_OK;
+}
+
+/* ---- The server answers --------------------------------------------------- */
+
+void mpx_app_put_libraries(MpxApp *app, const MpxLibrary *libraries, size_t count) {
+  /* Where each of those the pages know went. */
+  uint16_t to[MPX_APP_LIBRARIES + 1];
+  for (size_t i = 0u; i <= MPX_APP_LIBRARIES; ++i) {
+    to[i] = UINT16_MAX;
+    for (size_t j = 0u; i < app->library_count && j < count; ++j)
+      if (!strcmp(app->libraries[i].key, libraries[j].key))
+        to[i] = (uint16_t)j;
+  }
+  memcpy(app->libraries, libraries, count * sizeof(libraries[0]));
+  app->library_count = count;
+  app->menu_changed = true;
+  app->browse_load = MPX_LOAD_IDLE;
+  for (size_t i = 0u; i < app->stack_depth; ++i) {
+    MpxPageRef *ref = &app->stack[i];
+    ref->library = to[ref->library <= MPX_APP_LIBRARIES ? ref->library
+                                                         : MPX_APP_LIBRARIES];
+    if (ref->library != UINT16_MAX)
+      continue;
+    ref->library = 0u;
+    if (ref->screen == MPX_SCREEN_LIBRARY)
+      ref->screen = MPX_SCREEN_HOME;
+  }
+  const uint16_t open = to[app->library <= MPX_APP_LIBRARIES ? app->library
+                                                             : MPX_APP_LIBRARIES];
+  app->library = open != UINT16_MAX ? open : 0u;
+  if (open == UINT16_MAX && app->screen == MPX_SCREEN_LIBRARY)
+    (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+}
+
+void mpx_app_reached(MpxApp *app) {
+  const bool menu = app->menu_open;
+  const uint8_t panel = app->panel_depth;
+  /* Coming back to a page asks for what it shows. */
+  if (app->screen != MPX_SCREEN_REACH)
+    mpx_nav_push(app);
+  if (!mpx_nav_back(app))
+    (void)mpx_app_set_screen(app, MPX_SCREEN_HOME);
+  app->menu_open = menu;
+  app->panel_depth = panel;
 }
 
 /* ---- Requests ------------------------------------------------------------ */

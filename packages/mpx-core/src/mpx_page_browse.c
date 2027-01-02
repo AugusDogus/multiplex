@@ -17,7 +17,9 @@ static void open_options(MpxApp *app) {
   mpx_panel_options(app, mpx_app_focused_item(app), false);
 }
 
-static void render_hints(MpxUi *ui, bool options, bool back, bool tabs) {
+/* name is the page's, on one that has no other place for it, or NULL. */
+static void render_hints(MpxUi *ui, bool options, bool back, bool tabs,
+                         const char *name) {
   MpxHint hints[4] = {{MPX_HINT_CONFIRM, "Select"}};
   size_t n = 1u;
   if (options)
@@ -26,7 +28,10 @@ static void render_hints(MpxUi *ui, bool options, bool back, bool tabs) {
     hints[n++] = (MpxHint){MPX_HINT_BACK, "Back"};
   if (tabs)
     hints[n++] = (MpxHint){MPX_HINT_SHOULDERS, "Tabs"};
-  mpx_ui_hints(ui, hints, n);
+  if (name != NULL)
+    mpx_ui_hints_beside(ui, name, hints, n);
+  else
+    mpx_ui_hints(ui, hints, n);
 }
 
 /* ---- Home ---------------------------------------------------------------- */
@@ -71,37 +76,33 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed) {
 
 void mpx_page_home_render(MpxUi *ui) {
   MpxApp *app = ui->app;
+  const bool loading = app->home_load != MPX_LOAD_READY;
   MpxShelf *next = app->home_row + 1u < app->home_count
                        ? &app->home[app->home_row + 1u]
-                       : NULL;
+                   : loading ? mpx_ui_blank(ui, 1u, MPX_SHAPE_POSTER)
+                             : NULL;
   bool peeks = false;
   mpx_ui_ambient(ui, true);
   ui->logo_h = mpx_ui_px(ui, MPX_FRAME_SHELF_TOP_PX * 3 / 10);
-  if (app->home_load == MPX_LOAD_READY && app->home_count == 0u) {
+  if (!loading && app->home_count == 0u) {
     mpx_ui_empty(ui, "Nothing here yet",
                  "Add something to a library on this server to see it here.");
   } else {
     mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->sd ? ui->title_y : ui->page_y,
                        ui->sd ? 2 : 3);
-    if (app->home_row < app->home_count) {
-      MpxShelf *here = &app->home[app->home_row];
-      peeks = mpx_ui_shelves(ui, here, next, true);
-      mpx_ui_logos_near(ui, &here->list, here->items);
-    } else {
-      /* Shapes that hold focus until the first shelf arrives. */
-      MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
-      mpx_list_init(&blank->list, blank->items, MPX_APP_SHELF_ITEMS,
-                    MPX_APP_SHELF_PAGE, MPX_SHAPE_STILL, "Continue Watching");
-      mpx_ui_shelf(ui, &blank->list, blank->items, ui->x, ui->w, ui->shelf_y,
-                   true);
-    }
+    /* Shapes hold focus until the first shelf arrives. */
+    MpxShelf *here = app->home_row < app->home_count
+                         ? &app->home[app->home_row]
+                         : mpx_ui_blank(ui, 0u, MPX_SHAPE_STILL);
+    peeks = mpx_ui_shelves(ui, here, next, true);
+    mpx_ui_logos_near(ui, &here->list, here->items);
   }
   mpx_ui_rail(ui);
   render_hints(ui,
                has_options(app) && app->home[app->home_row].list.source !=
                                        MPX_SOURCE_DISCOVER,
-               false, false);
-  if (next != NULL && !peeks)
+               false, false, NULL);
+  if (next != NULL && !peeks && next->list.heading[0] != '\0')
     mpx_ui_below(ui, next->list.heading);
 }
 
@@ -171,6 +172,13 @@ void mpx_page_grid_focus(MpxApp *app, uint32_t index) {
 static bool has_letters(const MpxApp *app) {
   return app->screen == MPX_SCREEN_LIBRARY && app->tab == MPX_TAB_LIBRARY &&
          app->letters_load == MPX_LOAD_READY && app->letter_count > 1u;
+}
+
+/* The grid leaves them room while they are still to come, so nothing moves then. */
+static bool room_for_letters(const MpxApp *app) {
+  return has_letters(app) ||
+         (app->screen == MPX_SCREEN_LIBRARY && app->tab == MPX_TAB_LIBRARY &&
+          app->letters_load == MPX_LOAD_WANTED);
 }
 
 static size_t letter_at(const MpxApp *app, uint32_t index) {
@@ -492,12 +500,17 @@ static void render_name(MpxUi *ui, const Grid *grid, MpxRect tile, uint32_t i,
   const bool here = grid->focused && i == focus;
   const bool end = focus % columns + 1u == columns;
   const MpxCatalogItem *lead = mpx_list_at(list, app->grid.items, focus);
+  if (item == NULL) {
+    mpx_ui_caption(ui, (MpxRect){tile.x, (int16_t)(tile.y + tile.h + grid->drop), tile.w, 0},
+                   list->shape, NULL, false, MPX_ALIGN_LEFT);
+    return;
+  }
   const bool runs_on =
       grid->focused && lead != NULL &&
       mpx_ui_width(ui, mpx_ui_tile_name(ui, list->shape, lead), ui->font.caption) >
           (end ? tile.w : most);
-  if (item == NULL || (runs_on && (end ? i + 1u == focus : i == focus + 1u) &&
-                       i / columns == focus / columns))
+  if (runs_on && (end ? i + 1u == focus : i == focus + 1u) &&
+      i / columns == focus / columns)
     return;
   MpxRect at = {tile.x, (int16_t)(tile.y + tile.h + grid->drop), tile.w, 0};
   if (here && !end)
@@ -516,7 +529,7 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
   MpxApp *app = ui->app;
   MpxList *list = &app->grid.list;
   const int16_t letters =
-      !has_letters(app) ? 0
+      !room_for_letters(app) ? 0
       : ui->sd          ? (int16_t)(ui->font.body + 6 + ui->rim + ui->lift)
                         : mpx_ui_px(ui, 64);
   const int16_t room = (int16_t)(ui->w - (letters > 0 ? letters : mpx_ui_frame(ui)));
@@ -584,8 +597,8 @@ static void render_grid(MpxUi *ui, int16_t top, bool focused) {
     ui->status = mpx_draw_clip_push(ui->list, clip, ui->layer);
   const uint32_t columns = (uint32_t)grid.columns;
   const uint32_t from = (uint32_t)(scroll / grid.pitch) * columns;
-  const uint32_t total =
-      list->load == MPX_LOAD_READY ? list->total : from + columns * 2u;
+  /* Until the first page says how many there are, shapes past the end of the page. */
+  const uint32_t total = list->load == MPX_LOAD_READY ? list->total : UINT32_MAX;
   bool cut = false;
   for (int pass = 0; pass < 2; ++pass) {
     for (uint32_t i = from; i < total; ++i) {
@@ -673,7 +686,21 @@ void mpx_ui_library_tabs(MpxUi *ui) {
   size_t selected, n = shown_tabs(app, tabs, &selected);
   for (size_t i = 0u; i < n; ++i)
     labels[i] = tab_labels[tabs[i]];
+  const int16_t x = ui->x, w = ui->w;
+  if (!ui->sd) {
+    /* Whose tabs they are, on their own line and left, where any picture is dark. */
+    const int16_t most = (int16_t)(w / 3), gap = mpx_ui_px(ui, 32);
+    const int16_t own = mpx_ui_width(ui, app->libraries[app->library].title, ui->font.title);
+    const int16_t wide = own < most ? own : most;
+    mpx_ui_text(ui, (MpxRect){x, ui->top, wide, ui->tab_h},
+                app->libraries[app->library].title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                ui->font.title, MPX_ALIGN_LEFT);
+    ui->x = (int16_t)(x + wide + gap);
+    ui->w = (int16_t)(w - wide - gap);
+  }
   mpx_ui_tabs(ui, labels, n, selected, app->row == ROW_TABS);
+  ui->x = x;
+  ui->w = w;
 }
 
 void mpx_page_library_render(MpxUi *ui) {
@@ -707,22 +734,16 @@ void mpx_page_library_render(MpxUi *ui) {
                    "Everything in this library is under Library.");
     } else {
       mpx_ui_title_block(ui, item, ui->title_y, ui->sd ? 2 : 3);
-      if (app->shelf_count > 0u) {
-        row = row < app->shelf_count ? row : 0u;
-        ui->row = (int16_t)(row + 1u);
-        peeks = mpx_ui_shelves(
-            ui, &app->shelves[row],
-            row + 1u < app->shelf_count ? &app->shelves[row + 1u] : NULL,
-            app->row > 0u);
-        mpx_ui_logos_near(ui, &app->shelves[row].list, app->shelves[row].items);
-      } else {
-        MpxShelf *blank = &app->shelves[MPX_APP_PAGE_SHELVES - 1u];
-        mpx_list_init(&blank->list, blank->items, MPX_APP_SHELF_ITEMS,
-                      MPX_APP_SHELF_PAGE, MPX_SHAPE_POSTER,
-                      app->libraries[app->library].title);
-        mpx_ui_shelf(ui, &blank->list, blank->items, ui->x, ui->w, ui->shelf_y,
-                     app->row > 0u);
-      }
+      const bool loading = app->shelf_count == 0u;
+      row = row < app->shelf_count ? row : 0u;
+      ui->row = (int16_t)(row + 1u);
+      MpxShelf *here =
+          loading ? mpx_ui_blank(ui, 0u, MPX_SHAPE_POSTER) : &app->shelves[row];
+      MpxShelf *next = loading ? mpx_ui_blank(ui, 1u, MPX_SHAPE_POSTER)
+                       : row + 1u < app->shelf_count ? &app->shelves[row + 1u]
+                                                     : NULL;
+      peeks = mpx_ui_shelves(ui, here, next, app->row > 0u);
+      mpx_ui_logos_near(ui, &here->list, here->items);
     }
   } else {
     int16_t y;
@@ -758,9 +779,12 @@ void mpx_page_library_render(MpxUi *ui) {
   mpx_ui_rail(ui);
   const bool on_tile =
       on_grid || (library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u);
-  render_hints(ui, on_tile && has_options(app), true, library);
-  if (library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u && !peeks &&
-      app->row < app->shelf_count)
+  const bool more = library && app->tab == MPX_TAB_RECOMMENDED && app->row > 0u &&
+                    !peeks && app->row < app->shelf_count;
+  /* SD needs all of the line its tabs are on. */
+  render_hints(ui, on_tile && has_options(app), true, library,
+               library && ui->sd && !more ? app->libraries[app->library].title : NULL);
+  if (more)
     mpx_ui_below(ui, app->shelves[app->row].list.heading);
 }
 
@@ -794,5 +818,5 @@ void mpx_page_libraries_render(MpxUi *ui) {
               MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   render_grid(ui, ui->sd ? (int16_t)(y + h) : mpx_ui_px(ui, 206), true);
   mpx_ui_rail(ui);
-  render_hints(ui, app->grid.list.focus < app->library_count, true, false);
+  render_hints(ui, app->grid.list.focus < app->library_count, true, false, NULL);
 }

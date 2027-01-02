@@ -233,6 +233,8 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
     credentials = credentials || (name[0] != '\0' &&
                                   strcmp(name, MPX_KV_LAST_SERVER_KEY) != 0 &&
                                   strcmp(name, MPX_KV_PLACES_KEY) != 0 &&
+                                  strcmp(name, MPX_KV_RECENTS_KEY) != 0 &&
+                                  strcmp(name, MPX_KV_MENU_KEY) != 0 &&
                                   strcmp(name, MPX_KV_SETTINGS_KEY) != 0);
   }
   if (!credentials)

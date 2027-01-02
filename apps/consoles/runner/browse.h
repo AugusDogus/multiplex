@@ -5,6 +5,7 @@
  * ../console_app.h. */
 
 #include "idle.h"
+#include "recall.h"
 
 /* What may happen while the loader's next request waits. Reading a page can be
  * dropped at any time. A change to the account or the server cannot. */
@@ -66,7 +67,7 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   } else if (event == MPX_LOADER_TOKEN) {
     /* Another server or profile: its token is stored under its own name. */
     s->uses_discovery = true;
-    s->link = MPX_CONSOLE_LINK_ONLINE;
+    mpx_console_set_link(s, MPX_CONSOLE_LINK_ONLINE);
     printf("MPX_PLEX switched credentials_save=%d\n",
            (int)mpx_plex_save_token(&s->plex));
   } else if (event == MPX_LOADER_SIGNED_OUT) {
@@ -75,6 +76,7 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
                                         MPX_KV_LAST_SERVER_KEY);
     }
     s->saved = (MpxConsoleSaved){0};
+    mpx_console_forget_viewer(s);
     s->places_changed |= s->places.count > 0u;
     s->places.count = 0u;
     s->discover_after_pin = s->uses_discovery;
@@ -159,7 +161,7 @@ static inline void mpx_console_keep_reaching(MpxConsoleAppState *s) {
     mpx_console_browse(s);
     return;
   }
-  if (s->app.panel_depth > 0u) {
+  if (mpx_console_reach_paused(s)) {
     return;
   }
   if (!mpx_console_network_up(s)) {

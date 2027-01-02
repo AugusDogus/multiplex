@@ -324,6 +324,15 @@ static MpxStatus read_rows(CatalogCollection rows, MpxItemType assume,
   return MPX_OK;
 }
 
+/* What a container in JSON lists, under either name. */
+static CatalogCollection rows_in(MpxStrSlice container) {
+  CatalogCollection rows = {.first = true};
+  if (mpx_json_find_value(container, "Metadata", &rows.cursor) != MPX_OK &&
+      mpx_json_find_value(container, "Directory", &rows.cursor) != MPX_OK)
+    rows.cursor = mpx_slice_from_cstr("[]");
+  return rows;
+}
+
 static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
                             const char *path, MpxItemType assume, bool in_place,
                             uint32_t start, uint32_t size, MpxCatalogItem *out,
@@ -379,10 +388,7 @@ static MpxStatus fetch_rows(MpxPlexClient *c, MpxListSource source,
         (void)mpx_json_find_u64_or_string(hub, "size", &in_hub);
         total = in_hub > UINT32_MAX ? 0 : (uint32_t)in_hub;
       }
-      if (mpx_json_find_value(mc, "Metadata", &rows.cursor) != MPX_OK &&
-          mpx_json_find_value(mc, "Directory", &rows.cursor) != MPX_OK)
-        rows.cursor = mpx_slice_from_cstr("[]");
-      rows.first = true;
+      rows = rows_in(mc);
     }
   }
   st = read_rows(rows, assume, in_place, out, size, out_count);
@@ -433,6 +439,79 @@ MpxStatus mpx_plex_look_through(MpxPlexClient *c, const char *path,
     return MPX_OK;
   }
   return st;
+}
+
+/* Where a category stands among those to show first. Every TV app has this order
+ * (spec/design/tv.md). A server in another language matches none. */
+static uint32_t rank_of(const char *title, uint32_t index) {
+  static const char *const first[] = {
+      "Action", "Comedy",  "Drama",  "Science Fiction", "Horror",      "Animation", "Adventure",
+      "Fantasy", "Thriller", "Romance", "Crime",         "Documentary", "Family",    "Mystery"};
+  enum { NAMED = sizeof(first) / sizeof(first[0]) };
+  for (uint32_t i = 0; i < NAMED; ++i) {
+    const char *a = title, *b = first[i];
+    while (*a && mpx_ascii_lower(*a) == mpx_ascii_lower(*b))
+      ++a, ++b;
+    if (*a == *b)
+      return i;
+  }
+  return NAMED + index;
+}
+
+MpxStatus mpx_plex_load_browse(MpxPlexClient *c, const char *path,
+                               MpxCatalogItem out[MPX_APP_BROWSE_ITEMS],
+                               size_t *out_count) {
+  if (!c || !path || !out || !out_count)
+    return MPX_ERR_INVALID_ARG;
+  uint32_t ranks[MPX_APP_BROWSE_ITEMS], from = 0, total = 1;
+  size_t count = 0;
+  unsigned size = 64; /* Most libraries have fewer. */
+  while (from < total) {
+    char full[640];
+    CatalogCollection rows;
+    snprintf(full, sizeof(full),
+             "%s?X-Plex-Container-Start=%" PRIu32 "&X-Plex-Container-Size=%u", path, from,
+             size);
+    MpxStatus st = mpx_px_media_container(c, full, &rows, &total);
+    if (st == MPX_ERR_BUFFER_TOO_SMALL && size > 1) {
+      size /= 4;
+      total = from + 1;
+      continue;
+    }
+    if (st != MPX_OK)
+      return st;
+    if (!rows.xml)
+      rows = rows_in(rows.cursor);
+    uint32_t n = 0;
+    MpxStrSlice obj;
+    while ((st = mpx_px_catalog_next(&rows, "Directory", &obj)) == MPX_OK) {
+      MpxCatalogItem item;
+      const uint32_t index = from + n++;
+      if (mpx_px_read_item(rows.xml, obj, MPX_ITEM_CATEGORY, &item) != MPX_OK ||
+          item.type != MPX_ITEM_CATEGORY)
+        continue;
+      const uint32_t rank = rank_of(item.title, index);
+      size_t at = count;
+      while (at > 0 && ranks[at - 1] > rank)
+        --at;
+      if (at == MPX_APP_BROWSE_ITEMS)
+        continue;
+      count += count < MPX_APP_BROWSE_ITEMS;
+      for (size_t i = count - 1; i > at; --i) {
+        out[i] = out[i - 1];
+        ranks[i] = ranks[i - 1];
+      }
+      out[at] = item;
+      ranks[at] = rank;
+    }
+    if (st != MPX_ERR_NOT_FOUND)
+      return st;
+    if (n == 0 || n > size)
+      break; /* There are no more, or the server sent them all. */
+    from += n;
+  }
+  *out_count = count;
+  return MPX_OK;
 }
 
 MpxStatus mpx_plex_fetch_rows(MpxPlexClient *c, MpxListSource source,
@@ -560,8 +639,7 @@ MpxStatus mpx_plex_load_libraries(MpxPlexClient *c, MpxApp *app) {
       break;
     }
   }
-  memcpy(app->libraries, found, count * sizeof(*found));
-  app->library_count = count;
+  mpx_app_put_libraries(app, found, count);
   if (c->account_name[0])
     mpx_copy_text(app->profile_name, sizeof(app->profile_name),
                   c->account_name);

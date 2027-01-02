@@ -37,6 +37,12 @@ static inline void mpx_console_timeout(MpxConsoleAppState *s, uint32_t ms) {
   }
 }
 
+static inline void mpx_console_set_link(MpxConsoleAppState *s,
+                                        MpxConsoleLink link) {
+  s->link = link;
+  s->app.reach.waiting = link == MPX_CONSOLE_LINK_WAITING;
+}
+
 static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
   mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
   MpxStatus st = mpx_plex_pin_request(&s->plex);
@@ -48,16 +54,22 @@ static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
   }
   memcpy(s->app.pin_code, s->plex.pin_code, sizeof(s->app.pin_code));
   s->app.authenticated = s->app.is_demo_mode = false;
-  s->link = MPX_CONSOLE_LINK_PIN;
+  mpx_console_set_link(s, MPX_CONSOLE_LINK_PIN);
   s->next_pin_ms = s->now_ms + MPX_CONSOLE_PIN_POLL_MS;
   return mpx_app_set_screen(&s->app, MPX_SCREEN_PIN_AUTH);
 }
 
-/* Shows Home, which fills in as the loader runs. Reading the libraries here
- * proves the token, so a refused one never gets an empty Home. */
+/* Shows Home, which fills in as the loader runs, or the page that was opened while
+ * the server was waited for. Reading the libraries here proves the token, so a
+ * refused one never gets an empty Home. */
 static inline MpxStatus mpx_console_open_home(MpxConsoleAppState *s,
                                               MpxConsoleWait wait) {
-  mpx_loader_reset(&s->loader, &s->app, s->together_url);
+  const bool waited = s->link == MPX_CONSOLE_LINK_WAITING;
+  if (waited) {
+    mpx_loader_start(&s->loader, &s->app, s->together_url);
+  } else {
+    mpx_loader_reset(&s->loader, &s->app, s->together_url);
+  }
   mpx_app_art_reset(&s->app);
   mpx_console_wait(s, wait);
   MpxStatus st = mpx_plex_load_libraries(&s->plex, &s->app);
@@ -65,7 +77,11 @@ static inline MpxStatus mpx_console_open_home(MpxConsoleAppState *s,
   printf("MPX_PLEX catalog=%d libraries=%u\n", (int)st,
          (unsigned)s->app.library_count);
   if (st == MPX_OK) {
-    s->link = MPX_CONSOLE_LINK_ONLINE;
+    mpx_console_set_link(s, MPX_CONSOLE_LINK_ONLINE);
+    if (waited) {
+      mpx_app_reached(&s->app);
+      return MPX_OK;
+    }
     return mpx_app_set_screen(&s->app, MPX_SCREEN_HOME);
   }
   s->app.authenticated = false;
@@ -86,7 +102,7 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
 static inline void mpx_console_go_offline(MpxConsoleAppState *s,
                                           MpxStatus reason) {
   printf("MPX_PLEX offline_demo=%d\n", (int)reason);
-  s->link = MPX_CONSOLE_LINK_OFFLINE;
+  mpx_console_set_link(s, MPX_CONSOLE_LINK_OFFLINE);
   s->next_offline_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
   (void)mpx_app_seed_demo(&s->app);
   mpx_app_say(&s->app, "Plex could not be reached, so this is a demo and nothing "

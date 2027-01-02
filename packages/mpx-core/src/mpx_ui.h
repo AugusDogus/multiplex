@@ -109,6 +109,10 @@ void mpx_ui_logos_near(MpxUi *ui, const MpxList *list,
 /* Title, facts and summary. Returns the y below it. */
 int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
                            int lines);
+/* A category on the search page: its picture, and its name in the bottom left
+ * corner, unless the page cuts it. */
+void mpx_ui_category(MpxUi *ui, MpxRect r, const MpxCatalogItem *item, bool focused,
+                     bool whole);
 void mpx_ui_tabs(MpxUi *ui, const char *const *labels, size_t count,
                  size_t selected, bool focused);
 /* A pill with an icon, a label, or both. Returns its width. */
@@ -147,6 +151,13 @@ bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused);
 void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
                   int16_t x, int16_t w, int16_t y, bool focused);
 void mpx_ui_empty(MpxUi *ui, const char *title, const char *text);
+/* Light enough to see on a canvas of any tint. */
+#define MPX_UI_BONE mpx_ui_alpha(MPX_COLOR_TEXT_PRIMARY_RGBA8, 0x20u)
+/* A line of text that is still to come. */
+void mpx_ui_bone(MpxUi *ui, MpxRect r);
+/* A shelf that is still to come. There is room for two at once, 0 and 1, on pages
+ * that have no more than five of their own. */
+MpxShelf *mpx_ui_blank(MpxUi *ui, size_t index, MpxTileShape shape);
 void mpx_ui_message(MpxUi *ui);
 
 typedef enum MpxHintButton {
@@ -169,6 +180,9 @@ bool mpx_ui_hints_fit(MpxUi *ui, const MpxHint *hints, size_t count);
 void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count);
 /* What Down leads to, at the other end of the hint line. Call it after them. */
 void mpx_ui_below(MpxUi *ui, const char *heading);
+/* As many of them as leave room for the name of the page in the same place. */
+void mpx_ui_hints_beside(MpxUi *ui, const char *name, const MpxHint *hints,
+                         size_t count);
 void mpx_ui_rail(MpxUi *ui);
 void mpx_ui_menu(MpxUi *ui);
 void mpx_ui_panel(MpxUi *ui);
@@ -351,6 +365,10 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_season_render(MpxUi *ui);
 /* Before the page is gone to: which alphabet its keyboard starts in. */
 void mpx_page_search_open(MpxApp *app);
+/* Something is typed that can be searched for. */
+bool mpx_search_asks(const MpxApp *app);
+/* Before that: which of app->browse has focus, or -1. */
+int mpx_search_browsed(const MpxApp *app);
 void mpx_page_search_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_search_render(MpxUi *ui);
 void mpx_page_guide_tick(MpxApp *app, uint32_t pressed);
@@ -372,6 +390,8 @@ void mpx_page_player_scrub(MpxApp *app, uint32_t at, uint32_t of);
 void mpx_page_pin_tick(MpxApp *app, uint32_t pressed);
 void mpx_page_pin_render(MpxUi *ui);
 void mpx_page_reach_tick(MpxApp *app, uint32_t pressed);
+/* Puts that page over the open one once there is something to say. */
+void mpx_reach_follow(MpxApp *app);
 void mpx_page_reach_render(MpxUi *ui);
 /* What a page says while mpx_app_gone(). tick returns whether it used the press. */
 bool mpx_page_gone_tick(MpxApp *app, uint32_t pressed);

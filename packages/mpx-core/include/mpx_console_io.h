@@ -14,8 +14,8 @@ enum {
   /* 341 ms at 48 kHz. mpx_pcm_ring_play aims for 128 ms. The rest is for what
    * comes at once after a slow picture, and for a player that is nudged. */
   MPX_PCM_RING_FRAMES = 16384,
-  /* The three below, and two for each of three servers. */
-  MPX_KV_SLOTS = 9,
+  /* The five below, and two for each of three servers. */
+  MPX_KV_SLOTS = 11,
   MPX_KV_KEY_MAX = 48,
   MPX_KV_VALUE_MAX = 1024
 };
@@ -26,6 +26,9 @@ enum {
 #define MPX_KV_SETTINGS_KEY "playback"
 /* Where titles stopped that the server does not know of yet (mpx_places.h). */
 #define MPX_KV_PLACES_KEY "places"
+/* What was searched for, and the menu (mpx_recall.h). */
+#define MPX_KV_RECENTS_KEY "recents"
+#define MPX_KV_MENU_KEY "menu"
 typedef struct MpxPcmRingAudio {
   uint32_t sample_rate_hz;
   uint8_t channels;

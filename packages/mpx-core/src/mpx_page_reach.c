@@ -2,8 +2,9 @@
 
 #include <stdio.h>
 
-/* Signed in, but the server has not answered yet. A spinner at first, then
- * plain words that say so. The runner keeps trying either way. */
+/* Signed in, but the server does not answer, in plain words. Until it is clear that
+ * it does not, the app itself is there, with Home or another page taking shape. The
+ * runner keeps trying either way. */
 
 enum { PATIENCE_MS = 6000, BUTTONS = 3 };
 typedef enum Way { WAY_AGAIN = 0, WAY_SERVER, WAY_SIGN_OUT } Way;
@@ -13,9 +14,18 @@ static bool has_words(const MpxApp *app) {
          app->now_ms - app->reach.since_ms >= PATIENCE_MS;
 }
 
-void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
-  if (!has_words(app))
+void mpx_reach_follow(MpxApp *app) {
+  /* Not under a menu or a panel somebody is using. */
+  if (!app->reach.waiting || !has_words(app) || app->screen == MPX_SCREEN_REACH ||
+      app->menu_open || app->panel_depth > 0u)
     return;
+  mpx_nav_push(app); /* Where it goes on from once the server answers. */
+  app->screen = MPX_SCREEN_REACH;
+  app->prompt_col = 0u;
+  app->panel_sure = false;
+}
+
+void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
   if (pressed != 0u && (pressed & MPX_BTN_ACCEPT) == 0u)
     app->panel_sure = false;
   if ((pressed & (MPX_BTN_LEFT | MPX_BTN_UP)) != 0u) {
@@ -41,7 +51,8 @@ static const char *server_of(const MpxApp *app) {
 }
 
 /* A spinner and a line, in the middle of the page. */
-static void busy_line(MpxUi *ui, int16_t y, const char *text, MpxColor color) {
+static void busy_line(MpxUi *ui, int16_t y, const char *text) {
+  const MpxColor color = MPX_COLOR_TEXT_SECONDARY_RGBA8;
   const int16_t line = mpx_ui_line(ui->font.body);
   const int16_t dot = (int16_t)(ui->font.body & ~1);
   const int16_t gap = (int16_t)(dot / 2);
@@ -53,28 +64,6 @@ static void busy_line(MpxUi *ui, int16_t y, const char *text, MpxColor color) {
                  color);
   mpx_ui_text(ui, (MpxRect){(int16_t)(x + dot + gap), y, wide, line}, text, color,
               ui->font.body, MPX_ALIGN_LEFT);
-}
-
-/* Whose app this is, what it does, and who is signed in. */
-static void render_first(MpxUi *ui, const char *who) {
-  char text[MPX_APP_NAME_MAX + 24];
-  snprintf(text, sizeof(text), "Connecting to %s", server_of(ui->app));
-  const int16_t line = mpx_ui_line(ui->font.body), gap = mpx_ui_px(ui, 32);
-  const int16_t logo = mpx_ui_line(ui->font.display);
-  int16_t y = (int16_t)(((ui->vp.h - logo - ui->action - line - 2 * gap) / 2) & ~1);
-  mpx_ui_text(ui, (MpxRect){ui->safe.x, y, ui->safe.w, logo}, "\u2318",
-              MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.display, MPX_ALIGN_CENTER);
-  y = (int16_t)((y + logo + gap) & ~1);
-  int16_t w = (int16_t)(mpx_ui_width(ui, text, ui->font.body) +
-                        ui->font.body * 3 / 2 + ui->action);
-  w = w > ui->safe.w ? ui->safe.w : w;
-  mpx_ui_fill(ui, (MpxRect){(int16_t)((ui->vp.w - w) / 2), y, w, ui->action},
-              MPX_COLOR_ACCENT_RGBA8, (int16_t)(ui->action / 2));
-  busy_line(ui, (int16_t)((y + (ui->action - line) / 2) & ~1), text,
-            MPX_COLOR_ON_ACCENT_RGBA8);
-  y = (int16_t)((y + ui->action + gap) & ~1);
-  mpx_ui_text(ui, (MpxRect){ui->safe.x, y, ui->safe.w, line}, who,
-              MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.body, MPX_ALIGN_CENTER);
 }
 
 /* Plain words in the middle, and the ways on under them. who is said after them, or
@@ -121,8 +110,7 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
   y = (int16_t)((y + said + gap) & ~1);
   if (reach->trying || reach->again)
     busy_line(ui, y,
-              reach->why == MPX_REACH_FIRST ? "Still trying" : "Trying again",
-              MPX_COLOR_TEXT_SECONDARY_RGBA8);
+              reach->why == MPX_REACH_FIRST ? "Still trying" : "Trying again");
   else
     mpx_ui_text(ui, (MpxRect){x, y, w, line}, next, MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_CENTER);
@@ -149,12 +137,6 @@ void mpx_page_reach_render(MpxUi *ui) {
   const bool named = app->profile_name[0] != '\0';
   char who[MPX_APP_NAME_MAX + 32];
   mpx_ui_ambient(ui, false);
-  if (!has_words(app)) {
-    snprintf(who, sizeof(who), named ? "Signed in as %s" : "Signed in",
-             app->profile_name);
-    render_first(ui, who);
-    return;
-  }
   snprintf(who, sizeof(who),
            named ? "You are still signed in as %s." : "You are still signed in.",
            app->profile_name);

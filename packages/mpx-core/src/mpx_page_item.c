@@ -235,8 +235,16 @@ void mpx_page_item_render(MpxUi *ui) {
   const bool acts = ui->sd || app->row == 0u;
   const int16_t line = mpx_ui_line(ui->font.caption);
   int16_t y = ui->shelf_y;
+  /* Until the page says who is in it and what it is related to, their shapes. */
+  const bool loading = detail->load == MPX_LOAD_WANTED;
+  MpxShelf *here = shelf < app->shelf_count ? &app->shelves[shelf]
+                   : loading ? mpx_ui_blank(ui, 0u, MPX_SHAPE_AVATAR)
+                             : NULL;
+  MpxShelf *next = shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u]
+                   : loading ? mpx_ui_blank(ui, 1u, MPX_SHAPE_POSTER)
+                             : NULL;
   if (acts)
-    y = actions_y(ui, shelf < app->shelf_count ? &app->shelves[shelf] : NULL);
+    y = actions_y(ui, here);
   const char *credit = detail->director;
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
   ui->score = detail->score[0] != '\0' ? detail->score : NULL;
@@ -266,14 +274,11 @@ void mpx_page_item_render(MpxUi *ui) {
     render_tracks(ui, facts, x, y);
   }
   ui->row = (int16_t)(shelf + 1u);
-  MpxShelf *next =
-      shelf + 1u < app->shelf_count ? &app->shelves[shelf + 1u] : NULL;
-  const bool peeks = shelf < app->shelf_count &&
-                     mpx_ui_shelves(ui, &app->shelves[shelf], next, app->row > 0u);
+  const bool peeks = here != NULL && mpx_ui_shelves(ui, here, next, app->row > 0u);
   mpx_ui_rail(ui);
   mpx_ui_hints(ui, hints, 3u);
   /* The first shelf is already in view under the actions. */
-  if (!peeks && app->row > 0u && next != NULL)
+  if (!peeks && app->row > 0u && next != NULL && next->list.heading[0] != '\0')
     mpx_ui_below(ui, next->list.heading);
 }
 
@@ -349,6 +354,18 @@ void mpx_page_season_tick(MpxApp *app, uint32_t pressed) {
   }
 }
 
+/* The buttons of an episode that is still to come: Play, and the others. */
+static void blank_actions(MpxUi *ui, int16_t y) {
+  int16_t x = ui->x;
+  for (int i = 0; i < 4; ++i) {
+    const int16_t w =
+        mpx_ui_button_w(ui, ui->action, i == 0, i == 0 ? "Play" : NULL);
+    mpx_ui_fill(ui, (MpxRect){x, y, w, ui->action}, MPX_UI_BONE,
+                (int16_t)(ui->action / 2));
+    x = (int16_t)(x + w + mpx_ui_px(ui, 16));
+  }
+}
+
 void mpx_page_season_render(MpxUi *ui) {
   static const MpxHint hints[] = {{MPX_HINT_CONFIRM, "Play"},
                                   {MPX_HINT_MENU, "More"},
@@ -393,17 +410,18 @@ void mpx_page_season_render(MpxUi *ui) {
     mpx_ui_shelf(ui, &episodes->list, episodes->items, ui->x, ui->w,
                  ui->shelf_y, app->row == SEASON_EPISODES);
     ui->unnamed = false;
-    if (episode != NULL) {
-      MpxRect still = mpx_ui_tile_size(ui, MPX_SHAPE_STILL);
-      int16_t y = (int16_t)((ui->tile_y + still.h +
-                             (ui->sd ? ui->rim + ui->lift : 0) +
-                             mpx_ui_px(ui, ui->sd ? 24 : 40)) &
-                            ~1);
-      int16_t last = (int16_t)((ui->floor - ui->action) & ~1);
-      ui->row = SEASON_ACTIONS;
-      (void)mpx_ui_actions(ui, episode, y < last ? y : last,
-                           app->row == SEASON_ACTIONS);
-    }
+    MpxRect still = mpx_ui_tile_size(ui, MPX_SHAPE_STILL);
+    int16_t y = (int16_t)((ui->tile_y + still.h +
+                           (ui->sd ? ui->rim + ui->lift : 0) +
+                           mpx_ui_px(ui, ui->sd ? 24 : 40)) &
+                          ~1);
+    int16_t last = (int16_t)((ui->floor - ui->action) & ~1);
+    ui->row = SEASON_ACTIONS;
+    y = y < last ? y : last;
+    if (episode != NULL)
+      (void)mpx_ui_actions(ui, episode, y, app->row == SEASON_ACTIONS);
+    else
+      blank_actions(ui, y);
   }
   mpx_ui_rail(ui);
   mpx_ui_hints(ui, hints, app->shelf_count > 1u ? 4u : 3u);

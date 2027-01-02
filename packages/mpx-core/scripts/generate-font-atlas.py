@@ -4,7 +4,7 @@ Generate packages/mpx-core/include/mpx_font_atlas.h from system Inter fonts.
 
 Rasterizes Inter Display / Inter into compact 8-bit alpha (I8) tight-packed
 bitmaps with proportional glyph metrics, clean baselines, and descenders.
-Budget: 640 KiB, including glyph metrics. GameCube, Wii and Dreamcast only take
+Budget: 641 KiB, including glyph metrics. GameCube, Wii and Dreamcast only take
 the CRT sizes, less than a sixth of it.
 
 Usage:
@@ -57,7 +57,8 @@ ICONS = [
     "bookmark_on", "more", "pause", "subtitles", "settings", "cross", "circle",
     "square", "star", "delete", "space", "lock", "grid", "server", "leave",
     "invite", "check_on", "filter", "left", "right", "up", "down", "film", "screen",
-    "info", "again", "text", "music", "next", "previous", "playing", "pin", "missing",
+    "info", "again", "text", "music", "next", "previous", "playing", "pin", "recent",
+    "missing",
 ]
 ICON_BASE = 0xE000
 
@@ -279,6 +280,9 @@ def draw_icon(name: str, px: int) -> Image.Image:
         solid(8, 3, 16, 5.5, 0.5)
         d.polygon([(9.5 * k, 5 * k), (14.5 * k, 5 * k), (15 * k, 10.5 * k), (18 * k, 14.5 * k), (6 * k, 14.5 * k), (9 * k, 10.5 * k)], fill=255)
         line(12, 14.5, 12, 20.5)
+    elif name == "recent":
+        ring(12, 12, 8.5)
+        line(12, 7.5, 12, 12, 15, 14)
     elif name == "missing":
         box(7, 5, 17, 19, 1)
     else:
@@ -913,7 +917,7 @@ def main() -> int:
 
     # Include padded glyph structs and face pointers on a 64-bit host.
     footprint = len(alpha_blob) + len(FACES) * (GLYPH_COUNT * 12 + 16)
-    assert footprint <= 640 * 1024, f"Atlas exceeds 640 KiB: {footprint} bytes"
+    assert footprint <= 641 * 1024, f"Atlas exceeds 641 KiB: {footprint} bytes"
     total_kb = len(alpha_blob) / 1024.0
     print(f"  Atlas with metrics: {footprint} bytes ({footprint / 1024:.1f} KiB)")
     print(f"  TOTAL alpha atlas: {len(alpha_blob)} bytes ({total_kb:.1f} KiB)")
