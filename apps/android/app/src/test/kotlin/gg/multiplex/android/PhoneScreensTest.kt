@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -19,9 +20,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -60,6 +64,7 @@ import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.pastEdge
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.screens.AccountDrawer
+import gg.multiplex.android.ui.screens.BrowseTile
 import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.android.ui.screens.DrawerFrame
 import gg.multiplex.android.ui.screens.FileInfo
@@ -85,6 +90,7 @@ import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.FileBrief
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.InfoRow
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.PersonHit
 import gg.multiplex.core.media.TrackLine
@@ -108,6 +114,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** Real phone composables, laid out with what servers really send. */
 @RunWith(RobolectricTestRunner::class)
@@ -554,6 +561,24 @@ class PhoneScreensTest {
         val words = listOf("Recommended", "Library", "Collections").map { compose.onNodeWithText(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
         // The ground reaches past the words by less than half of what is between them.
         assertTrue(words.zipWithNext().all { (one, next) -> (next.left - one.right).value >= 15f })
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `a category's name never breaks inside a word, on a wide tablet too`() {
+        val names = listOf("Comedy", "Documentary", "Science Fiction")
+        var fullSize = 0f
+        compose.setContent { MultiplexTheme { Column {
+            fullSize = with(LocalDensity.current) { rememberTextMeasurer().measure("Documentary", MaterialTheme.typography.titleMedium).size.width.toDp().value }
+            names.forEach { BrowseTile(LibraryCategory(it, it), Modifier.width(160.dp).height(103.dp)) {} }
+        } } }
+        val laid = names.map { name ->
+            mutableListOf<TextLayoutResult>().also { into -> compose.onNodeWithText(name, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(into) } }.single()
+        }
+        val lines = laid.zip(names) { text, name -> List(text.lineCount) { name.substring(text.getLineStart(it), text.getLineEnd(it)).trim() } }
+        assertEquals(listOf(listOf("Comedy"), listOf("Documentary"), listOf("Science", "Fiction")), lines)
+        assertTrue("it does not fit at its full size", fullSize > 160f - 2 * 8)
     }
 
     @Test
