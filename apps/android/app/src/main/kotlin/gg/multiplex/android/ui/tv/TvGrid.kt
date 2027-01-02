@@ -137,7 +137,7 @@ internal fun TvGridPage(page: TvPage.Grid, viewModel: AppViewModel, nav: TvNavig
                     gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
                     if (state.loading || (waits && !state.done)) item(key = "loading") { GridSkeletonLine(grid.columns, grid.lines.first().cards.first().shape, Tv.safeX) }
                 }
-                state.loading || waits -> TvWaiting(waits) { TvShelvesSkeleton("Loading ${page.title}") }
+                state.loading || waits -> TvWaiting(waits) { GridSkeleton("Loading ${page.title}", Tv.safeX) }
                 else -> state.error?.let { TvMessage(it.message, paged::retry) } ?: TvMessage("Nothing here any more.", null)
             }
         }

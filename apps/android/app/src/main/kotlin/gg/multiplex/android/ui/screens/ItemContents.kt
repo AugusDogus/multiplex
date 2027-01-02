@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,8 +51,13 @@ import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.MultiplexTile
+import gg.multiplex.android.ui.primitives.ShelvesSkeleton
+import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.primitives.SkeletonStack
+import gg.multiplex.android.ui.primitives.SkeletonText
+import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.formatClock
-import gg.multiplex.android.ui.primitives.ShelfSkeleton
 import gg.multiplex.android.ui.primitives.TileProgress
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.theme.Multiplex
@@ -117,7 +123,7 @@ internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppView
     val children = details.children
     if (item.type !in HOLDS_ITEMS) return
     if (children == null) {
-        if (details.error == null || waits) item(key = "loading") { ShelfSkeleton("Loading ${item.title}") }
+        if (details.error == null || waits) item(key = "loading") { ContentsSkeleton(item) }
         return
     }
     if (children.isEmpty()) return item(key = "empty") { Gutters { InlineMessage("Nothing in ${item.title} yet.") } }
@@ -134,6 +140,47 @@ internal fun LazyListScope.itemContents(details: ItemDetails, viewModel: AppView
     }
 }
 
+/** What [item] holds, in the shapes it will have, down past the bottom of the window. */
+@Composable
+private fun ContentsSkeleton(item: MediaItem) {
+    val spacing = Multiplex.spacing
+    val label = "Loading ${item.title}"
+    if (item.type == "show") ShelvesSkeleton(label) else Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        // A collection and a playlist say how much they hold at the top of the page.
+        if (item.type != "collection" && item.type != "playlist") SkeletonLine(MaterialTheme.typography.headlineMedium, Modifier.padding(horizontal = spacing.gutter).width(posterWidth()))
+        ContentsRows(item, label)
+    }
+}
+
+@Composable
+private fun ContentsRows(item: MediaItem, label: String) {
+    val spacing = Multiplex.spacing
+    val type = MaterialTheme.typography
+    when (item.type) {
+        "season" -> {
+            val still = Multiplex.viewport.width * STILL_FRACTION
+            SkeletonStack(label, still / MultiplexTokens.Primitive.TileStill.ratio, Modifier.padding(horizontal = spacing.gutter), spacing.half + spacing.quarter) {
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing.half), verticalAlignment = Alignment.CenterVertically) {
+                    Skeleton(Modifier.width(still).aspectRatio(MultiplexTokens.Primitive.TileStill.ratio))
+                    SkeletonText(type.bodyLarge, type.bodySmall)
+                }
+            }
+        }
+        "album", "playlist" -> SkeletonStack(label, MenuTarget, Modifier.padding(horizontal = spacing.gutter), spacing.half) {
+            Row(Modifier.heightIn(min = MenuTarget), Arrangement.spacedBy(spacing.half), Alignment.CenterVertically) {
+                if (item.type == "playlist") Skeleton(Modifier.width(RowArt).aspectRatio(MultiplexTokens.Primitive.TilePoster.ratio))
+                SkeletonText(type.bodyLarge, type.bodySmall.takeIf { item.type == "playlist" })
+            }
+        }
+        else -> {
+            val width = gridTileWidth()
+            SkeletonStack(label, width / MultiplexTokens.Primitive.TilePoster.ratio, Modifier.padding(horizontal = spacing.gutter), spacing.gutter) {
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) { repeat(contentColumns(width)) { TileSkeleton(width, aspectForType(if (item.type == "artist") "album" else "movie")) } }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Seasons(seasons: List<MediaItem>) {
     val nav = LocalNavigator.current
@@ -142,7 +189,7 @@ private fun Seasons(seasons: List<MediaItem>) {
     val width = posterWidth()
     Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
         ContentsHeading("Seasons")
-        LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter), horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {
+        LazyRow(contentPadding = PaddingValues(horizontal = spacing.gutter, vertical = spacing.quarter), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
             items(seasons, key = { it.ratingKey }) { season ->
                 val leaves = season.leafCount?.takeIf { it > 0 }
                 MultiplexTile(
@@ -241,7 +288,7 @@ private fun LazyListScope.posters(title: String?, children: List<MediaItem>, vie
         val server = LocalServer.current
         val spacing = Multiplex.spacing
         val width = gridTileWidth()
-        val columns = if (Multiplex.viewport.isExpanded) ((Multiplex.viewport.width * WIDE_CONTENT_FRACTION) / (width + spacing.half)).toInt().coerceAtLeast(2) else ((Multiplex.viewport.width - spacing.gutter) / (width + spacing.half)).toInt().coerceAtLeast(2)
+        val columns = contentColumns(width)
         Titled(title) {
             Column(Modifier.padding(horizontal = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
                 children.chunked(columns).forEach { row ->
@@ -256,6 +303,14 @@ private fun LazyListScope.posters(title: String?, children: List<MediaItem>, vie
 
 /** The page's share of a wide screen, beside the rail and inside the gutters. */
 private const val WIDE_CONTENT_FRACTION = 0.88f
+
+/** How many tiles of [width] a page has next to each other. */
+@Composable
+private fun contentColumns(width: Dp): Int {
+    val viewport = Multiplex.viewport
+    val room = if (viewport.isExpanded) viewport.width * WIDE_CONTENT_FRACTION else viewport.width - Multiplex.spacing.gutter
+    return (room / (width + Multiplex.spacing.half)).toInt().coerceAtLeast(2)
+}
 
 /** An album's tracks or a playlist's titles, in order. A tap plays from there on. */
 private fun LazyListScope.rows(title: String?, children: List<MediaItem>, viewModel: AppViewModel, numbered: Boolean, showArt: Boolean) {

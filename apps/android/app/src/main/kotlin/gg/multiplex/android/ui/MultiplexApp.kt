@@ -59,12 +59,12 @@ import gg.multiplex.android.ui.primitives.MultiplexNotice
 import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
 import gg.multiplex.android.ui.screens.ErrorScreen
-import gg.multiplex.android.ui.screens.LoadingScreen
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.screens.OfflineLibrary
 import gg.multiplex.android.ui.screens.ReachScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.reach.Reaching
 
 /** What the bottom chrome on screen covers, in px and with system insets, so a notice floats right above it. */
 internal class BottomChrome {
@@ -142,8 +142,10 @@ const val OFFLINE = "Offline, waiting to reconnect"
 @Composable
 private fun Screens(viewModel: AppViewModel) {
     val phase by viewModel.phase.collectAsStateWithLifecycle()
+    // Where the viewer gets while the server has not answered.
+    val waiting = rememberNavigator(viewModel)
     when (val p = phase) {
-        Phase.Starting -> LoadingScreen("Starting Multiplex")
+        Phase.Starting -> WaitingShell(viewModel, waiting, "Starting Multiplex")
         is Phase.SignIn -> SignInScreen(
             p.step,
             onStart = viewModel::startLink,
@@ -152,9 +154,9 @@ private fun Screens(viewModel: AppViewModel) {
             onCancel = viewModel::cancelLink,
         )
         is Phase.Failed -> ErrorScreen(p.error, onRetry = viewModel::signInAgain)
-        is Phase.Reaching -> ReachServer(viewModel, p)
+        is Phase.Reaching -> ReachServer(viewModel, p, waiting)
         // Everything under the shell belongs to one profile and one selected server.
-        is Phase.Ready -> key(p.home.scope) { ServerScope(viewModel, p.home.server) { Shell(viewModel, p.home) } }
+        is Phase.Ready -> key(p.home.scope) { ServerScope(viewModel, p.home.server) { Shell(viewModel, p.home, waiting) } }
     }
 }
 
@@ -181,7 +183,7 @@ internal fun PictureScope(viewModel: AppViewModel, content: @Composable () -> Un
 }
 
 @Composable
-private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
+private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiting: Navigator) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
     var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
@@ -194,6 +196,7 @@ private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
         onDispose { chrome.saysUnreachable = false }
     }
     if (!offline) {
+        if (!reaching.state.hasCard) return WaitingShell(viewModel, waiting, reaching.state.connecting, reaching.state.server, reaching.profile)
         ReachScreen(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
         return
     }

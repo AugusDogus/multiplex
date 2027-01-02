@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,13 +39,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.BuildConfig
+import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.playback.PlaybackDefaults
 import gg.multiplex.core.playback.PlaybackSetting
 
+const val SETTINGS = "Settings"
 const val PLAYBACK = "Playback"
 const val ABOUT = "About Multiplex"
 const val PLAYBACK_NOTE = "For this device only. What you pick in the player is used for that video instead."
@@ -53,11 +58,47 @@ const val SOURCE_URL = "https://github.com/AugusDogus/multiplex"
 const val PLEX_TERMS_URL = "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/"
 const val PLEX_PRIVACY_URL = "https://www.plex.tv/about/privacy-legal/"
 
+/** Plex's own pages for what this app does not manage. */
+private const val PLEX_PASS_URL = "https://clients.plex.tv/subscription"
+private const val PLANS_URL = "https://www.plex.tv/plans/"
+private const val ACCOUNT_URL = "https://app.plex.tv/desktop/#!/settings/account"
+private const val BILLING_URL = "https://clients.plex.tv/users/payments"
+
 val VERSION = "Version ${BuildConfig.VERSION_NAME}"
+
+/** Settings, or the page opened from it. [user] is null until somebody is known to be signed in. */
+@Composable
+internal fun SettingScreen(page: Page.Setting, user: PlexUser?, viewModel: AppViewModel) = when (page) {
+    Page.Settings -> SettingsPage(user)
+    Page.Playback -> PlaybackPage(viewModel)
+    Page.About -> AboutPage()
+}
+
+/** What can be set on this device, and Plex's own pages for the account. */
+@Composable
+internal fun SettingsPage(user: PlexUser?) {
+    val nav = LocalNavigator.current
+    val uri = LocalUriHandler.current
+    val out = Icons.AutoMirrored.Filled.OpenInNew
+    SettingsColumn {
+        SettingRow(PLAYBACK, "Quality, languages and $AUTO_PLAY", Icons.AutoMirrored.Filled.KeyboardArrowRight) { nav.push(Page.Playback) }
+        SettingRow(ABOUT, VERSION, Icons.AutoMirrored.Filled.KeyboardArrowRight) { nav.push(Page.About) }
+        Text(
+            "Plex",
+            Modifier.padding(start = Multiplex.spacing.gutter, end = Multiplex.spacing.gutter, top = Multiplex.spacing.gutter, bottom = Multiplex.spacing.quarter).semantics { heading() },
+            style = MaterialTheme.typography.titleSmall,
+            color = Multiplex.palette.textSecondary,
+        )
+        user?.email?.let { RowText("Email", it, Modifier.heightIn(min = RowHeight).padding(horizontal = Multiplex.spacing.gutter).wrapContentHeight()) }
+        if (user != null) SettingRow("Plex Pass", user.plexPassLabel, out) { uri.openUri(if (user.hasPlexPass) PLEX_PASS_URL else PLANS_URL) }
+        SettingRow("Plex Account", "plex.tv", out) { uri.openUri(ACCOUNT_URL) }
+        SettingRow("Plex Billing", "plex.tv", out) { uri.openUri(BILLING_URL) }
+    }
+}
 
 /** What every video starts with. */
 @Composable
-internal fun PlaybackPage(viewModel: AppViewModel) {
+private fun PlaybackPage(viewModel: AppViewModel) {
     val defaults by viewModel.playbackDefaults.collectAsStateWithLifecycle()
     val autoPlay by viewModel.autoPlayEnabled.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf<PlaybackSetting?>(null) }
@@ -97,7 +138,7 @@ private fun ChoiceSheet(setting: PlaybackSetting, defaults: PlaybackDefaults, on
 
 /** What this app is, whose it is not, and where it comes from. */
 @Composable
-internal fun AboutPage() {
+private fun AboutPage() {
     val uri = LocalUriHandler.current
     val spacing = Multiplex.spacing
     SettingsColumn {

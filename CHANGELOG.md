@@ -51,7 +51,12 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android TV: the letters beside a library have a dark ground of their own, so they can be read over a light picture.
 - Android TV: All Libraries shows the mosaic of posters of the selected library behind the page, also where the server does not name one. Names and years under posters, and the rows of playlists and albums, can be read over any picture.
 - Android tablets: pressing a title in Continue Watching asks first whether to resume, start over or see its details, as on a phone.
-- Android phones and tablets: signing in, connecting and a server that does not answer at the start are a card with the logo.
+- Android phones and tablets: signing in and a server that does not answer at the start are a card with the logo.
+- Android phones, tablets and TV: the app opens in its own frame at once, with Home still filling in, instead of a card that says it connects. A tab, Settings or a search you open meanwhile stays open once the server is there.
+- Android phones, tablets and TV: before you type, Search shows your last five searches and categories with pictures from your film and show libraries. The searches stay on this device, apart for each profile, and signing out removes them. On phones and tablets the keyboard waits until you press the field, or the Search tab once more.
+- Android phones and tablets: the name of the open library is large, with its tabs as plain words below it and a line that slides to the open one. The name makes room when you scroll, and the tabs stay. Android TV shows the name before the tabs.
+- Android phones, tablets and TV: placeholders fill the whole screen while a page loads, in the size and place of what comes, so nothing moves.
+- Android phones and tablets: the account drawer is short. Profiles and servers have a list of their own in it, and a new Settings page has Playback, About Multiplex, your e-mail address, Plex Pass, Plex Account and Plex Billing. On Android TV the servers are behind one row.
 - Android phones and TV: a page that has nothing to show while your server does not answer says so in its middle, with Try Again.
 - Android phones and TV: the button for the people in a room is right before the settings in the player.
 - Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,11 +49,14 @@ import gg.multiplex.android.Opening
 import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.ChannelLogo
+import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.SkeletonStack
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
@@ -103,11 +108,51 @@ internal fun LiveTvScreen(viewModel: AppViewModel) {
         }
     }
     val loaded = rememberGuide(server, now) { viewModel.liveTv(server) }
-    val skeleton = @Composable { Box(Modifier.fillMaxSize().padding(screenPadding())) { Skeleton(Modifier.fillMaxWidth().height(Multiplex.viewport.height / 3)) } }
+    val skeleton = @Composable { GuideSkeleton("Loading the guide") }
     when (val g = loaded) {
         Guide.Loading -> skeleton()
         Guide.None -> if (isServerAway()) AwayPage(skeleton) else Message("${server.name} has no Live TV tuner or DVR set up.")
         is Guide.Ready -> GuideGrid(g.tv, now, viewModel)
+    }
+}
+
+/** How large the parts of the guide are. */
+private class GuideSize(val channelWidth: Dp, val slotWidth: Dp, val logoHeight: Dp, val rowHeight: Dp, val headerHeight: Dp)
+
+@Composable
+private fun guideSize(): GuideSize {
+    val spacing = Multiplex.spacing
+    val viewport = Multiplex.viewport
+    val channelColumn = viewport.width * (MultiplexTokens.Primitive.EpgChannelColumnPct / 100f)
+    val names = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.toDp() } * PHONE_NAME_LINES
+    val row = viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
+    val logoHeight = if (viewport.isExpanded) row - spacing.half else spacing.gutter * 2
+    return GuideSize(
+        channelWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_CHANNELS,
+        slotWidth = channelColumn * (if (viewport.isExpanded) 1f else PHONE_HOUR) / SLOTS_PER_HOUR,
+        logoHeight = logoHeight,
+        rowHeight = maxOf(row, if (viewport.isExpanded) names else logoHeight + names),
+        headerHeight = spacing.gutter * 2,
+    )
+}
+
+/** How many half hours the programs of the skeleton last, over and over. */
+private val SKELETON_SLOTS = listOf(2, 1, 3, 2)
+
+/** Channels and programs in the places they will have, down past the bottom of the window. */
+@Composable
+private fun GuideSkeleton(label: String) {
+    val spacing = Multiplex.spacing
+    val size = guideSize()
+    Box(Modifier.fillMaxSize().padding(start = spacing.gutter, end = spacing.gutter, top = LocalChromePadding.current.calculateTopPadding() + size.headerHeight)) {
+        SkeletonStack(label, size.rowHeight) { first ->
+            Row(Modifier.height(size.rowHeight).clipToBounds()) {
+                Skeleton(Modifier.width(size.channelWidth).fillMaxHeight().padding(spacing.quarter))
+                Row(Modifier.weight(1f).wrapContentWidth(Alignment.Start, unbounded = true)) {
+                    repeat(SKELETON_SLOTS.size * 2) { Skeleton(Modifier.width(size.slotWidth * SKELETON_SLOTS[(first + it) % SKELETON_SLOTS.size]).fillMaxHeight().padding(spacing.quarter / 2)) }
+                }
+            }
+        }
     }
 }
 
@@ -117,17 +162,10 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     val server = LocalServer.current
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
-    val viewport = Multiplex.viewport
     val slotMinutes = MultiplexTokens.Primitive.EpgSlotMinutes
-    val channelColumn = viewport.width * (MultiplexTokens.Primitive.EpgChannelColumnPct / 100f)
-    val hourWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_HOUR
-    val channelWidth = channelColumn * if (viewport.isExpanded) 1f else PHONE_CHANNELS
-    val slotWidth = hourWidth / SLOTS_PER_HOUR
-    val names = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.toDp() } * PHONE_NAME_LINES
-    val row = viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
-    val logoHeight = if (viewport.isExpanded) row - spacing.half else spacing.gutter * 2
-    val rowHeight = maxOf(row, if (viewport.isExpanded) names else logoHeight + names)
-    val headerHeight = spacing.gutter * 2
+    val size = guideSize()
+    val (channelWidth, slotWidth) = size.channelWidth to size.slotWidth
+    val (rowHeight, headerHeight) = size.rowHeight to size.headerHeight
     val slots = ((tv.windowEndMs - tv.windowStartMs) / (slotMinutes * 60_000L)).toInt()
     val cells = remember(tv) { EpgGrid.layout(tv.guide, tv.windowStartMs, tv.windowEndMs, slotMinutes) }
     val opening by viewModel.opening.collectAsStateWithLifecycle()
@@ -137,11 +175,13 @@ private fun GuideGrid(tv: LiveTv, now: Long, viewModel: AppViewModel) {
     val nowOffset: Dp = slotWidth * ((now - tv.windowStartMs).toFloat() / (slotMinutes * 60_000f))
     val edge = palette.surface4
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding())) {
+    val scroll = rememberScrollState()
+    TitleFollows(scroll) { scroll.value }
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(screenPadding())) {
         Row(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(palette.surface1).border(1.dp, edge, Multiplex.sheetShape)) {
             Column(Modifier.width(channelWidth)) {
                 Box(Modifier.fillMaxWidth().height(headerHeight), contentAlignment = Alignment.Center) { NowPill(clock.format(Date(now))) }
-                channels.forEach { ChannelCell(it, channelWidth, logoHeight, rowHeight) }
+                channels.forEach { ChannelCell(it, channelWidth, size.logoHeight, rowHeight) }
             }
             Box(Modifier.width(1.dp).height(headerHeight + rowHeight * channels.size).background(edge))
             // One scroller for the hours, the programs and the line, so they can never drift apart.

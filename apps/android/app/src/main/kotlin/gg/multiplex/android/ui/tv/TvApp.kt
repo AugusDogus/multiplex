@@ -56,6 +56,7 @@ import gg.multiplex.android.ui.rememberPageReach
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
@@ -67,10 +68,12 @@ internal fun TvApp(viewModel: AppViewModel) {
     // The picker follows signing in, never an ordinary launch, and goes once someone is chosen.
     var askWho by rememberSaveable { mutableStateOf(false) }
     var askedAs by rememberSaveable { mutableStateOf<String?>(null) }
+    // Where the viewer gets while the server has not answered.
+    val waiting = remember { TvNavigator(viewModel) }
     CompositionLocalProvider(LocalPhotoOrigin provides viewModel.photoOrigin) {
         PictureScope(viewModel) { Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             when (val p = phase) {
-                Phase.Starting -> TvConnecting("Starting Multiplex")
+                Phase.Starting -> TvWaitingShell(viewModel, waiting, "Starting Multiplex", user = null)
                 is Phase.SignIn -> {
                     LaunchedEffect(Unit) {
                         askWho = true
@@ -79,12 +82,12 @@ internal fun TvApp(viewModel: AppViewModel) {
                     TvSignIn(p.step, viewModel::startLink)
                 }
                 is Phase.Failed -> TvFailed(p.error, onRetry = viewModel::signInAgain)
-                is Phase.Reaching -> TvReachServer(viewModel, p)
+                is Phase.Reaching -> TvReachServer(viewModel, p, waiting)
                 // Everything under the shell belongs to one profile and one selected server.
                 is Phase.Ready -> key(p.home.scope) {
                     val asking = asksWho(askWho, askedAs, p.home.session.user.uuid)
                     LaunchedEffect(asking) { if (asking) askedAs = p.home.session.user.uuid else askWho = false }
-                    TvShell(viewModel, p.home, asking) { askWho = false }
+                    TvShell(viewModel, p.home, waiting, asking) { askWho = false }
                 }
             }
             TvNotices(viewModel, Modifier.align(Alignment.BottomStart))
@@ -96,7 +99,7 @@ internal fun TvApp(viewModel: AppViewModel) {
 internal fun asksWho(signedIn: Boolean, askedAs: String?, current: String): Boolean = signedIn && (askedAs == null || askedAs == current)
 
 @Composable
-private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
+private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiting: TvNavigator) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
     var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
@@ -105,6 +108,7 @@ private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching) {
     HoldReaching(viewModel, offline || choosing)
     val nav = remember { TvNavigator(viewModel) }
     if (!offline) {
+        if (!reaching.state.hasCard) return TvWaitingShell(viewModel, waiting, reaching.state.connecting, reaching.profile)
         TvReach(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
         return
     }
@@ -150,8 +154,8 @@ private fun TvNotices(viewModel: AppViewModel, modifier: Modifier) {
 }
 
 @Composable
-private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnswered: () -> Unit) {
-    val nav = remember { TvNavigator(viewModel) }
+private fun TvShell(viewModel: AppViewModel, home: Home, waited: TvNavigator, askWho: Boolean, onAnswered: () -> Unit) {
+    val nav = remember { TvNavigator(viewModel).apply { takeOver(waited) } }
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
@@ -238,7 +242,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
 
     if (choosing) {
         val asked = remember { TvFocus() }
-        if (people == null) TvConnecting("Finding who watches here") else TvProfilePicker(people, home.session.user.uuid, asked, active = top == null) { user ->
+        if (people == null) WaitingPage(viewModel, nav, "Finding who watches here", home.session.user, hasPanel = top != null) else TvProfilePicker(people, home.session.user.uuid, asked, active = top == null) { user ->
             when {
                 user.uuid == home.session.user.uuid -> onAnswered()
                 user.pinProtected -> nav.openPanel(TvPanel.ProfilePin(user))
@@ -258,28 +262,7 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
                 nav.select(TvPage.Downloads)
             }
             val away = rememberTvAway(viewModel, reach, hasDownloads, onChoose = { choosingServer = true }, openDownloads)
-            ModalNavigationDrawer(
-                drawerContent = {
-                    TvMenu(
-                        items,
-                        nav.root,
-                        home.session.user,
-                        nowPlaying = active?.nowPlaying?.takeIf { it.track == MediaTrack.Audio }?.title,
-                        open = nav.menuOpen,
-                        active = layer == TvLayer.Menu,
-                        nav.menuFocus,
-                        onSelect = nav::select,
-                        onProfile = { nav.openPanel(TvPanel.Account) },
-                        onNowPlaying = {
-                            nav.closeMenu()
-                            nav.musicOpen = true
-                        },
-                        onClose = nav::closeMenu,
-                    )
-                },
-                drawerState = rememberDrawerState(DrawerValue.Closed),
-                scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
-            ) {
+            TvMenuFrame(nav, items, home.session.user, active?.nowPlaying?.takeIf { it.track == MediaTrack.Audio }?.title, isActive = layer == TvLayer.Menu) {
                 CompositionLocalProvider(LocalStage provides { stage = it }, LocalTvAway provides away) { PageReachScope(reach) {
                     CurrentPage(viewModel, home, nav, layer == TvLayer.Page && !choosingServer)
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
@@ -305,6 +288,60 @@ private fun TvShell(viewModel: AppViewModel, home: Home, askWho: Boolean, onAnsw
         TvPanelHost(top, home, viewModel, nav, layer == TvLayer.Panel)
     }
     lightbox?.let { TvPhotoViewer(it, viewModel) }
+}
+
+/** The rail, and the menu over the page while it is open. */
+@Composable
+private fun TvMenuFrame(nav: TvNavigator, items: List<MenuItem>, user: PlexUser?, nowPlaying: String?, isActive: Boolean, page: @Composable () -> Unit) = ModalNavigationDrawer(
+    drawerContent = {
+        TvMenu(
+            items,
+            nav.root,
+            user,
+            nowPlaying,
+            open = nav.menuOpen,
+            active = isActive,
+            nav.menuFocus,
+            onSelect = nav::select,
+            onProfile = { nav.openPanel(TvPanel.Account) },
+            onNowPlaying = {
+                nav.closeMenu()
+                nav.musicOpen = true
+            },
+            onClose = nav::closeMenu,
+        )
+    },
+    drawerState = rememberDrawerState(DrawerValue.Closed),
+    scrimBrush = SolidColor(Multiplex.palette.canvas.copy(alpha = MultiplexTokens.Primitive.SheetScrimOpacity)),
+    content = page,
+)
+
+/**
+ * The app while its server has not answered: the same rail beside the skeleton of whichever page is
+ * open. The menu and settings work already, and stay as they are once it answers.
+ */
+@Composable
+private fun TvWaitingShell(viewModel: AppViewModel, nav: TvNavigator, label: String, user: PlexUser?) {
+    val panel = nav.panels.lastOrNull()
+    BackHandler(enabled = panel == null && nav.back() != BackStep.Exit) { nav.run(nav.back()) }
+    WaitingPage(viewModel, nav, label, user, hasPanel = panel != null)
+    if (panel != null) {
+        BackHandler(onBack = nav::popPanel)
+        TvPanelHost(panel, home = null, viewModel, nav, active = true)
+    }
+}
+
+@Composable
+private fun WaitingPage(viewModel: AppViewModel, nav: TvNavigator, label: String, user: PlexUser?, hasPanel: Boolean) {
+    val isActive = !hasPanel && !nav.menuOpen
+    TvMenuFrame(nav, remember { menuItems(null, emptyList(), emptyList()) }, user, nowPlaying = null, isActive = !hasPanel && nav.menuOpen) {
+        when (val page = nav.page) {
+            TvPage.Search -> TvSearchPage(home = null, viewModel, nav, isActive)
+            TvPage.AllLibraries -> TvAllLibrariesPage(viewModel, nav, isActive)
+            TvPage.Downloads -> TvDownloadsPage(home = null, viewModel, nav, isActive)
+            else -> TvShelfPage(nav.focus(page), isActive, shelves = null, nav, viewModel, label = label, lead = CardShape.Still)
+        }
+    }
 }
 
 /** Time for a tuned channel to reach the player before the wait counts as over. */

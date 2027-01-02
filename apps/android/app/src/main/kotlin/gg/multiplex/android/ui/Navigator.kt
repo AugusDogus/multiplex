@@ -1,11 +1,15 @@
 package gg.multiplex.android.ui
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +24,9 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.screens.ABOUT
+import gg.multiplex.android.ui.screens.PLAYBACK
+import gg.multiplex.android.ui.screens.SETTINGS
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.LibraryClient
@@ -58,12 +65,24 @@ internal sealed interface Page {
         override val key = "lobby"
     }
 
-    data object Playback : Page {
-        override val key = "playback"
+    /** Settings and the pages behind it, which need no server. */
+    sealed interface Setting : Page {
+        val title: String
     }
 
-    data object About : Page {
+    data object Settings : Setting {
+        override val key = "settings"
+        override val title = SETTINGS
+    }
+
+    data object Playback : Setting {
+        override val key = "playback"
+        override val title = PLAYBACK
+    }
+
+    data object About : Setting {
         override val key = "about"
+        override val title = ABOUT
     }
 }
 
@@ -90,6 +109,13 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     var switcherOpen by mutableStateOf(false)
     var musicOpen by mutableStateOf(false)
 
+    /** What is typed into Search. */
+    val words = TextFieldState()
+
+    /** Counts presses of the tab that is open already, which Search answers with its keyboard. */
+    var presses by mutableIntStateOf(0)
+        private set
+
     /** The library picked since launch; until then the Library tab reopens the last one used. */
     var library by mutableStateOf<LibrarySource?>(null)
         private set
@@ -102,8 +128,12 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
 
     val page: Page? get() = pages.lastOrNull()
 
+    /** Whether the Library tab itself is on screen, whose bar is its own. */
+    val showsLibrary: Boolean get() = page == null && destination == Destination.Library
+
     /** Goes to [next], leaving any page open over the current destination. */
     fun select(next: Destination) {
+        if (next == destination && pages.isEmpty()) presses++
         pages = emptyList()
         destination = next
     }
@@ -116,6 +146,21 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     fun back() {
         pages = pages.dropLast(1)
     }
+
+    /** Goes on from where the viewer got while [waiting] for the server, which then starts over. */
+    fun takeOver(waiting: Navigator) {
+        if (waiting.isUntouched) return
+        destination = waiting.destination
+        pages = waiting.pages
+        youOpen = waiting.youOpen
+        words.setTextAndPlaceCursorAtEnd(waiting.words.text.toString())
+        waiting.destination = Destination.Home
+        waiting.pages = emptyList()
+        waiting.youOpen = false
+        waiting.words.clearText()
+    }
+
+    private val isUntouched: Boolean get() = destination == Destination.Home && pages.isEmpty() && !youOpen && words.text.isEmpty()
 
     fun closeSheets() {
         sheet = null
@@ -158,11 +203,12 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     }
 
     companion object {
-        /** Survives a recreated activity: the tab, the player, and the room already entered. */
+        /** Survives a recreated activity: the tab, the player, the room already entered, and the words searched for. */
         fun saver(viewModel: AppViewModel): Saver<Navigator, Any> = listSaver(
-            save = { listOf(it.destination.name, it.playerOpen, it.enteredRoom) },
-            restore = { (destination, player, room) ->
+            save = { listOf(it.destination.name, it.playerOpen, it.enteredRoom, it.words.text.toString()) },
+            restore = { (destination, player, room, typed) ->
                 Navigator(viewModel, Destination.entries.firstOrNull { it.name == destination } ?: Destination.Home, player == true, room as? String)
+                    .apply { words.setTextAndPlaceCursorAtEnd(typed as? String ?: "") }
             },
         )
     }

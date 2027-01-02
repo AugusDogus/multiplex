@@ -1,5 +1,6 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,31 +20,40 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,20 +65,36 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.CATEGORIES_SHOWN
+import gg.multiplex.android.Home
+import gg.multiplex.android.LibrarySource
+import gg.multiplex.android.Remote
 import gg.multiplex.android.SearchState
+import gg.multiplex.android.ServerShelf
+import gg.multiplex.android.browsedCategories
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.LocalReturns
+import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.primitives.SkeletonStack
+import gg.multiplex.android.ui.primitives.SkeletonText
+import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.skeletonLabel
+import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.PersonHit
 import gg.multiplex.core.media.SearchGroup
 import gg.multiplex.core.media.SearchHit
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.flow.drop
 
 /** Tile shape for any Plex type. */
 fun aspectForType(type: String): MultiplexAspect = when (type) {
@@ -82,57 +108,37 @@ private val HitArt = 40.dp
 private val HitHeight = 64.dp
 private const val SERVER_FRACTION = 0.3f
 
-/** Search across every connected server. Each result says what it is and which server has it. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * Search across every connected server. Each result says what it is and which server has it. Before
+ * anything is typed there is what was searched for last, and the categories of [home]'s libraries.
+ */
 @Composable
-internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Unit = {}) {
+internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composable () -> Unit = {}) {
     val nav = LocalNavigator.current
-    var query by rememberSaveable { mutableStateOf("") }
     val state by viewModel.search.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val palette = Multiplex.palette
     val spacing = Multiplex.spacing
-    // Coming back to results from one of them keeps the keyboard away.
-    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
+    val words = nav.words
+    val query = words.text.toString()
+    LaunchedEffect(words) {
+        // The results went with the app, and the words outlived it.
+        if (viewModel.search.value == SearchState.Idle) viewModel.search(words.text.toString())
+        snapshotFlow { words.text.toString() }.drop(1).collect(viewModel::search)
+    }
+    // Pressing the tab once more is asking to type.
+    LaunchedEffect(nav) { snapshotFlow { nav.presses }.drop(1).collect { focus.requestFocus(); keyboard?.show() } }
+    val done: () -> Unit = {
+        viewModel.rememberSearch(query)
+        keyboard?.hide()
+    }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = {
-                query = it
-                viewModel.search(it)
-            },
-            singleLine = true,
-            shape = CircleShape,
-            placeholder = { Text("Search", maxLines = 1) },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = {
-                        query = ""
-                        viewModel.clearSearch()
-                        focus.requestFocus()
-                    }) { Icon(Icons.Default.Close, "Clear search") }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = palette.accent,
-                unfocusedBorderColor = palette.surface4,
-                cursorColor = palette.accent,
-                focusedTextColor = palette.textPrimary,
-                unfocusedTextColor = palette.textPrimary,
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus),
-        )
+        SearchField(words, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus))
         notice()
         when (val s = state) {
-            SearchState.Idle -> Gutters { InlineMessage("Find movies, shows, episodes, music and people on every server you can reach.") }
-            is SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(spacing.gutter), contentAlignment = Alignment.Center) {
-                LoadingIndicator(Modifier.semantics { contentDescription = "Searching" })
-            }
+            SearchState.Idle -> BeforeSearch(viewModel, home) { words.setTextAndPlaceCursorAtEnd(it); keyboard?.hide() }
+            is SearchState.Searching -> ResultsSkeleton()
             is SearchState.Failed -> if (isSaid(s.error)) ResultsSkeleton() else Gutters { InlineMessage(s.error, onRetry = { viewModel.search(s.query) }) }
             is SearchState.Results -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomClearance())) {
                 if (s.results.isEmpty) item(key = "none") { Gutters { InlineMessage("No results for “${s.query}”") } }
@@ -142,7 +148,7 @@ internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Uni
                     items(group.hits, key = { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) { hit ->
                         ServerScope(viewModel, hit.server) {
                             Hit(hit) {
-                                keyboard?.hide()
+                                done()
                                 nav.open(hit.server, hit.item, group.hits.filter { it.server == hit.server }.map { it.item })
                             }
                         }
@@ -153,7 +159,7 @@ internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Uni
                 items(s.results.people, key = { "${it.server.machineIdentifier}/${it.path}" }) { person ->
                     ServerScope(viewModel, person.server) {
                         PersonRow(person) {
-                            keyboard?.hide()
+                            done()
                             nav.push(person.id?.let { Page.Person(person.server, it, person.name, person.thumb) } ?: Page.Grid(person.server, person.name, person.path))
                         }
                     }
@@ -167,26 +173,188 @@ internal fun SearchScreen(viewModel: AppViewModel, notice: @Composable () -> Uni
     }
 }
 
-/** Results in the place of those that wait for the server. */
 @Composable
-private fun ResultsSkeleton() {
+private fun SearchField(words: TextFieldState, onDone: () -> Unit, modifier: Modifier) {
+    val palette = Multiplex.palette
+    OutlinedTextField(
+        words,
+        modifier.fillMaxWidth(),
+        placeholder = { Text("Search", maxLines = 1) },
+        leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = if (words.text.isEmpty()) null else ({ IconButton(onClick = words::clearText) { Icon(Icons.Default.Close, "Clear search") } }),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        onKeyboardAction = { onDone() },
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = CircleShape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = palette.surface2,
+            unfocusedContainerColor = palette.surface2,
+            focusedBorderColor = palette.textTertiary,
+            unfocusedBorderColor = Color.Transparent,
+            cursorColor = palette.accent,
+            focusedTextColor = palette.textPrimary,
+            unfocusedTextColor = palette.textPrimary,
+            focusedPlaceholderColor = palette.textSecondary,
+            unfocusedPlaceholderColor = palette.textSecondary,
+            focusedLeadingIconColor = palette.textSecondary,
+            unfocusedLeadingIconColor = palette.textSecondary,
+            focusedTrailingIconColor = palette.textSecondary,
+            unfocusedTrailingIconColor = palette.textSecondary,
+        ),
+    )
+}
+
+/** What there is to see before anything is typed: the last searches, then categories to look through. */
+@Composable
+private fun BeforeSearch(viewModel: AppViewModel, home: Home?, onSearch: (String) -> Unit) {
+    val recent by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
+    val libraries = remember(home?.server, shelves, pins) { home?.let { LibrarySource.browsed(it.server, ServerShelf.libraries(shelves), pins.sources) } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = bottomClearance())) {
+        if (recent.isNotEmpty()) RecentSearches(recent, onSearch, viewModel::forgetSearch, viewModel::forgetSearches)
+        if (libraries == null) {
+            SectionHeading(BROWSE)
+            SkeletonLine(MaterialTheme.typography.titleSmall, Modifier.padding(start = Multiplex.spacing.gutter, bottom = Multiplex.spacing.half).width(posterWidth() / 2))
+            CategorySkeleton("Loading categories")
+        } else {
+            Browse(libraries, viewModel)
+        }
+    }
+}
+
+internal const val RECENT = "Recent"
+internal const val BROWSE = "Browse"
+
+@Composable
+private fun SectionHeading(title: String, trailing: @Composable () -> Unit = {}) {
     val spacing = Multiplex.spacing
-    val said = skeletonLabel("Searching")
-    Column(Modifier.fillMaxWidth().padding(horizontal = spacing.gutter).clearAndSetSemantics { contentDescription = said }) {
-        repeat(SKELETON_RESULTS) {
-            Row(Modifier.fillMaxWidth().heightIn(min = HitHeight).padding(vertical = spacing.quarter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {
-                Skeleton(Modifier.width(HitArt).aspectRatio(MultiplexTokens.Primitive.TilePoster.ratio))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
-                    Skeleton(Modifier.fillMaxWidth(TITLE_LINE).height(spacing.half + spacing.quarter))
-                    Skeleton(Modifier.fillMaxWidth(TITLE_LINE / 2).height(spacing.half + spacing.quarter))
-                }
+    Row(Modifier.fillMaxWidth().heightIn(min = MenuTarget).padding(start = spacing.gutter, end = spacing.half), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
+        trailing()
+    }
+}
+
+@Composable
+internal fun RecentSearches(recent: List<String>, onSearch: (String) -> Unit, onForget: (String) -> Unit, onClear: () -> Unit) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Column(Modifier.padding(bottom = spacing.half)) {
+        SectionHeading(RECENT) {
+            TextButton(onClear, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary), contentPadding = PaddingValues(horizontal = spacing.half)) { Text("Clear") }
+        }
+        recent.forEach { words ->
+            Row(
+                Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Search again") { onSearch(words) }.padding(start = spacing.gutter, end = (spacing.gutter - CrossMargin).coerceAtLeast(0.dp)),
+                Arrangement.spacedBy(spacing.half + spacing.quarter),
+                Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.History, null, Modifier.size(RowGlyph), tint = palette.textSecondary)
+                Text(words, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = { onForget(words) }) { Icon(Icons.Default.Close, "Remove $words", Modifier.size(RowGlyph), tint = palette.textSecondary) }
             }
         }
     }
 }
 
-private const val SKELETON_RESULTS = 4
-private const val TITLE_LINE = 0.6f
+private val RowGlyph = 20.dp
+
+/** Between the edge of the button that removes a search and its cross, which stands on the gutter. */
+private val CrossMargin = (MenuTarget - RowGlyph) / 2
+
+/** A few categories of each library. One that has none, or cannot say, is left out. */
+@Composable
+private fun Browse(libraries: List<LibrarySource.OnServer>, viewModel: AppViewModel) {
+    val spacing = Multiplex.spacing
+    val returns = LocalReturns.current
+    val loaded = libraries.map { source ->
+        LaunchedEffect(source.ref, returns) { viewModel.catalog.loadCategories(source) }
+        source to remember(source.ref) { viewModel.catalog.categories(source) }.collectAsStateWithLifecycle().value
+    }.filter { (_, categories) -> categories is Remote.Loading || categories is Remote.Idle || (categories is Remote.Loaded && categories.value.isNotEmpty()) }
+    if (loaded.isEmpty()) return
+    SectionHeading(BROWSE)
+    Column(verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
+        loaded.forEach { (source, categories) ->
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+                Text(source.title, Modifier.padding(horizontal = spacing.gutter).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (categories is Remote.Loaded) CategoryTiles(source, browsedCategories(categories.value), viewModel) else CategorySkeleton("Loading ${source.title}", CATEGORIES_SHOWN)
+            }
+        }
+    }
+}
+
+/** Two across on a phone, and a whole line of them where there is room. */
+@Composable
+private fun categoryColumns(): Int = Multiplex.viewport.run { if (width < ROOMY) 2 else if (width < WIDE) CATEGORIES_SHOWN / 2 else CATEGORIES_SHOWN }
+
+private val ROOMY = 600.dp
+private val WIDE = 1000.dp
+
+@Composable
+private fun <T> TileLines(tiles: List<T>, modifier: Modifier = Modifier, tile: @Composable (T, Modifier) -> Unit) {
+    val columns = categoryColumns()
+    val gap = Multiplex.spacing.half
+    Column(modifier.padding(horizontal = Multiplex.spacing.gutter), verticalArrangement = Arrangement.spacedBy(gap)) {
+        tiles.chunked(columns).forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                line.forEach { tile(it, Modifier.weight(1f).aspectRatio(MultiplexTokens.Primitive.TileStill.ratio)) }
+                repeat(columns - line.size) { Box(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** Without a [count] the tiles run past the bottom of the window. */
+@Composable
+private fun CategorySkeleton(label: String, count: Int? = null) {
+    val columns = categoryColumns()
+    val said = skeletonLabel(label)
+    val tiles = count ?: tilesPastEdge(columns, Multiplex.viewport.width / columns, MultiplexTokens.Primitive.TileStill)
+    TileLines(List(tiles) { it }, Modifier.clearAndSetSemantics { contentDescription = said }) { _, modifier -> Skeleton(modifier) }
+}
+
+@Composable
+private fun CategoryTiles(source: LibrarySource.OnServer, categories: List<LibraryCategory>, viewModel: AppViewModel) {
+    val nav = LocalNavigator.current
+    TileLines(categories) { category, modifier ->
+        BrowseTile(category, modifier) {
+            viewModel.catalog.library(source.server, source.section).open(category)
+            nav.openLibrary(source)
+        }
+    }
+}
+
+/** Where on a tile the picture starts to go dark under the name, and how dark it gets at the bottom. */
+internal const val FADE_FROM = 0.3f
+internal const val FADE_ALPHA = 0.8f
+
+@Composable
+private fun BrowseTile(category: LibraryCategory, modifier: Modifier, onClick: () -> Unit) {
+    val dark = Multiplex.darkPalette
+    val aspect = MultiplexTokens.Primitive.TileStill
+    val width = Multiplex.viewport.width / categoryColumns()
+    val url = category.thumb?.let { path -> with(LocalDensity.current) { LocalImages.current.url(path, width.toPx(), (width / aspect.ratio).toPx()) } }
+    Box(modifier.clip(Multiplex.tileShape).background(Multiplex.palette.surface3).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.BottomStart) {
+        MultiplexArtwork(url, aspect, contentDescription = null, modifier = Modifier.matchParentSize())
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(FADE_FROM to dark.canvas.copy(alpha = 0f), 1f to dark.canvas.copy(alpha = FADE_ALPHA))))
+        Text(category.title, Modifier.padding(Multiplex.spacing.half), style = MaterialTheme.typography.titleMedium, color = dark.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Results in the place of those that wait for the server. */
+@Composable
+private fun ResultsSkeleton() {
+    val spacing = Multiplex.spacing
+    Column(Modifier.padding(horizontal = spacing.gutter)) {
+        SkeletonLine(MaterialTheme.typography.titleSmall, Modifier.padding(top = spacing.half, bottom = spacing.quarter).width(HitHeight))
+        SkeletonStack("Searching", HitHeight) {
+            Row(Modifier.padding(vertical = spacing.quarter).height(HitHeight), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter)) {
+                Skeleton(Modifier.width(HitArt).aspectRatio(MultiplexTokens.Primitive.TilePoster.ratio))
+                SkeletonText(MaterialTheme.typography.labelLarge, MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
 
 @Composable
 private fun GroupTitle(title: String) {

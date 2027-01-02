@@ -37,6 +37,7 @@ import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.Hub
@@ -104,7 +105,7 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         onDispose {}
     }
     if (rows.isEmpty()) {
-        if (isServerAway()) return AwayPage { Shelves() }
+        if (isServerAway()) return AwayPage { Shelves("Loading ${home.server.name}") }
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
         return
     }
@@ -112,7 +113,7 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         Modifier.fillMaxSize(),
         state = list,
         contentPadding = screenPadding(horizontal = 0.dp),
-        verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter + Multiplex.spacing.half),
+        verticalArrangement = Arrangement.spacedBy(shelfGap),
     ) {
         if (rooms.isNotEmpty()) {
             item(key = "watch-together") {

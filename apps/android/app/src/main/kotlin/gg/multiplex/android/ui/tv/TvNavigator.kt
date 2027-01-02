@@ -1,5 +1,8 @@
 package gg.multiplex.android.ui.tv
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +75,7 @@ internal sealed interface TvPanel {
     data class Info(val server: VerifiedServer, val item: MediaItem) : TvPanel
     data class Room(val id: String, val title: String) : TvPanel
     data object Account : TvPanel
+    data object Servers : TvPanel
     data class ProfilePin(val user: HomeUser) : TvPanel
     data object StartRoom : TvPanel
     data object Invite : TvPanel
@@ -135,6 +139,9 @@ internal class TvNavigator(private val viewModel: AppViewModel) : RoomNavigation
     var awaiting by mutableStateOf<String?>(null)
         private set
 
+    /** What is typed into Search. */
+    val words = TextFieldState()
+
     val page: TvPage get() = pages.last()
     val root: TvPage get() = pages.first()
 
@@ -156,6 +163,18 @@ internal class TvNavigator(private val viewModel: AppViewModel) : RoomNavigation
             BackStep.OpenMenu -> openMenu(byBack = true)
             BackStep.Exit -> Unit
         }
+    }
+
+    /** Goes on from where the viewer got while [waiting] for the server, which then starts over. */
+    fun takeOver(waiting: TvNavigator) {
+        pages = waiting.pages
+        panels = waiting.panels
+        menuOpen = waiting.menuOpen
+        menuByBack = waiting.menuByBack
+        waiting.menuFocus.current?.let(menuFocus::head)
+        words.setTextAndPlaceCursorAtEnd(waiting.words.text.toString())
+        waiting.select(TvPage.Home)
+        waiting.words.clearText()
     }
 
     fun openMenu(byBack: Boolean = false) {

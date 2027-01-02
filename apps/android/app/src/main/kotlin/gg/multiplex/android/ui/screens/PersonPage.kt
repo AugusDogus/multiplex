@@ -1,7 +1,10 @@
 package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,12 +29,12 @@ import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.LocalReturns
+import gg.multiplex.android.ui.primitives.SkeletonLine
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.launch
 
 private val PersonPhoto = 96.dp
-private const val SKELETONS = 9
 
 /** The address of somebody's photo: Plex gives people absolute ones, and older servers paths of their own. */
 @Composable
@@ -50,7 +53,12 @@ internal fun PersonPage(page: Page.Person, viewModel: AppViewModel) {
     val scope = rememberCoroutineScope()
     val width = gridTileWidth()
     val waits = isSaid((found as? Remote.Failed)?.error)
-    PosterGrid {
+    val tiles = gridSkeletonTiles()
+    val skeleton: LazyGridScope.() -> Unit = {
+        fullRow("heading") { Box { SkeletonLine(MaterialTheme.typography.titleLarge, Modifier.width(width)) } }
+        items(tiles) { TileSkeleton(width) }
+    }
+    PosterGrid(isWaiting = found !is Remote.Loaded && (found !is Remote.Failed || waits)) {
         fullRow("person") {
             Row(horizontalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(page.name, personPhoto(page.thumb, PersonPhoto), PersonPhoto)
@@ -58,8 +66,8 @@ internal fun PersonPage(page: Page.Person, viewModel: AppViewModel) {
             }
         }
         when (val titles = found) {
-            Remote.Idle, Remote.Loading -> items(SKELETONS) { TileSkeleton(width) }
-            is Remote.Failed -> if (waits) items(SKELETONS) { TileSkeleton(width) } else fullRow("error") { InlineMessage(titles.error, onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) } }) }
+            Remote.Idle, Remote.Loading -> skeleton()
+            is Remote.Failed -> if (waits) skeleton() else fullRow("error") { InlineMessage(titles.error, onRetry = { scope.launch { viewModel.catalog.loadAppearances(page.server, page.id) } }) }
             is Remote.Loaded -> {
                 if (titles.value.rows.isEmpty()) fullRow("empty") { InlineMessage(nothingWith(page.server.name, page.name)) }
                 titles.value.rows.forEach { (title, items) ->

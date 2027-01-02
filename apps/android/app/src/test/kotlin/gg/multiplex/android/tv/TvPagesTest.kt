@@ -23,7 +23,11 @@ import gg.multiplex.android.ui.screens.WatchlistToggle
 import gg.multiplex.android.ui.screens.canInviteHere
 import gg.multiplex.android.ui.tv.BELOW
 import gg.multiplex.android.ui.tv.BackStep
+import gg.multiplex.android.ui.tv.BrowseGrid
 import gg.multiplex.android.ui.tv.CardShape
+import gg.multiplex.android.ui.tv.Direction
+import gg.multiplex.android.ui.tv.FocusMemory
+import gg.multiplex.android.ui.tv.FocusRow
 import gg.multiplex.android.ui.tv.FocusSpot
 import gg.multiplex.android.ui.tv.GuideLine
 import gg.multiplex.android.ui.tv.NAMES_SCRIM
@@ -43,6 +47,7 @@ import gg.multiplex.android.ui.tv.VIDEO
 import gg.multiplex.android.ui.tv.asksWho
 import gg.multiplex.android.ui.tv.averageOf
 import gg.multiplex.android.ui.tv.backStep
+import gg.multiplex.android.ui.tv.beforeSearch
 import gg.multiplex.android.ui.tv.cardsOf
 import gg.multiplex.android.ui.tv.downloadCards
 import gg.multiplex.android.ui.tv.guideStep
@@ -453,5 +458,17 @@ class TvPagesTest {
 
     private companion object {
         const val HOUR = 3_600_000L
+    }
+
+    @Test
+    fun `before anything is typed, search leads right to the last searches, then to categories three across`() {
+        val source = LibrarySource.OnServer(den, movies, MediaKind.Movies)
+        val categories = (1..8).map { LibraryCategory("/all?genre=$it", "Genre $it") }
+        val rows = beforeSearch(listOf("silo", "heat"), listOf(BrowseGrid(source, categories), BrowseGrid(source.copy(section = anime), null)))
+        assertEquals(listOf(listOf("words:silo", "words:heat", "clear"), categories.take(3).map { it.key }, categories.subList(3, 6).map { it.key }), rows.map { it.items })
+        val memory = FocusMemory().apply { update(listOf(FocusRow("entry", listOf("field"), start = true)) + rows) }
+        memory.touch()
+        assertEquals(FocusSpot(rows[0].key, "words:silo"), memory.next(Direction.Right))
+        assertEquals("nothing to clear", listOf("browse:den/1:0"), beforeSearch(emptyList(), listOf(BrowseGrid(source, categories.take(2)))).map { it.key })
     }
 }

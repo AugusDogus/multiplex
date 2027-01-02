@@ -143,5 +143,5 @@ internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, a
     LaunchedEffect(hasRooms) { if (hasRooms) viewModel.loadFriends() }
     val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting, friends) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting, friends) }
     val unknown = shelves.isEmpty() && isServerAway()
-    TvShelfPage(nav.focus(TvPage.Home), active, shelves.takeUnless { unknown }, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.", isAway = unknown)
+    TvShelfPage(nav.focus(TvPage.Home), active, shelves.takeUnless { unknown }, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.", isAway = unknown, label = "Loading ${home.server.name}", lead = CardShape.Still)
 }

@@ -355,6 +355,16 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
     private val grids = mutableMapOf<Pair<String, String>, PagedItems>()
     private val people = mutableMapOf<Pair<String, String>, MutableStateFlow<Remote<Appearances>>>()
     private val details = mutableMapOf<Pair<String, String>, MutableStateFlow<ItemDetails>>()
+    private val categories = mutableMapOf<LibraryRef, MutableStateFlow<Remote<List<LibraryCategory>>>>()
+
+    private fun browsed(source: LibrarySource.OnServer) = categories.getOrPut(source.ref) { MutableStateFlow(Remote.Idle) }
+
+    /** The categories of [source], for a page that shows nothing else of the library. */
+    fun categories(source: LibrarySource.OnServer): StateFlow<Remote<List<LibraryCategory>>> = browsed(source).asStateFlow()
+
+    suspend fun loadCategories(source: LibrarySource.OnServer) {
+        browsed(source).fill(client) { it.categories(source.server, source.section.key) }
+    }
 
     fun library(server: VerifiedServer, section: Section): LibraryBrowser =
         libraries.getOrPut(LibraryRef(server.machineIdentifier, section.key)) { LibraryBrowser(server, section, client, scope) }

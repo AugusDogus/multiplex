@@ -4,6 +4,7 @@ import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Library
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Section
@@ -108,5 +109,27 @@ class PinnedLibrariesTest {
 
     private companion object {
         val SECTION_TYPES = mapOf(MediaKind.Movies to "movie", MediaKind.Tv to "show", MediaKind.Music to "artist")
+    }
+
+    @Test
+    fun `Search shows the pinned film and show libraries of the open server, or its first three`() {
+        fun on(server: VerifiedServer) = LibrarySource.of(server, listOf("movie", "artist", "show", "show", "movie").mapIndexed { index, type -> Section("$index", type, "$type $index") }, hasLiveTv = true)
+        val den = VerifiedServer("Den", "den", "https://den", "t", local = true, relay = false)
+        val all = on(den.copy(machineIdentifier = "cabin")) + on(den)
+        fun shown(vararg pinned: LibrarySource.OnServer) = LibrarySource.browsed(den, all, pinned.mapNotNull { it.pin }).map { it.title }
+        assertEquals(listOf("movie 0", "show 2", "show 3"), shown())
+        assertEquals(listOf("movie 4", "show 2"), shown(on(den)[4], on(den)[1], on(den)[2]))
+        assertEquals("pins on another server say nothing here", listOf("movie 0", "show 2", "show 3"), shown(all.first()))
+    }
+
+    @Test
+    fun `Search begins with the familiar categories, then follows the server`() {
+        fun shown(vararg titles: String) = browsedCategories(titles.map { LibraryCategory("/all?genre=$it", it) }).map { it.title }
+        assertEquals(
+            listOf("action", "Drama", "Science Fiction", "Mystery", "4-Koma manga", "Air force"),
+            shown("4-Koma manga", "action", "Air force", "Angst", "Drama", "Mystery", "Science Fiction", "Yakuza"),
+        )
+        assertEquals("no more than six", listOf("Action", "Comedy", "Drama", "Science Fiction", "Horror", "Animation"), shown("Adventure", "Animation", "Action", "Comedy", "Drama", "Horror", "Science Fiction"))
+        assertEquals("another language keeps its order", listOf("Abenteuer", "Komödie"), shown("Abenteuer", "Komödie"))
     }
 }

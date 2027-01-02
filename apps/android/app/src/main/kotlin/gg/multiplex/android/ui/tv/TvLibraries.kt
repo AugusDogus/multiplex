@@ -34,6 +34,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.BusySpinner
+import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.LocalCopy
 import gg.multiplex.android.ui.screens.applied
 import gg.multiplex.android.ui.screens.downloadedItems
@@ -41,7 +42,6 @@ import gg.multiplex.android.ui.screens.storedServer
 import gg.multiplex.android.ui.screens.unfinishedDownloads
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
-import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.offline.DownloadTicket
 
 private const val LIBRARIES_ACROSS = 4
@@ -70,7 +70,17 @@ internal fun TvAllLibrariesPage(viewModel: AppViewModel, nav: TvNavigator, activ
     TvFocusScope(focus, rows.ifEmpty { SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
         PageTitle("All Libraries")
         Box(Modifier.fillMaxSize().padding(top = gridTop)) {
-            if (rows.isEmpty()) return@Box Box(Modifier.padding(start = Tv.inset)) { TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading libraries", Modifier.size(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX), Tv.action * 2)) }
+            if (rows.isEmpty()) {
+                TvSkeletonRows(Tv.action + Tv.gap, Modifier.padding(start = Tv.inset, top = shelfHeader + Tv.half)) { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
+                        repeat(LIBRARIES_ACROSS) { index ->
+                            val size = Modifier.size(gridCardWidth(LIBRARIES_ACROSS, Tv.safeX), Tv.action + Tv.gap)
+                            if (line == 0 && index == 0) TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading libraries", size) else Skeleton(size)
+                        }
+                    }
+                }
+                return@Box
+            }
             // Server names ride along with their first line, so scrolling to a line shows whose it is.
             TvColumn(rows.map { it.key }, rest = shelfHeader + Tv.half, top = Tv.half) {
                 shelves.forEach { shelf ->
@@ -133,7 +143,11 @@ internal fun downloadCards(unfinished: List<Pair<DownloadTicket, DownloadState>>
         copies.map { TvCardModel.Title(it.server, it.item, captions = it.lines, key = "${it.server.machineIdentifier}/${it.item.ratingKey}") }
 
 @Composable
-internal fun TvDownloadsPage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+internal fun TvDownloadsPage(home: Home?, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    if (home == null) return TvFocusScope(nav.focus(TvPage.Downloads), SkeletonRows, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+        PageTitle("Downloads", "On this device")
+        Box(Modifier.fillMaxSize().padding(top = gridTop)) { GridSkeleton("Loading downloads", Tv.safeX) }
+    }
     val copies = downloadedItems(home, viewModel)
     val unfinished = unfinishedDownloads(home, viewModel)
     val grid = remember(copies, unfinished, home.servers) { TvGridModel.of(downloadCards(unfinished, copies, home.servers)) }

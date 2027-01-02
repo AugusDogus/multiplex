@@ -2,6 +2,7 @@ package gg.multiplex.android
 
 import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.PlexError
@@ -58,10 +59,30 @@ sealed interface LibrarySource {
         fun pinned(libraries: List<OnServer>, pins: List<PinnedSource>): List<OnServer> =
             pins.mapNotNull { pin -> libraries.firstOrNull { it.pin?.identity == pin.identity } }.distinct()
 
+        private const val MAX_BROWSED = 3
+
+        /** The film and show libraries of [server] whose categories Search shows: the pinned ones, or all of them with none pinned. */
+        fun browsed(server: VerifiedServer, libraries: List<OnServer>, pins: List<PinnedSource>): List<OnServer> {
+            val here = libraries.filter { it.server.machineIdentifier == server.machineIdentifier && (it.kind == MediaKind.Movies || it.kind == MediaKind.Tv) }
+            return pinned(here, pins).ifEmpty { here }.take(MAX_BROWSED)
+        }
+
         /** The library the Library tab opens on: the last one used, else the first pin, else the first there is. */
         fun opening(last: LibraryRef?, libraries: List<OnServer>, pins: List<PinnedSource>): OnServer? =
             libraries.firstOrNull { it.ref == last } ?: pinned(libraries, pins).firstOrNull() ?: libraries.firstOrNull()
     }
+}
+
+/** How many categories of a library Search shows. Its own tab has all of them. */
+internal const val CATEGORIES_SHOWN = 6
+
+/** What most people look for. A large library lists by the alphabet, and begins with categories that hardly anybody does. */
+private val FAMILIAR = listOf("Action", "Comedy", "Drama", "Science Fiction", "Horror", "Animation", "Adventure", "Fantasy", "Thriller", "Romance", "Crime", "Documentary", "Family", "Mystery")
+
+/** The categories of a library that Search shows: the familiar ones, then the server's first. In another language none is familiar, and its own order stays. */
+internal fun browsedCategories(all: List<LibraryCategory>): List<LibraryCategory> {
+    val familiar = FAMILIAR.mapNotNull { name -> all.firstOrNull { it.title.equals(name, ignoreCase = true) } }
+    return (familiar + all).distinctBy { it.key }.take(CATEGORIES_SHOWN)
 }
 
 /** One server in the library switcher, and what is known about its libraries. */

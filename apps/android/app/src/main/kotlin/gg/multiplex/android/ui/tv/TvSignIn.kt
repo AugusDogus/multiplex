@@ -93,24 +93,6 @@ internal fun TvSignIn(step: SignInStep, onStart: () -> Unit) {
     }
 }
 
-/** Connecting: the mark, a spinner and what is happening. */
-@Composable
-internal fun TvConnecting(message: String, detail: String? = null) {
-    val focus = remember { TvFocus() }
-    TvFocusScope(focus, listOf(FocusRow("wait", listOf("wait"))), active = true, Modifier.fillMaxSize()) {
-        Centered {
-            MultiplexLogo(size = Tv.action + Tv.gap, tint = Multiplex.palette.textPrimary, contentDescription = null)
-            TvPressable(FocusSpot("wait", "wait"), {}, Modifier.semantics { contentDescription = message }, container = Multiplex.palette.surface2, enabled = true) {
-                Row(Modifier.height(Tv.action).padding(horizontal = Tv.gap), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
-                    BusySpinner(Modifier.size(Tv.gap))
-                    Text(message, style = MaterialTheme.typography.titleSmall)
-                }
-            }
-            if (detail != null) Text(detail, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary)
-        }
-    }
-}
-
 /** Signing in went wrong. */
 @Composable
 internal fun TvFailed(error: PlexError, onRetry: () -> Unit) {
@@ -132,10 +114,9 @@ internal fun TvFailed(error: PlexError, onRetry: () -> Unit) {
 internal fun reachWays(state: Reaching, hasDownloads: Boolean, homeBlocked: Boolean): List<String> =
     listOfNotNull("again", "allow".takeIf { homeBlocked && state.mayBeAtHome }, "other".takeIf { state.failure?.other != null }, "servers", "offline".takeIf { hasDownloads }, "sign-out")
 
-/** Signed in, but the server has not answered: what it waits for, then why and what can be done. */
+/** Signed in, but the server has not answered: what it waits for, why, and what can be done. */
 @Composable
 internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
-    if (!state.hasCard) return TvConnecting(state.connecting, state.signedIn)
     if (choosing) return TvServerChoices(viewModel, state) { onChoosing(false) }
     val focus = remember { TvFocus() }
     val type = MaterialTheme.typography
