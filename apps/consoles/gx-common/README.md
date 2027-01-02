@@ -10,7 +10,9 @@ Both apps are built from this folder by `gx.mk`, in the `multiplex-devkitppc` im
 
 ## Network patches
 
-`patches/` has 19 patches: 13 for libogc2 (the DOL-015 Broadband Adapter and lwIP), 1 for Dolphin's TAP adapter, and 5 for `passt` with small TCP windows. They come from version 1 (commit `bc1438dd`, tag `archive/v1-legacy`), where they were worked out on a real GameCube and in Dolphin. **The build applies none of them**: it links libogc as devkitPro ships it. For a real adapter version 1 used only two, the window of one packet, which that libogc has anyway, and a shorter wait for the link.
+`patches/` has 19 patches: 13 for libogc2 (the DOL-015 Broadband Adapter and lwIP), 1 for Dolphin's TAP adapter, and 5 for `passt` with small TCP windows. They come from version 1 (commit `bc1438dd`, tag `archive/v1-legacy`), where they were worked out on a real GameCube and in Dolphin. **The build applies none of them**: it links libogc as devkitPro ships it, but for the adapter's driver. For a real adapter version 1 used only two, the window of one packet, which that libogc has anyway, and a shorter wait for the link.
+
+`patches/libogc-start-bba-without-network.patch` is the one the build applies, to the driver of the GameCube's adapter. That waited without an end for a packet to be reported as sent. Where that never came, as on a network that is not up yet in Dolphin, DHCP was never asked again. It now gives the packet up after a second. It also waits for the link without holding up the app or the memory card, and can be started over as often as it takes.
 
 **Keep the TCP window at one packet.** On a real adapter a larger one timed out (`git show bc1438dd:apps/gamecube/PROGRESS.md`). Dolphin's built-in adapter sends such a console only 4 KB a second, so the smoke test puts the GameCube's adapter on a TAP interface (made by `pasta`) instead.
 

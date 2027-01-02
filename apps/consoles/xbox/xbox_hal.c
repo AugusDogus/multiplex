@@ -19,6 +19,7 @@
 #include <nxdk/mount.h>
 #include <lwip/dhcp.h>
 #include <lwip/netifapi.h>
+#include <lwip/prot/dhcp.h>
 #include <nvnetdrv.h>
 #include <nxdk/net.h>
 #include <xboxkrnl/xboxkrnl.h>
@@ -638,8 +639,9 @@ static DWORD WINAPI xbox_net_start(void *arg) {
       if (linked_ms >= ADDRESS_MS) {
         ctx->network_fault = MPX_REACH_NO_ADDRESS;
       }
-      if (linked_ms % ASK_MS == 0u) {
-        (void)netifapi_dhcp_start(g_pnetif);
+      if (linked_ms % ASK_MS == 0u &&
+          netif_dhcp_data(g_pnetif)->state == DHCP_STATE_SELECTING) {
+        (void)netifapi_dhcp_start(g_pnetif); /* Nobody has answered yet. */
       }
     }
     Sleep(STEP_MS);

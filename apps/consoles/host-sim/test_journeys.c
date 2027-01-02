@@ -1947,8 +1947,7 @@ static bool waits_for_network(void) {
   return on_reach() && says("Waiting for the network") && says("Connecting");
 }
 static bool no_adapter(void) {
-  return on_reach() && says("No network adapter") && says("Error 14 (-1)") &&
-         says("Trying again");
+  return on_reach() && says("No network adapter") && says("Error 14 (-1)");
 }
 static bool no_cable(void) {
   return on_reach() && says("No network connection") && says("ends of the cable");

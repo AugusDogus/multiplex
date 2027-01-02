@@ -159,8 +159,8 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
                           "starting.",
       [MPX_REACH_NO_SERVERS] = "This Plex account has no server yet. Add or share "
                                "one at plex.tv.",
-      [MPX_REACH_UNSAFE] = "It answers, but not over a secure connection. Try "
-                           "again later, or get a newer Multiplex.",
+      [MPX_REACH_UNSAFE] = "It answers, but not over a secure connection. Check "
+                           "this console's date, or get a newer Multiplex.",
       [MPX_REACH_NO_ADAPTER] = "This console's network adapter does not answer. "
                                "Switch the console off, push the adapter in "
                                "firmly, then switch it on again.",
@@ -210,14 +210,19 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
   const int16_t under = (int16_t)((ui->action + mpx_ui_px(ui, 16) + 1) & ~1);
   const int16_t buttons =
       (int16_t)(labels[WAY_AGAIN] == NULL ? 0 : ui->action + (rows > 1u ? under : 0));
-  const int16_t w = ui->copy_w, line = mpx_ui_line(ui->font.body);
+  /* An adapter is not put in while the console is on, so it is not waited for. */
+  const bool waits = reach->why != MPX_REACH_NO_ADAPTER;
+  const int16_t w = ui->copy_w;
+  const int16_t line = (int16_t)(waits ? mpx_ui_line(ui->font.body) : 0);
   const int16_t x = (int16_t)((ui->vp.w - w) / 2);
   const int16_t head = mpx_ui_paragraph_h(ui, w, title, ui->font.title, 2);
   const int16_t said = mpx_ui_paragraph_h(ui, w, words, ui->font.body, 5);
   const int16_t small =
       (int16_t)(number[0] != '\0' ? mpx_ui_line(ui->font.note) + gap / 2 : 0);
   int16_t y = (int16_t)(
-      ((ui->vp.h - head - said - small - line - buttons - 3 * gap) / 2) & ~1);
+      ((ui->vp.h - head - said - small - line - buttons - (waits ? 3 : 2) * gap) /
+       2) &
+      ~1);
   mpx_ui_centered(ui, (MpxRect){x, y, w, 0}, title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
                   ui->font.title, 2);
   y = (int16_t)((y + head + gap) & ~1);
@@ -230,13 +235,13 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
                 number, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.note,
                 MPX_ALIGN_CENTER);
   y = (int16_t)((y + small + gap) & ~1);
-  if (reach->trying || reach->again)
+  if (waits && (reach->trying || reach->again))
     busy_line(ui, y,
               !first ? "Trying again" : reach->nobody ? "Connecting" : "Still trying");
-  else
+  else if (waits)
     mpx_ui_text(ui, (MpxRect){x, y, w, line}, next, MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_CENTER);
-  y = (int16_t)((y + line + gap) & ~1);
+  y = (int16_t)((y + line + (waits ? gap : 0)) & ~1);
   for (size_t i = 0u; i < rows; ++i)
     render_buttons(ui, (int16_t)(y + (int16_t)i * under), labels, count / rows * i,
                    count / rows * (i + 1u), focus, kind);

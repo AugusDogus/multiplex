@@ -221,27 +221,25 @@ static bool ps2_link_up(void) {
          NETMAN_NETIF_ETH_LINK_STATE_UP;
 }
 
-static bool ps2_has_address(void) {
+/* DHCP_STATE_BOUND with an address. */
+static int ps2_address_state(void) {
   t_ip_info info;
-  return ps2ip_getconfig("sm0", &info) >= 0 &&
-         info.dhcp_status == DHCP_STATE_BOUND;
+  return ps2ip_getconfig("sm0", &info) >= 0 ? (int)info.dhcp_status
+                                            : DHCP_STATE_OFF;
 }
 
-/* Each request without an answer is followed by a longer wait, up to a minute, so
- * they begin anew now and then. */
-static void ps2_ask_address(bool again) {
+/* Starts asking for an address, also anew. */
+static void ps2_ask_address(void) {
   t_ip_info info;
   if (ps2ip_getconfig("sm0", &info) < 0) {
     return;
   }
-  if (again && info.dhcp_enabled) {
+  if (info.dhcp_enabled) {
     info.dhcp_enabled = 0;
     (void)ps2ip_setconfig(&info);
   }
-  if (again || !info.dhcp_enabled) {
-    info.dhcp_enabled = 1;
-    (void)ps2ip_setconfig(&info);
-  }
+  info.dhcp_enabled = 1;
+  (void)ps2ip_setconfig(&info);
 }
 
 bool mpx_ps2_network_up(MpxPs2Context *ctx, MpxReachWhy *why) {
@@ -256,18 +254,21 @@ bool mpx_ps2_network_up(MpxPs2Context *ctx, MpxReachWhy *why) {
   }
   look_ms = now + LOOK_MS;
   began_ms = began_ms == 0u ? now : began_ms;
+  const int state = ps2_address_state();
   if (!ps2_link_up()) {
     linked_ms = 0u;
     said = now - began_ms >= LINK_MS ? MPX_REACH_NO_CABLE : said;
   } else if (linked_ms == 0u) {
     linked_ms = asked_ms = now;
-  } else if (ps2_has_address()) {
+  } else if (state == DHCP_STATE_BOUND) {
     up = true;
   } else {
     said = now - linked_ms >= ADDRESS_MS ? MPX_REACH_NO_ADDRESS : said;
-    if (now - asked_ms >= ASK_MS) {
+    /* Each request without an answer is followed by a longer wait, up to a minute.
+     * One that was answered is left to finish. */
+    if (state == DHCP_STATE_SELECTING && now - asked_ms >= ASK_MS) {
       asked_ms = now;
-      ps2_ask_address(true);
+      ps2_ask_address();
     }
   }
   *why = said;
@@ -297,7 +298,7 @@ static void ps2_network_init(MpxPs2Context *ctx) {
   ip4_addr_set_zero(&mask);
   ip4_addr_set_zero(&gw);
   ps2ipInit(&ip, &mask, &gw);
-  ps2_ask_address(false);
+  ps2_ask_address();
   ctx->network_fault = MPX_REACH_FIRST;
 #else
   (void)ctx; /* host contract build: OS network stack */

@@ -2760,7 +2760,9 @@ static void test_reach_page(void) {
         EXPECT(says("Error 13 (-9984)") == profiles,
                "with the number of the error, if there is one");
         if (whys[i] != MPX_REACH_FIRST)
-          EXPECT(says_part(says_why[i]) && says("Trying again in 12 s") &&
+          EXPECT(says_part(says_why[i]) &&
+                     says("Trying again in 12 s") ==
+                         (whys[i] != MPX_REACH_NO_ADAPTER) &&
                      says("Try Again") && says("Sign Out"),
                  "the card says why, when and what to do (%u)", (unsigned)i);
         EXPECT(says("Choose Server") == (whys[i] != MPX_REACH_NO_SERVERS),

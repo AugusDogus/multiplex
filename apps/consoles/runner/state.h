@@ -112,7 +112,7 @@ enum {
   MPX_CONSOLE_STOP_RETRY_MS = 5000,
   /* The sound queue and the hardware's buffers, with room to spare. */
   MPX_CONSOLE_HEAR_OUT_MS = 600,
-  /* The offline demo looks for the server again this often, this long. */
+  /* Without a code, plex.tv is asked again this often, this long. */
   MPX_CONSOLE_OFFLINE_RETRY_MS = 10000,
   MPX_CONSOLE_OFFLINE_TIMEOUT_MS = 3000,
   /* A server that does not answer is tried again after this, then twice as
