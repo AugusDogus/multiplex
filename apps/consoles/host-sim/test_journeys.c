@@ -1865,10 +1865,14 @@ static void journey_revoked(void) {
   press(MPX_BTN_ACCEPT);
   g_mark_ms = 1500u;
   eventually(played_on, "a title plays");
-  CHECK(stored(MPX_KV_MENU_KEY), "its libraries are remembered");
+  CHECK(stored(MPX_KV_MENU_KEY) && stored(MPX_KV_HOME_KEY) &&
+            stored(MPX_KV_HOME_NEXT_KEY),
+        "its libraries and the top of Home are remembered");
   server("{\"revoke\":true}");
   eventually(has_code, "a new code");
-  CHECK(!stored(MPX_KV_MENU_KEY), "nothing of that server is");
+  CHECK(!stored(MPX_KV_MENU_KEY) && !stored(MPX_KV_HOME_KEY) &&
+            !stored(MPX_KV_HOME_NEXT_KEY),
+        "nothing of that server is");
   CHECK(until(settled) <= PATIENCE_MS && says("no longer accepts"),
         "and it says why");
   approve();

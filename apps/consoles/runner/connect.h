@@ -43,12 +43,27 @@ static inline void mpx_console_set_link(MpxConsoleAppState *s,
   s->app.reach.waiting = link == MPX_CONSOLE_LINK_WAITING;
 }
 
-/* Nobody is signed in any more, or yet: what the menu listed was theirs. */
-static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
-  s->app.menu_changed = false;
-  if (s->hal->storage.delete_blob != NULL) {
-    (void)s->hal->storage.delete_blob(s->hal->storage.ctx, MPX_KV_MENU_KEY);
+/* Nobody is signed in any more, or yet: what the menu and Home listed was theirs,
+ * and so are the pictures. */
+static inline void mpx_console_forget_home(MpxConsoleAppState *s) {
+  static const char *const keys[] = {MPX_KV_MENU_KEY, MPX_KV_HOME_KEY,
+                                     MPX_KV_HOME_NEXT_KEY};
+  const MpxStorageHal *storage = &s->hal->storage;
+  MpxApp *app = &s->app;
+  bool any = false;
+  app->menu_changed = app->home_changed = app->home_shown = false;
+  app->home_count = 0u;
+  mpx_known_forget(app);
+  for (size_t i = 0u; i < 3u && storage->delete_blob != NULL; ++i) {
+    any |= storage->delete_blob(storage->ctx, keys[i]) == MPX_OK;
   }
+  if (any) {
+    mpx_artwork_forget(storage);
+  }
+}
+
+static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
+  mpx_console_forget_home(s);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
   MpxStatus st = mpx_plex_pin_request(&s->plex);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
