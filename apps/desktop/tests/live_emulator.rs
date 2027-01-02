@@ -576,12 +576,12 @@ fn profiles_friends_and_season_boundary() -> TestResult {
         .find(|p| p.protected)
         .ok_or("missing protected profile")?;
     let denied = session
-        .switch_profile(&profile.uuid, Some("4321"))
+        .switch_profile(profile, Some("4321"))
         .err()
         .ok_or("invalid PIN accepted")?;
-    assert!(matches!(denied, Error::Status(_, 403)));
+    assert!(matches!(&denied, Error::PinRefused(name) if *name == profile.title));
     assert!(!denied.to_string().contains("4321"));
-    let switched = session.switch_profile(&profile.uuid, Some("1234"))?;
+    let switched = session.switch_profile(profile, Some("1234"))?;
     assert_eq!(switched.user.name(), profile.title);
     let users = switched.friends()?;
     assert_eq!(users.iter().map(|u| u.id).collect::<Vec<_>>(), [81, 82, 83]);

@@ -984,9 +984,9 @@ impl Worker {
                     }
                 });
             }
-            Command::Profile(id, pin) => {
+            Command::Profile(profile, pin) => {
                 let (client, token) = self.session.sign_in();
-                let token = client.profile_token(token, &id, pin.as_deref())?;
+                let token = client.profile_token(token, &profile, pin.as_deref())?;
                 match client.connect(&token, None) {
                     Ok((session, late)) => {
                         self.install(session, true, None)?;

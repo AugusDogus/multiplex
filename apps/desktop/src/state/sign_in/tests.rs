@@ -383,13 +383,13 @@ fn a_profile_is_chosen_from_the_card_with_the_tries_held() -> TestResult {
     }
     rt.state.pin_changed();
     assert!(
-        commands
-            .try_iter()
-            .any(|c| matches!(c, Command::Profile(id, Some(pin)) if id == "maya" && pin == "1234"))
+        commands.try_iter().any(
+            |c| matches!(c, Command::Profile(p, Some(pin)) if p.uuid == "maya" && pin == "1234")
+        )
     );
     assert_eq!(holds(&mut rt.state), Some(false));
     // A PIN that is wrong leaves the card where it is, and says so.
-    let refused = crate::net::Error::Status("switch".into(), 403);
+    let refused = crate::net::Error::PinRefused("Maya".into());
     let words = refused.to_string();
     deliver(&mut rt, &updates, Update::Failed(refused))?;
     assert!(rt.find("reach-again").is_some() && reads(&rt, &words));
@@ -422,7 +422,7 @@ fn a_pin_field_takes_four_digits_and_then_switches() -> TestResult {
     assert!(
         commands
             .try_iter()
-            .any(|cmd| matches!(cmd, Command::Profile(id, None) if id == "Kim"))
+            .any(|cmd| matches!(cmd, Command::Profile(p, None) if p.uuid == "Kim"))
     );
     rt.state.switch_profile(profile("Maya", true));
     let mut enter = |text: &str| {
@@ -466,7 +466,7 @@ fn a_pin_is_typed_into_its_dialog_and_never_read_out() -> TestResult {
     assert!(!rt.accessibility_json().to_string().contains("739"));
     press(&mut rt, "1");
     assert!(commands.try_iter().any(
-        |cmd| matches!(cmd, Command::Profile(id, Some(pin)) if id == "maya" && pin == "7391")
+        |cmd| matches!(cmd, Command::Profile(p, Some(pin)) if p.uuid == "maya" && pin == "7391")
     ));
     assert!(matches!(rt.state.panel, Panel::Closed));
     Ok(())

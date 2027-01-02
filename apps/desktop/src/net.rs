@@ -82,6 +82,11 @@ pub enum Error {
     NotHost,
     #[error("Use a four-digit Plex Home PIN")]
     ProfilePin,
+    /// plex.tv refused the PIN of the profile with this name.
+    #[error(
+        "Plex did not accept that PIN for {0}. You are still signed in as before. Check the PIN, then try again."
+    )]
+    PinRefused(String),
     #[error("Solo playback speed is unavailable in a Watch Together room")]
     RoomSpeed,
     #[error(transparent)]
@@ -1181,9 +1186,10 @@ impl Client {
     pub(crate) fn profile_token(
         &self,
         token: &str,
-        uuid: &str,
+        profile: &Profile,
         pin: Option<&str>,
     ) -> Result<String> {
+        let uuid = &profile.uuid;
         if uuid.is_empty()
             || !uuid
                 .bytes()
@@ -1211,7 +1217,13 @@ impl Client {
                 &path,
                 Some(token),
                 None,
-            )?
+            )
+            .map_err(|error| match error {
+                Error::Status(_, 400 | 401 | 403 | 422) if pin.is_some() => {
+                    Error::PinRefused(profile.title.clone())
+                }
+                error => error,
+            })?
             .read_json::<Login>()
             .map_err(|_| Error::Invalid("profile switch".into()))?;
         if login.token.is_empty() {
@@ -1639,8 +1651,10 @@ impl Session {
         self.client.home_users(&self.account_token)
     }
 
-    pub fn switch_profile(&self, uuid: &str, pin: Option<&str>) -> Result<Self> {
-        let token = self.client.profile_token(&self.account_token, uuid, pin)?;
+    pub fn switch_profile(&self, profile: &Profile, pin: Option<&str>) -> Result<Self> {
+        let token = self
+            .client
+            .profile_token(&self.account_token, profile, pin)?;
         self.client.connect_with_token(&token)
     }
 
