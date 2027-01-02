@@ -151,7 +151,8 @@ private struct AccountDrawer: View {
             content()
                 .padding(.horizontal, theme.gap * 1.2)
                 .padding(.top, page == nil ? theme.gap * 1.6 : theme.gap / 2)
-                .padding(.bottom, theme.gap / 2)
+                // A phone adds the room for its home indicator.
+                .padding(.bottom, UIDevice.current.userInterfaceIdiom == .pad ? theme.gap * 1.2 : theme.gap / 2)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sizes[page, default: Size()].content = $0 }
         }
         // The first page has no bar, though it says so only once another was on it.
