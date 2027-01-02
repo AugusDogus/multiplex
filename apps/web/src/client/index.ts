@@ -138,8 +138,8 @@ export function createWebClient(ctx: PlexContext) {
     subtitles: (server: VerifiedServer, plan: Extract<SubtitlePlan, { readonly kind: "Client" }>) =>
       Subtitles.load(ctx, server, plan),
     home: {
-      users: (session: Session) => Home.users(ctx, session.token),
-      switchUser: (session: Session, user: HomeUser, pin?: string) =>
+      users: (session: Pick<Session, "token">) => Home.users(ctx, session.token),
+      switchUser: (session: Pick<Session, "token">, user: HomeUser, pin?: string) =>
         Home.switchUser(ctx, session.token, user, pin),
     },
     friends: (session: Session) => Friends.list(ctx, session.token),

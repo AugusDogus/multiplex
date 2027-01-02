@@ -26,8 +26,14 @@ type Relay = {
 const Resources = S.fromJsonString(S.Array(S.Record(S.String, S.Json)));
 
 /** An account with two servers, which number their titles alike. Only what `cabin` calls them differs. */
-export async function testServers(options: { readonly pinsCabin?: boolean } = {}) {
-  const emulator = startEmulator(0);
+export async function testServers(
+  options: {
+    readonly pinsCabin?: boolean;
+    /** Whether the account's Home has a Guest, who has no server. */
+    readonly guest?: boolean;
+  } = {},
+) {
+  const emulator = startEmulator(0, { guest: options.guest ?? false });
   let token = "";
   const account = {
     /** The access token of each server that plex.tv hands out, given how often it was asked before. */
@@ -35,7 +41,10 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
   };
 
   /** Stands in front of the emulator as one of several machines, each with a will of its own. */
-  function relay(edit: (path: string, body: string) => string): Relay {
+  function relay(
+    edit: (path: string, body: string) => string,
+    tokens: "Access" | "Account",
+  ): Relay {
     const state: Omit<Relay, "stop" | "url"> = {
       asked: [],
       failsOn: undefined,
@@ -61,7 +70,7 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
         if (url.pathname !== "/identity" && !state.knows(headers.get("X-Plex-Token")))
           return new Response("no", { status: 401 });
         // The emulator itself only knows the account's token.
-        if (token !== "" && headers.has("X-Plex-Token")) headers.set("X-Plex-Token", token);
+        if (tokens === "Access" && headers.has("X-Plex-Token")) headers.set("X-Plex-Token", token);
         headers.delete("host");
         headers.set("accept-encoding", "identity");
         const answer = await fetch(new URL(url.pathname + url.search, emulator.url), {
@@ -79,10 +88,12 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
   }
 
   let asked = 0;
-  const haus = relay((_, body) => body);
+  const haus = relay((_, body) => body, "Access");
   // Another machine with other titles under the same numbers.
-  const cabin = relay((_, body) =>
-    body.replaceAll("multiplex-local-pms", "cabin").replaceAll("Afterglow", "Low Tide"),
+  const cabin = relay(
+    (_, body) =>
+      body.replaceAll("multiplex-local-pms", "cabin").replaceAll("Afterglow", "Low Tide"),
+    "Access",
   );
   const plex = relay((path, body) => {
     // A pin of the first library on Cabin, beside the ones the account has.
@@ -93,6 +104,7 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
       );
     if (path !== "/api/v2/resources") return body;
     const [mine] = S.decodeUnknownSync(Resources)(body);
+    if (mine === undefined) return body;
     const access = account.accessToken(asked++);
     const at = (name: string, id: string, { port, origin }: URL, owned: boolean) => ({
       ...mine,
@@ -115,7 +127,7 @@ export async function testServers(options: { readonly pinsCabin?: boolean } = {}
       at("Haus", "multiplex-local-pms", haus.url, true),
       at("Cabin", "cabin", cabin.url, false),
     ]);
-  });
+  }, "Account");
   const endpoints = Endpoints.emulator(plex.url.origin);
   const client = createWebClient({ endpoints, identity: ClientIdentity.make("servers-test") });
   /** What the viewer does on Plex's page. */

@@ -24,6 +24,10 @@ function App({ app }: { readonly app: Shown }) {
   if (screen.kind === "Reaching")
     return (
       <ReachPage
+        // Another profile starts with nothing open.
+        key={screen.token}
+        client={screen.client}
+        token={screen.token}
         state={screen.state}
         waiting={{}}
         shell={
@@ -133,6 +137,9 @@ export function testApp() {
     await pause(50);
     // Nor does the app go on looking for a server that this has taken away.
     app.account?.watch.stop();
+    const { account } = app;
+    if (account?.screen.kind === "Reaching")
+      account.reachActions(account.screen.client, account.screen.token).onChoosing(true);
     document.body.replaceChildren();
   });
 

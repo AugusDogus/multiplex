@@ -9,7 +9,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { HomePinRejected } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
@@ -407,14 +406,9 @@ export function SignedIn(props: {
   /** Resolves to why Plex refused the switch, if it did. */
   async function switchToProfile(user: HomeUser, pin?: string) {
     page.setStatus("Switching profile");
-    const result = await runResult(client.home.switchUser(session, user, pin));
+    const problem = await account.switchProfile(client, session.token, user, pin);
     page.setStatus(null);
-    if (Result.isFailure(result))
-      return result.failure instanceof HomePinRejected
-        ? Problem.of(result.failure)
-        : Problem.of(result.failure, { before: "The profile did not change." });
-    account.openProfile(client, result.success);
-    return undefined;
+    return problem;
   }
 
   const accountActions = {

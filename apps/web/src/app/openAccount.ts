@@ -30,8 +30,8 @@ export type Unreached = {
     | "NoServers";
   /** The server that was wanted, once it is known. */
   readonly server?: Pick<ServerChoice, "machineIdentifier" | "name"> | undefined;
-  /** Every server of the account, as far as plex.tv said. */
-  readonly servers: readonly ServerChoice[];
+  /** Every server of the account; absent while plex.tv has not said. */
+  readonly servers?: readonly ServerChoice[] | undefined;
 };
 
 export type Opened = {
@@ -58,7 +58,7 @@ const refusedByServer = (result: Result.Result<unknown, Failure>) =>
 /** What a failed request to plex.tv means. */
 function plexFailure(error: { readonly message: string }): Failure {
   if (rejected(error)) return { kind: "Rejected" };
-  return unreached({ why: error instanceof NetworkError ? "Plex" : "PlexError", servers: [] });
+  return unreached({ why: error instanceof NetworkError ? "Plex" : "PlexError" });
 }
 
 /** Why no server opened. */
@@ -68,7 +68,7 @@ function notOpened(error: Effect.Error<ReturnType<WebClient["openServer"]>>): Fa
   return unreached({
     why: error.answered === true ? "ServerError" : "Server",
     server: { machineIdentifier: error.machineIdentifier, name: error.name },
-    servers: error.servers ?? [],
+    servers: error.servers,
   });
 }
 
@@ -76,12 +76,12 @@ function notOpened(error: Effect.Error<ReturnType<WebClient["openServer"]>>): Fa
 const notRead = (
   error: unknown,
   { machineIdentifier, name }: VerifiedServer,
-  servers: readonly ServerChoice[],
+  servers: readonly ServerChoice[] | undefined,
 ): Failure =>
   unreached({
     why: rejected(error) ? "Refused" : error instanceof NetworkError ? "Server" : "ServerError",
     server: { machineIdentifier, name },
-    servers: servers.map((choice) =>
+    servers: servers?.map((choice) =>
       choice.machineIdentifier === machineIdentifier ? { ...choice, reachable: false } : choice,
     ),
   });
@@ -240,7 +240,7 @@ export async function openAccount(
     signal,
   );
   // Nobody listens to a try that was given up on.
-  if (result === undefined) return { kind: "Failed", failure: { why: "Plex", servers: [] } };
+  if (result === undefined) return { kind: "Failed", failure: { why: "Plex" } };
   if (Result.isSuccess(result)) return { kind: "Opened", value: result.success };
   return result.failure.kind === "Rejected"
     ? result.failure
@@ -291,20 +291,20 @@ export async function reopenServer(
     if (Result.isSuccess(there) || !isUnanswered(there.failure)) {
       yield* Fiber.interrupt(elsewhere);
       return yield* loadServer(client, server).pipe(
-        Effect.mapError((error) => notRead(error, server, [])),
+        Effect.mapError((error) => notRead(error, server, undefined)),
       );
     }
     const gone: Unreached = {
       why: there.failure instanceof NetworkError ? "Server" : "ServerError",
       server: { machineIdentifier, name },
-      servers: [],
     };
     const opened = yield* Fiber.join(elsewhere);
     if (Result.isFailure(opened)) {
       const failure = notOpened(opened.failure);
       // Whatever plex.tv has to say, it is the server that the page is missing.
       const known = failure.kind === "Unreached" && failure.failure.server !== undefined;
-      return yield* Effect.fail(known || failure.kind === "Rejected" ? failure : unreached(gone));
+      if (known || failure.kind === "Rejected") return yield* Effect.fail(failure);
+      return yield* Effect.fail(unreached({ ...gone, servers: failure.failure.servers }));
     }
     const { server: found, choices } = opened.success;
     if (found.machineIdentifier !== machineIdentifier)
@@ -317,7 +317,7 @@ export async function reopenServer(
   });
   const result = await runCancellable(attempt, options.signal);
   // Nobody listens to a try that was given up on.
-  if (result === undefined) return { kind: "Failed", failure: { why: "Server", servers: [] } };
+  if (result === undefined) return { kind: "Failed", failure: { why: "Server" } };
   if (Result.isSuccess(result)) return { kind: "Opened", value: result.success };
   return result.failure.kind === "Rejected"
     ? result.failure
