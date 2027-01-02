@@ -148,12 +148,12 @@ public final class AppRouter {
     var search: [AppRoute] = []
     var sheet: AppSheet?
     var lightbox: MediaItem?
-    /// Counts the presses on Search while its first page was open already, which ask for the keyboard.
-    private(set) var searchPresses = 0
+    /// Search was pressed and leads to its first page, which opens the keyboard once for it.
+    var isSearchPressed = false
 
     /// Selects a tab; You opens the account drawer and leaves the current tab selected.
     func select(_ next: AppTab) {
-        if next == .search, tab == .search, search.isEmpty { searchPresses += 1 }
+        if next == .search, search.isEmpty { isSearchPressed = true }
         if next == .you {
             sheet = .account
         } else {
