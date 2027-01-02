@@ -17,7 +17,9 @@ import { type Collection, MediaKind } from "../client/library";
  * - `/person/:id?name=:name` what one member of a cast is in
  * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
- * - `/settings` or `/settings/appearance` Appearance, profile and server; `/settings/playback` Playback
+ * - `/search` Search, which phones have as a page and wide windows as a palette
+ * - `/settings` or `/settings/appearance` Appearance; `/settings/playback` Playback;
+ *   `/settings/account` the profile, the server and the Plex account
  * - `/item/:ratingKey` an item's details
  * - `/watch/:ratingKey` solo playback
  *
@@ -82,16 +84,18 @@ export type Route =
   /** The whole Plex watchlist. */
   | { readonly kind: "Watchlist" }
   | { readonly kind: "Rooms" }
+  | { readonly kind: "Search" }
   | { readonly kind: "Settings"; readonly page: SettingsPage }
   | { readonly kind: "Item"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Watch"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Room"; readonly roomId: string };
 
 /** The pages of Settings, in the order they are listed. */
-export type SettingsPage = "appearance" | "playback";
+export type SettingsPage = "appearance" | "playback" | "account";
 export const settingsPages = [
   { page: "appearance", title: "Appearance" },
   { page: "playback", title: "Playback" },
+  { page: "account", title: "Account" },
 ] as const satisfies readonly { readonly page: SettingsPage; readonly title: string }[];
 
 /** The places the shell navigates to by name. */
@@ -102,10 +106,11 @@ const keyedPath = /^\/(item|watch|room|r|collection|playlist|person)\/([^/]+)\/?
 const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
 const watchlistPath = /^\/watchlist\/?$/;
 const roomsPath = /^\/rooms\/?$/;
+const searchPath = /^\/search\/?$/;
 const hubPath = /^\/hub\/?$/;
 /** Lists a server may hand out for a Home row; anything else is not a page. */
 const hubKeyPattern = /^\/(?:library|hubs)\/[^\s\\#]{1,512}$/;
-const settingsPath = /^\/settings(?:\/(appearance|playback))?\/?$/;
+const settingsPath = /^\/settings(?:\/([a-z]+))?\/?$/;
 
 const kindSlugs = {
   movies: "movies",
@@ -199,10 +204,14 @@ function page(url: URL): Route | undefined {
   if (roomId !== null && isKey(roomId)) return { kind: "Room", roomId };
   if (url.pathname === "/" || url.pathname === "") return home;
   if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
+  if (searchPath.test(url.pathname)) return { kind: "Search" };
   if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
   const settings = settingsPath.exec(url.pathname);
-  if (settings)
-    return { kind: "Settings", page: settings[1] === "playback" ? "playback" : "appearance" };
+  if (settings) {
+    const { 1: name = "appearance" } = settings;
+    const named = settingsPages.find((entry) => entry.page === name);
+    return named && { kind: "Settings", page: named.page };
+  }
   if (hubPath.test(url.pathname)) {
     const key = url.searchParams.get("key") ?? "";
     return hubKeyPattern.test(key)
@@ -298,6 +307,8 @@ export const Route = {
         return `/person/${encodeURIComponent(route.id)}?${new URLSearchParams({ name: route.name, ...serverParam(route) })}`;
       case "Rooms":
         return "/rooms";
+      case "Search":
+        return "/search";
       case "Settings":
         return `/settings/${route.page}`;
       case "Item":

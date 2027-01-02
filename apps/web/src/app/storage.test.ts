@@ -151,6 +151,15 @@ describe("catalog snapshot", () => {
     expect(Storage.cachedCatalog(live, account)).toBeUndefined();
   });
 
+  test("each profile has its own searches, and signing out forgets them all", () => {
+    Storage.saveRecentSearches("augie", ["spring"]);
+    Storage.saveRecentSearches("mika", ["charge"]);
+    expect(Storage.recentSearches("augie")).toEqual(["spring"]);
+    expect(Storage.recentSearches("mika")).toEqual(["charge"]);
+    Storage.forget();
+    expect(Storage.recentSearches("augie")).toEqual([]);
+  });
+
   test("sign-out forgets the session, the server choice and the snapshot", () => {
     Storage.saveSession({ mode: "Live", token });
     Storage.saveServer("pms-1");

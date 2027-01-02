@@ -148,7 +148,10 @@ export function useAddress(
     const route = currentRoute();
     if (route?.kind === "Room" && freshness === "Cached") return;
     isDrawn.current = true;
+    const { modal } = page;
     latest.current(route, "replace");
+    // Opened over the skeleton, it stays over the page.
+    if (modal.kind === "Palette") page.setModal(modal);
   }, [ready, freshness]);
 
   // A library the live catalog does not have (removed, or another server's) falls back to the

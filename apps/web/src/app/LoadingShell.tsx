@@ -1,206 +1,289 @@
-/** The whole app before anything has answered: a skeleton of the page that its address names. */
-import { Command, Home as HomeIcon } from "lucide-react";
-import { Skelly } from "use-skelly/react";
-import type { VerifiedServer } from "../client/discovery";
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarTrigger,
-} from "../components/ui/sidebar";
+/**
+ * The app before anything has answered: its own frame around a skeleton of the page that the address
+ * names. What is pressed in it counts, and the page that it opens is the one the app goes on with.
+ */
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useMediaQuery } from "~/hooks/use-media-query";
+import { LibraryPivot } from "../client/browse";
+import type { WebClient } from "../client/index";
+import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { Skeleton } from "../components/ui/skeleton";
+import { AppHeader } from "../components/v1/AppHeader";
+import { AppSidebar } from "../components/v1/AppSidebar";
+import { LibraryHeader } from "../components/v1/LibraryPickerDrawer";
+import { LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
+import { MobileNav } from "../components/v1/MobileNav";
+import { SettingsView } from "../components/v1/SettingsView";
 import { cn } from "../lib/utils";
-import { type Catalog, Home } from "./Home";
+import { currentRoute, write } from "./addressBar";
+import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
+import { homeClass } from "./Home";
 import { GridSkelly, ListSkelly } from "./Loading";
-import { DetailsSkelly, RowsSkelly } from "./pageSkeletons";
+import type { LibraryRoute, SectionRoute } from "./LibraryView";
+import { useOpenSearch } from "./openSearch";
+import type { Page } from "./page";
+import {
+  ControlsSkelly,
+  DetailsSkelly,
+  GuideSkelly,
+  PlaylistSkelly,
+  RowsSkelly,
+  TabsSkelly,
+} from "./pageSkeletons";
 import { PageName, PageTitle } from "./PageTitle";
-import type { Route } from "./router";
-
-const placeholderServer: VerifiedServer = {
-  machineIdentifier: "loading",
-  name: "Plex Server",
-  uri: "",
-  accessToken: "",
-  local: true,
-  relay: false,
-};
-
-const placeholderCatalog: Catalog = {
-  server: placeholderServer,
-  libraries: [],
-  channels: [],
-  continueWatching: [],
-  hubs: [],
-  pinned: [],
-};
+import { useRecentSearches } from "./recentSearches";
+import { type Destination, Route } from "./router";
+import { SearchPage } from "./SearchPage";
+import { usePaletteActions, useShortcuts } from "./shortcuts";
+import { type Remembered, Storage } from "./storage";
 
 const noop = () => {};
+const label = "Loading this page";
+const pageClass = "flex min-w-0 flex-1 flex-col px-4 pb-24 md:px-8 md:pb-10";
 
 /** A film, a player and a room are known by a number only, which is no name for a tab. */
-const nameOf = (route: Route | undefined) =>
-  route === undefined
-    ? PageName.of({ kind: "Home" }, undefined)
-    : route.kind === "Item" || route.kind === "Watch" || route.kind === "Room"
-      ? undefined
-      : PageName.of(route, undefined);
+const nameOf = (route: Route) =>
+  route.kind === "Item" || route.kind === "Watch" || route.kind === "Room"
+    ? undefined
+    : PageName.of(route, undefined);
+
+function LibrarySkelly({ route }: { readonly route: LibraryRoute }) {
+  if (route.kind === "Library" && route.media === "liveTv") return <GuideSkelly label={label} />;
+  const pivot = (route.kind === "Section" ? route.pivot : undefined) ?? "recommended";
+  const shape = route.kind === "Library" && route.media === "music" ? "square" : "poster";
+  if (pivot === "recommended") return <RowsSkelly shape={shape} label={label} />;
+  if (pivot === "library")
+    return (
+      <div className="flex flex-col gap-4">
+        <ControlsSkelly />
+        <GridSkelly name="multiplex-library-grid" shape={shape} label={label} />
+      </div>
+    );
+  return (
+    <div className="pt-2">
+      <GridSkelly
+        name={`multiplex-${pivot}`}
+        shape={pivot === "categories" ? "category" : shape}
+        label={label}
+      />
+    </div>
+  );
+}
 
 /** A page of its kind, before anything in it is known. */
-function PageSkelly({ route }: { readonly route: Route | undefined }) {
-  const label = "Loading this page";
-  switch (route?.kind) {
+function PageSkelly({ route }: { readonly route: Route }) {
+  switch (route.kind) {
     case "Item":
       return <DetailsSkelly />;
     case "Library":
-    case "Section": {
-      const pivot = (route.kind === "Section" ? route.pivot : undefined) ?? "recommended";
+    case "Section":
       return (
-        <div className="flex min-w-0 flex-1 flex-col gap-6 px-4 py-4 md:px-8">
-          {pivot === "recommended" ? (
-            <RowsSkelly shape="poster" label={label} />
-          ) : (
-            <GridSkelly
-              name={`multiplex-${pivot}`}
-              shape={pivot === "categories" ? "category" : "poster"}
-              label={label}
-            />
-          )}
+        <div className={cn(pageClass, "pt-4")}>
+          <LibrarySkelly route={route} />
         </div>
       );
-    }
+    case "Person":
+      return (
+        <div className={cn(pageClass, "gap-8 pt-6")}>
+          <header className="flex items-center gap-4 md:gap-6">
+            <Skeleton className="size-24 shrink-0 rounded-full md:size-32" />
+            <h1 className="min-w-0 text-2xl font-semibold tracking-tight wrap-anywhere md:text-4xl">
+              {route.name}
+            </h1>
+          </header>
+          <GridSkelly name="multiplex-person" shape="poster" label={label} />
+        </div>
+      );
     case "Hub":
     case "Watchlist":
-    case "Person":
     case "Collection":
       return (
-        <div className="flex min-w-0 flex-1 flex-col px-4 pt-6 md:px-8">
+        <div className={cn(pageClass, "pt-6")}>
           <GridSkelly name="multiplex-page" shape="poster" label={label} />
         </div>
       );
-    case "Rooms":
-    case "Settings":
+    case "Playlist":
       return (
-        <div className="flex min-w-0 flex-1 flex-col px-4 pt-6 md:px-8">
-          <ListSkelly name="multiplex-list-page" count={3} label={label} />
+        <div className={cn(pageClass, "pt-6")}>
+          <PlaylistSkelly count={undefined} label={label} />
+        </div>
+      );
+    case "Rooms":
+      return (
+        <div className={cn(pageClass, "pt-6")}>
+          <ListSkelly name="multiplex-list-page" label={label} />
         </div>
       );
     default:
       return (
-        <Home
-          catalog={placeholderCatalog}
-          watchlist={{ kind: "Unknown" }}
-          begun={null}
-          onSelectWatchlist={noop}
-          onSelect={noop}
-          onPlay={noop}
-          onWatchTogether={noop}
-          onOpenHub={noop}
-          onOpenWatchlist={noop}
-          loading
-        />
+        <div className={cn(homeClass, "px-4 md:px-8")}>
+          <RowsSkelly shape="poster" label={label} />
+        </div>
       );
   }
 }
 
-/** The page as a skeleton, until there is something to show. */
 export function LoadingShell(props: {
-  /** The server it opens, if this browser remembers. */
-  readonly server?: string | undefined;
-  /** What the address names, if it names anything. */
-  readonly route: Route | undefined;
+  readonly client: WebClient;
+  readonly page: Page;
+  /** Who is signed in and which server opens, as far as this browser knows. */
+  readonly user: Remembered | undefined;
+  readonly serverName: string | undefined;
+  /** The address is another one now. */
+  readonly onMoved?: () => void;
+  readonly onSignOut: () => void;
 }) {
-  const { route } = props;
-  const hasTabs = route?.kind === "Library" || route?.kind === "Section";
+  const { client, page } = props;
+  const isPhone = useMediaQuery("max-md");
+  const [route, setRoute] = useState(() => currentRoute() ?? Route.home);
+  const recent = useRecentSearches(props.user?.uuid);
+
+  function follow() {
+    const now = currentRoute() ?? Route.home;
+    setRoute(now);
+    page.follow(now);
+    props.onMoved?.();
+  }
+  const latest = useRef(follow);
+  latest.current = follow;
+  useEffect(() => {
+    const listener = () => latest.current();
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
+  function open(to: Route) {
+    write(to, "push");
+    page.closeModal();
+    follow();
+  }
+  const navigate = (to: Destination) =>
+    open(
+      to === "Home"
+        ? Route.home
+        : to === "Library"
+          ? { kind: "Library", media: null }
+          : { kind: "Rooms" },
+    );
+  const openSearch = useOpenSearch(page, route, open);
+  useShortcuts(page, openSearch);
+  const actions = usePaletteActions(page, { open });
+
+  const isLibrary = route.kind === "Library" || route.kind === "Section";
+  const routeOf = (pivot: LibraryPivot): SectionRoute => ({
+    kind: "Section",
+    sectionKey: route.kind === "Section" ? route.sectionKey : "",
+    pivot,
+    ...(route.kind === "Section" && route.server !== undefined ? { server: route.server } : {}),
+  });
+  const tabs: ReactNode =
+    route.kind === "Section" ? (
+      <LibraryPivotTabs
+        pivots={LibraryPivot.literals}
+        active={route.pivot ?? "recommended"}
+        routeOf={routeOf}
+        onSelect={open}
+        {...(isPhone ? { look: "Line" as const } : {})}
+      />
+    ) : route.kind === "Library" && route.media !== "liveTv" ? (
+      <TabsSkelly />
+    ) : undefined;
+  const account = {
+    session: undefined,
+    userName: props.user?.user,
+    server: undefined,
+    servers: [],
+    homeUsers: [],
+    onSwitchProfile: () => Promise.resolve(undefined),
+    onSwitchServer: noop,
+    onSignOut: props.onSignOut,
+  };
+  const picker = {
+    current: route,
+    groups: [],
+    pinning: null,
+    onOpenServerSection: noop,
+    onOpenLiveTv: noop,
+    onTogglePin: noop,
+    onRetryServer: noop,
+  };
+  const last = Storage.library();
+
   return (
     <div className="h-svh max-w-screen overflow-hidden overscroll-none">
-      <PageTitle name={nameOf(route)} />
+      <PageTitle name={page.modal.kind === "Palette" ? PageName.search : nameOf(route)} />
       <span role="status" className="sr-only">
-        Loading your libraries
+        {props.serverName === undefined
+          ? "Loading your libraries"
+          : `Loading your libraries from ${props.serverName}`}
       </span>
       <SidebarProvider className="h-full min-h-0 overflow-hidden">
-        <Sidebar variant="inset" collapsible="icon">
-          <SidebarHeader>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton size="lg">
-                  <div className="text-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                    <Command className="size-6" />
-                  </div>
-                  <div className="grid flex-1 text-left text-sm leading-tight">
-                    <span className="truncate font-medium">Multiplex</span>
-                    {props.server === undefined ? (
-                      <Skeleton className="mt-1 h-3 w-16 rounded" />
-                    ) : (
-                      <span className="text-sidebar-muted-foreground truncate text-xs">
-                        {props.server}
-                      </span>
-                    )}
-                  </div>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarHeader>
-          <SidebarContent>
-            <Skelly name="sidebar-v1" loading visual="shimmer">
-              <SidebarGroup>
-                <SidebarMenu>
-                  {["Home", "Movies", "TV Shows", "More"].map((item) => (
-                    <SidebarMenuItem key={item}>
-                      <SidebarMenuButton>
-                        <HomeIcon />
-                        <span>{item}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  ))}
-                </SidebarMenu>
-              </SidebarGroup>
-            </Skelly>
-          </SidebarContent>
-          <SidebarFooter>
-            <Skelly name="sidebar-footer-v1" loading visual="shimmer">
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton size="lg">
-                    <div className="bg-muted size-8 rounded-lg" />
-                    <div className="grid flex-1 gap-1 text-left text-sm leading-tight">
-                      <span className="w-fit truncate font-medium">Your name</span>
-                      <span className="w-fit truncate text-xs">your@address.example</span>
-                    </div>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </Skelly>
-          </SidebarFooter>
-        </Sidebar>
-
+        <AppSidebar
+          {...account}
+          {...picker}
+          serverName={props.serverName}
+          pins={undefined}
+          onNavigate={navigate}
+          onSettings={(to) => open({ kind: "Settings", page: to })}
+        />
         <SidebarInset className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]">
-          <div className="@container shrink-0">
-            <header className="border-b border-(--toolbar-border) bg-(--toolbar-background) px-4 text-(--toolbar-foreground) md:px-8">
-              <div className={cn("flex h-16 items-center", hasTabs && "md:max-@4xl:h-12")}>
-                <SidebarTrigger className="-ml-2 hidden md:inline-flex" />
-                <div className="flex items-center gap-2 md:hidden">
-                  <Command aria-hidden="true" className="size-6" />
-                  <span className="text-base font-semibold tracking-tight">Multiplex</span>
-                </div>
-                <Skeleton className="ml-auto hidden h-8 w-56 rounded-lg md:block lg:w-64" />
-              </div>
-              {/* A library's tabs have a line of their own where they do not fit beside the rest. */}
-              {hasTabs ? (
-                <div className="h-11 @4xl:hidden">
-                  <Skeleton className="h-9 w-full rounded-lg md:rounded-full" />
-                </div>
-              ) : null}
-            </header>
-          </div>
-          <PageSkelly route={route} />
+          {isPhone && isLibrary ? (
+            <LibraryHeader
+              title={undefined}
+              serverName={undefined}
+              picker={{ ...picker, pins: [] }}
+              tabs={tabs}
+            />
+          ) : isPhone && route.kind === "Search" ? null : (
+            <AppHeader center={tabs} onSearch={openSearch} onHome={() => navigate("Home")} />
+          )}
+          {route.kind === "Search" ? (
+            <SearchPage
+              client={client}
+              servers={undefined}
+              catalog={undefined}
+              search={page.search}
+              recent={recent}
+              onSelect={noop}
+              onOpenCategory={noop}
+            />
+          ) : route.kind === "Settings" ? (
+            <SettingsView
+              page={route.page}
+              account={account}
+              onOpenPage={(to) => open({ kind: "Settings", page: to })}
+            />
+          ) : (
+            <PageSkelly key={route.kind} route={route} />
+          )}
         </SidebarInset>
+        <MobileNav
+          account={{
+            ...account,
+            onSettings: () => open({ kind: "Settings", page: "appearance" }),
+          }}
+          picker={{ ...picker, pins: [] }}
+          overlay={page.overlay}
+          onOverlay={page.setOverlay}
+          // One on another server, or of another profile, may not be there.
+          lastLibrary={last?.server === Storage.server() ? last : undefined}
+          onOpenLibrary={open}
+          onNavigate={navigate}
+          onSearch={openSearch}
+        />
       </SidebarProvider>
+      {page.modal.kind === "Palette" ? (
+        <CommandPalette
+          client={client}
+          servers={undefined}
+          actions={actions}
+          text={page.search.text}
+          onText={page.search.setText}
+          recent={recent}
+          onSelect={noop}
+          onClose={page.closeModal}
+        />
+      ) : null}
+      {page.modal.kind === "Shortcuts" ? <ShortcutsDialog onClose={page.closeModal} /> : null}
     </div>
   );
 }

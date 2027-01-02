@@ -1,7 +1,9 @@
 import { Loader2 } from "lucide-react";
+import { useRef } from "react";
 import { Skelly } from "use-skelly/react";
 import { cn } from "../lib/utils";
-import { gridClass } from "./gridClass";
+import { useCellsToFill } from "./fillWindow";
+import { categoryGridClass, gridClass } from "./gridClass";
 
 /** Animated inline spinner (never bare ellipsis loading text). */
 export function Spinner(props: { readonly label?: string; readonly className?: string }) {
@@ -18,9 +20,9 @@ export function GridSkelly(props: {
   readonly name: string;
   readonly shape: "poster" | "square" | "photo" | "category";
   readonly label: string;
-  /** How many there will be, if that is known; else enough for a window. */
-  readonly count?: number | undefined;
 }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const cells = useCellsToFill(grid);
   const boxClass =
     props.shape === "square"
       ? "aspect-square"
@@ -28,20 +30,21 @@ export function GridSkelly(props: {
         ? "aspect-[4/3]"
         : "aspect-[160/240]";
   return (
-    <Skelly name={props.name} loading visual="shimmer">
+    // Measured once, so another number of them is another skeleton.
+    <Skelly key={cells} name={props.name} loading visual="shimmer">
       <div aria-busy="true">
         <span className="sr-only" role="status">
           {props.label}
         </span>
         {props.shape === "category" ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {Array.from({ length: 9 }, (_, idx) => (
+          <div ref={grid} className={categoryGridClass}>
+            {Array.from({ length: cells }, (_, idx) => (
               <div key={idx} className="bg-muted aspect-video rounded-lg" />
             ))}
           </div>
         ) : (
-          <div className={gridClass}>
-            {Array.from({ length: props.count ?? 12 }, (_, idx) => (
+          <div ref={grid} className={gridClass}>
+            {Array.from({ length: cells }, (_, idx) => (
               <div key={idx} className="flex w-full flex-col gap-2">
                 <div className={cn("bg-muted rounded-md", boxClass)} />
                 <div className="bg-muted h-4 w-3/4 rounded" />
@@ -58,17 +61,21 @@ export function GridSkelly(props: {
 /** Shape-matched shimmer list for seasons, episodes, friends, and rooms. */
 export function ListSkelly(props: {
   readonly name: string;
-  readonly count: number;
+  /** How many a small panel has room for; without it, enough to fill the window. */
+  readonly count?: number;
   readonly label: string;
 }) {
+  const list = useRef<HTMLDivElement>(null);
+  const cells = useCellsToFill(list);
   return (
-    <Skelly name={props.name} loading visual="shimmer">
+    // Measured once, so another number of them is another skeleton.
+    <Skelly key={cells} name={props.name} loading visual="shimmer">
       <div aria-busy="true">
         <span className="sr-only" role="status">
           {props.label}
         </span>
-        <div className="flex flex-col gap-3">
-          {Array.from({ length: props.count }, (_, idx) => (
+        <div ref={list} className="flex flex-col gap-3">
+          {Array.from({ length: props.count ?? cells }, (_, idx) => (
             <div
               key={idx}
               className="bg-card/60 flex items-center justify-between gap-4 rounded-xl border p-3.5"

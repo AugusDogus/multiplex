@@ -18,6 +18,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { Spinner } from "~/components/ui/spinner";
+import { cn } from "~/lib/utils";
 
 const isToggle = (filter: BrowseFilter) => filter.filterType === "boolean";
 
@@ -35,6 +36,7 @@ export function LibraryControls(props: {
   readonly firstType: string | undefined;
   readonly query: BrowseQuery;
   readonly total: number | undefined;
+  readonly isPhone?: boolean;
   readonly onChange: (next: BrowseQuery) => void;
 }) {
   const { query, onChange } = props;
@@ -50,86 +52,102 @@ export function LibraryControls(props: {
   const Direction = sort.direction === "desc" ? ArrowDown : ArrowUp;
   const sortTitle = type?.sorts.find((option) => option.key === sort.key)?.title ?? "Title";
 
-  return (
-    <div className="-ml-2 flex min-h-8 flex-wrap items-center gap-x-1 gap-y-2 text-sm">
-      {isLoading || filters.length > 0 ? (
-        <Menu open={filtersOpen} onOpenChange={setFiltersOpen}>
-          <Trigger label={`Filter: ${filtered ? "Filtered" : "All"}`}>
-            {filtered ? "Filtered" : "All"}
-            <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
-          </Trigger>
-          <MenuPopup align="start" className="max-h-[60vh]">
+  const isPhone = props.isPhone === true;
+  const filter =
+    isLoading || filters.length > 0 ? (
+      <Menu open={filtersOpen} onOpenChange={setFiltersOpen}>
+        <Trigger isPhone={isPhone} label={`Filter: ${filtered ? "Filtered" : "All"}`}>
+          {filtered ? "Filtered" : "All"}
+          <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
+        </Trigger>
+        <MenuPopup align="start" className="max-h-[60vh]">
+          <MenuCheckboxItem
+            checked={!filtered}
+            onClick={() => onChange(BrowseQuery.cleared(query))}
+          >
+            All
+          </MenuCheckboxItem>
+          {isLoading ? (
+            <div className="flex justify-center py-2">
+              <Spinner className="size-4" aria-label="Loading filters" />
+            </div>
+          ) : null}
+          {toggles.map((toggle) => (
             <MenuCheckboxItem
-              checked={!filtered}
-              onClick={() => onChange(BrowseQuery.cleared(query))}
+              key={toggle.filter}
+              checked={query.filters[toggle.filter] !== undefined}
+              onClick={() => onChange(BrowseQuery.toggled(query, toggle.filter, "1"))}
             >
-              All
+              {toggle.title}
             </MenuCheckboxItem>
-            {isLoading ? (
-              <div className="flex justify-center py-2">
-                <Spinner className="size-4" aria-label="Loading filters" />
-              </div>
-            ) : null}
-            {toggles.map((filter) => (
+          ))}
+          {lists.length > 0 ? <MenuSeparator /> : null}
+          {lists.map((list) => (
+            <FilterValues
+              key={list.filter}
+              client={props.client}
+              server={props.server}
+              filter={list}
+              active={query.filters[list.filter]}
+              wanted={filtersOpen}
+              onPick={(value) => onChange(BrowseQuery.toggled(query, list.filter, value))}
+            />
+          ))}
+        </MenuPopup>
+      </Menu>
+    ) : null;
+  const shown =
+    isLoading && props.firstType !== undefined && query.type === undefined ? (
+      // The words beside it would move over once it is known.
+      <span
+        className={cn(
+          "text-muted-foreground flex items-center gap-1 font-medium",
+          isPhone ? pillClass : "px-2 py-1",
+        )}
+      >
+        {props.firstType}
+        <ChevronDown className="size-4" aria-hidden="true" />
+      </span>
+    ) : types.length > 1 && type !== undefined ? (
+      <Menu>
+        <Trigger isPhone={isPhone} label={`Show: ${type.title}`}>
+          {type.title}
+          <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
+        </Trigger>
+        <MenuPopup align="start">
+          {types.map((option) =>
+            option.id === undefined ? null : (
               <MenuCheckboxItem
-                key={filter.filter}
-                checked={query.filters[filter.filter] !== undefined}
-                onClick={() => onChange(BrowseQuery.toggled(query, filter.filter, "1"))}
+                key={option.id}
+                checked={option === type}
+                closeOnClick
+                onClick={() => onChange(BrowseQuery.withType(option.id ?? ""))}
               >
-                {filter.title}
+                {option.title}
               </MenuCheckboxItem>
-            ))}
-            {lists.length > 0 ? <MenuSeparator /> : null}
-            {lists.map((filter) => (
-              <FilterValues
-                key={filter.filter}
-                client={props.client}
-                server={props.server}
-                filter={filter}
-                active={query.filters[filter.filter]}
-                wanted={filtersOpen}
-                onPick={(value) => onChange(BrowseQuery.toggled(query, filter.filter, value))}
-              />
-            ))}
-          </MenuPopup>
-        </Menu>
-      ) : null}
+            ),
+          )}
+        </MenuPopup>
+      </Menu>
+    ) : null;
 
-      {isLoading && props.firstType !== undefined && query.type === undefined ? (
-        // The words beside it would move over once it is known.
-        <span className="text-muted-foreground flex items-center gap-1 px-2 py-1 font-medium">
-          {props.firstType}
-          <ChevronDown className="size-4" aria-hidden="true" />
-        </span>
-      ) : types.length > 1 && type !== undefined ? (
-        <Menu>
-          <Trigger label={`Show: ${type.title}`}>
-            {type.title}
-            <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
-          </Trigger>
-          <MenuPopup align="start">
-            {types.map((option) =>
-              option.id === undefined ? null : (
-                <MenuCheckboxItem
-                  key={option.id}
-                  checked={option === type}
-                  closeOnClick
-                  onClick={() => onChange(BrowseQuery.withType(option.id ?? ""))}
-                >
-                  {option.title}
-                </MenuCheckboxItem>
-              ),
-            )}
-          </MenuPopup>
-        </Menu>
-      ) : null}
+  return (
+    <div
+      className={cn(
+        "flex min-h-8 flex-wrap items-center gap-y-2 text-sm",
+        isPhone ? "gap-x-2" : "-ml-2 gap-x-1",
+      )}
+    >
+      {isPhone ? shown : filter}
+      {isPhone ? filter : shown}
 
       <Menu>
         <Trigger
+          isPhone={isPhone}
           label={`Sort by ${sortTitle}, ${sort.direction === "desc" ? "descending" : "ascending"}`}
         >
           <Direction className="text-muted-foreground size-4" aria-hidden="true" />
-          By {sortTitle}
+          {isPhone ? sortTitle : `By ${sortTitle}`}
         </Trigger>
         <MenuPopup align="start" className="max-h-[60vh]">
           {(type?.sorts ?? []).map((option) => (
@@ -145,7 +163,12 @@ export function LibraryControls(props: {
         </MenuPopup>
       </Menu>
 
-      {props.total === undefined || props.total === 0 ? null : (
+      {props.total === undefined || props.total === 0 ? null : isPhone ? (
+        <span className="text-muted-foreground ml-auto text-xs tabular-nums">
+          <span aria-hidden="true">{props.total.toLocaleString()}</span>
+          <span className="sr-only">{Format.itemCount(props.total)}</span>
+        </span>
+      ) : (
         <span className="text-muted-foreground ml-1 tabular-nums">
           {Format.itemCount(props.total)}
         </span>
@@ -154,13 +177,24 @@ export function LibraryControls(props: {
   );
 }
 
-function Trigger({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+/** On a phone, where each is pressed with a finger: outlined, and all as tall. */
+const pillClass =
+  "border-foreground/15 relative h-8 rounded-full border px-3 text-[0.8125rem] after:absolute after:-inset-y-1.5 after:inset-x-0";
+
+function Trigger(props: {
+  readonly label: string;
+  readonly isPhone: boolean;
+  readonly children: ReactNode;
+}) {
   return (
     <MenuTrigger
-      aria-label={label}
-      className="hover:bg-accent/60 focus-visible:ring-ring flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-medium outline-none focus-visible:ring-2"
+      aria-label={props.label}
+      className={cn(
+        "hover:bg-accent/60 focus-visible:ring-ring flex cursor-pointer items-center gap-1 font-medium whitespace-nowrap outline-none focus-visible:ring-2",
+        props.isPhone ? pillClass : "rounded-md px-2 py-1",
+      )}
     >
-      {children}
+      {props.children}
     </MenuTrigger>
   );
 }

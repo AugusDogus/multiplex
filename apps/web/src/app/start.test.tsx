@@ -1,0 +1,90 @@
+/** What the viewer does before the account has answered, and in Search. */
+import { expect, test } from "bun:test";
+import { Storage } from "./storage";
+import { testApp } from "./testApp";
+
+const { act, browser, app, servers, render, openHome, until, address, page, click, press, go } =
+  testApp();
+
+const primary = (href: string) => `nav[aria-label="Primary"] a[href="${href}"]`;
+
+/** Goes to the page `at` as Back and Forward do. */
+async function visit(at: string) {
+  browser.history.pushState({ mpxDepth: 1 }, "", at);
+  await act(async () => window.dispatchEvent(new Event("popstate")));
+}
+
+/** Signs in to servers that take their time, which shows the app's frame. */
+async function openSlowly() {
+  servers.haus.delayMs = 250;
+  browser.happyDOM.setURL("http://127.0.0.1/");
+  await render();
+  await act(async () => void app.account?.openProfile(servers.client, servers.token));
+  expect(app.account?.screen.kind).toBe("Reaching");
+}
+
+async function type(words: string) {
+  const field = document.querySelector("[data-search-field]");
+  if (field === null) throw new Error("There is no field.");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(browser.HTMLInputElement.prototype, "value")?.set?.call(
+      field,
+      words,
+    );
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+test("a tab pressed while the server is awaited stays open once it answers", async () => {
+  await openSlowly();
+  expect(document.querySelector("main [aria-busy=true]")).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/Connecting|Signed in as/);
+  await click(primary("/library"));
+  expect(address()).toBe("/library");
+  expect(document.querySelector(primary("/library"))?.getAttribute("aria-current")).toBe("page");
+  await until(() => app.account?.screen.kind === "Ready", "the server did not answer");
+  expect(address()).toContain("/library");
+  expect(document.title).toContain("Movies");
+  await until(() => page().includes("Afterglow"), "the library is empty");
+});
+
+test("Back and Settings work before the server answers", async () => {
+  await openSlowly();
+  await click(primary("/library"));
+  await go("back");
+  expect(address()).toBe("/");
+  await visit("/settings/appearance");
+  expect(address()).toBe("/settings/appearance");
+  expect(page()).toContain("Color scheme");
+  await until(() => app.account?.screen.kind === "Ready", "the server did not answer");
+  expect(page()).toContain("Color scheme");
+});
+
+test("what is typed before the server answers is searched for then, and remembered", async () => {
+  await openSlowly();
+  await visit("/search");
+  await type("after");
+  await until(() => app.account?.screen.kind === "Ready", "the server did not answer");
+  await until(() => document.querySelector('main a[href^="/item/"]') !== null, "nothing was found");
+  const profile = app.account?.current()?.session.user.uuid ?? "";
+  expect(Storage.recentSearches(profile)).toEqual([]);
+  await click('main a[href^="/item/"]');
+  expect(address()).toContain("/item/");
+  expect(Storage.recentSearches(profile)).toEqual(["after"]);
+  // It is there the next time, and goes with its X.
+  await go("back");
+  await type("");
+  expect(page()).toContain("Recent");
+  await press("Remove after");
+  expect(page()).not.toContain("Recent");
+});
+
+test("Search offers the categories of the pinned libraries, and a tile opens one", async () => {
+  await openHome();
+  await visit("/search");
+  const tile = 'ul[aria-label="Movies categories"] a';
+  await until(() => document.querySelector(tile) !== null, "there are no categories");
+  expect(document.querySelectorAll(tile).length).toBeLessThanOrEqual(6);
+  await click(tile);
+  expect(address()).toMatch(/^\/library\?section=1&pivot=library&genre=\d+/);
+});

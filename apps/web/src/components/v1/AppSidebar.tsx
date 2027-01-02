@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  CircleUserRound,
   ChevronsUpDown,
   Command,
   Home,
@@ -8,22 +9,27 @@ import {
   MonitorPlay,
   MoreHorizontal,
   Palette,
+  Server,
   Settings,
+  Users,
 } from "lucide-react";
 import { useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { type Destination, Route, type SettingsPage, settingsPages } from "~/app/router";
 import type { LibraryRow } from "~/app/serverLibraries";
-import type { Session } from "~/client/auth";
-import type { VerifiedServer } from "~/client/discovery";
-import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
+import { PinDialog, ProfileFace, useProfileSwitch } from "~/app/Profiles";
+import { Home as HomeProfile } from "~/client/home";
 import {
   Menu,
+  MenuCheckboxItem,
   MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuSeparator,
+  MenuSub,
+  MenuSubPopup,
+  MenuSubTrigger,
   MenuTrigger,
 } from "~/components/ui/menu";
 import {
@@ -36,9 +42,13 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSkeleton,
 } from "~/components/ui/sidebar";
 import { useSidebar } from "~/components/ui/sidebar-context";
-import { Account, type AccountLink } from "./account";
+import { Skeleton } from "~/components/ui/skeleton";
+import { Account } from "./account";
+import type { AccountActions } from "./AccountDrawer";
+import { AccountFace } from "./AccountFace";
 import {
   hasTwin,
   type LibraryRowActions,
@@ -51,22 +61,27 @@ import {
 const settingsIcons: Readonly<Record<SettingsPage, LucideIcon>> = {
   appearance: Palette,
   playback: MonitorPlay,
+  account: CircleUserRound,
 };
 
-export interface AppSidebarProps extends SidebarAllProps {
-  readonly session: Session;
-  /** Home's. */
-  readonly server: VerifiedServer;
-  /** Pinned libraries on any server, in Plex order. */
-  readonly pins: readonly LibraryRow[];
+export interface AppSidebarProps extends SidebarAllProps, AccountActions {
+  /** What this browser calls Home's server until it has answered. */
+  readonly serverName?: string | undefined;
+  /** Pinned libraries on any server, in Plex order; nothing until they are known. */
+  readonly pins: readonly LibraryRow[] | undefined;
   readonly onNavigate: (destination: Destination) => void;
   readonly onSettings: (page: SettingsPage) => void;
-  readonly onSignOut: () => void;
 }
 
 export function AppSidebar({
   session,
+  userName,
   server,
+  serverName = server?.name,
+  servers,
+  homeUsers,
+  onSwitchProfile,
+  onSwitchServer,
   groups,
   pins,
   current,
@@ -92,10 +107,6 @@ export function AppSidebar({
     },
   };
 
-  const avatarUrl = Account.avatar(session.user);
-  const userInitials = Account.initials(session.user.title);
-  const subscription = Account.subscription(session.user);
-
   return (
     <Sidebar variant="inset" collapsible="offcanvas">
       <SidebarHeader>
@@ -120,9 +131,13 @@ export function AppSidebar({
               </div>
               <div className="grid flex-1 text-left text-sm leading-tight">
                 <span className="truncate font-medium">Multiplex</span>
-                <span className="web-account__server text-sidebar-muted-foreground truncate text-xs">
-                  {server.name}
-                </span>
+                {serverName === undefined ? (
+                  <Skeleton className="mt-1 h-3 w-16 rounded" />
+                ) : (
+                  <span className="web-account__server text-sidebar-muted-foreground truncate text-xs">
+                    {serverName}
+                  </span>
+                )}
               </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -201,7 +216,8 @@ export function AppSidebar({
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
-              {pins.map((row) => (
+              {pins === undefined ? <ComingRows /> : null}
+              {pins?.map((row) => (
                 <SidebarLibraryItem
                   key={rowKey(row)}
                   row={row}
@@ -231,6 +247,13 @@ export function AppSidebar({
               </SidebarMenu>
             </SidebarGroup>
 
+            {pins === undefined ? (
+              <SidebarGroup>
+                <SidebarMenu>
+                  <ComingRows />
+                </SidebarMenu>
+              </SidebarGroup>
+            ) : null}
             <SidebarAll
               groups={groups}
               onOpenLiveTv={(machineIdentifier) => {
@@ -247,81 +270,22 @@ export function AppSidebar({
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <Menu>
-              <MenuTrigger
-                render={
-                  <SidebarMenuButton
-                    size="lg"
-                    className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
-                  />
-                }
-              >
-                <Avatar className="size-8 rounded-lg">
-                  {avatarUrl ? <AvatarImage src={avatarUrl} alt={session.user.title} /> : null}
-                  <AvatarFallback className="bg-background rounded-lg border">
-                    {userInitials}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-medium">{session.user.title}</span>
-                  <span className="text-sidebar-muted-foreground truncate text-xs">
-                    {Account.detail(session.user)}
-                  </span>
-                </div>
-                <ChevronsUpDown className="ml-auto size-4" />
-              </MenuTrigger>
-              <MenuPopup
-                className="w-(--anchor-width) min-w-56"
-                // Over the sidebar, not over what is on the page.
-                side={isMobile ? "bottom" : "top"}
-                align="start"
-                sideOffset={4}
-              >
-                <MenuGroup>
-                  <MenuGroupLabel className="p-0 font-normal">
-                    <div className="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
-                      <Avatar className="size-8 rounded-lg">
-                        {avatarUrl ? (
-                          <AvatarImage src={avatarUrl} alt={session.user.title} />
-                        ) : null}
-                        <AvatarFallback className="rounded-lg">{userInitials}</AvatarFallback>
-                      </Avatar>
-                      <div className="grid flex-1 text-left text-sm leading-tight">
-                        <span className="text-popover-foreground truncate font-medium">
-                          {session.user.title}
-                        </span>
-                        <span className="text-muted-foreground truncate text-xs">
-                          {Account.detail(session.user)}
-                        </span>
-                      </div>
-                    </div>
-                  </MenuGroupLabel>
-                </MenuGroup>
-                <MenuSeparator />
-                <PlexLink {...subscription} />
-                <MenuSeparator />
-                <MenuGroup>
-                  {Account.links.map((link) => (
-                    <PlexLink key={link.href} {...link} />
-                  ))}
-                </MenuGroup>
-                <MenuSeparator />
-                <MenuItem
-                  onClick={() => {
-                    closeMobile();
-                    onSettings("appearance");
-                  }}
-                >
-                  <Settings />
-                  Settings
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem onClick={onSignOut}>
-                  <LogOut />
-                  Sign Out
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
+            <AccountMenu
+              session={session}
+              userName={userName}
+              server={server}
+              servers={servers}
+              homeUsers={homeUsers}
+              // Over the sidebar, not over what is on the page.
+              side={isMobile ? "bottom" : "top"}
+              onSwitchProfile={onSwitchProfile}
+              onSwitchServer={onSwitchServer}
+              onSettings={() => {
+                closeMobile();
+                onSettings("appearance");
+              }}
+              onSignOut={onSignOut}
+            />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
@@ -329,11 +293,153 @@ export function AppSidebar({
   );
 }
 
-function PlexLink({ label, href, icon: Icon }: AccountLink) {
+/** The libraries that are pinned, while nobody knows which. */
+const ComingRows = () =>
+  ["one", "two", "three"].map((row) => (
+    <SidebarMenuItem key={row}>
+      <SidebarMenuSkeleton showIcon />
+    </SidebarMenuItem>
+  ));
+
+/** The account at the foot of the sidebar: who it is, its profiles and servers, and Settings. */
+function AccountMenu(
+  props: AccountActions & {
+    readonly side: "top" | "bottom";
+    readonly onSettings: () => void;
+  },
+) {
+  const { session, userName, server, servers, homeUsers } = props;
+  const switching = useProfileSwitch(props.onSwitchProfile);
+  const name = session?.user.title ?? userName;
+  const plan = session && Account.plan(session.user);
+  const nameLine =
+    name === undefined ? (
+      <Skeleton className="my-0.5 h-3.5 w-24 rounded" />
+    ) : (
+      <span className="truncate font-medium">{name}</span>
+    );
+  const face = (fallbackClassName: string) => (
+    <AccountFace
+      session={session}
+      name={userName}
+      className="size-8 rounded-lg"
+      fallbackClassName={fallbackClassName}
+    />
+  );
   return (
-    <MenuItem render={<a href={href} target="_blank" rel="noopener noreferrer" />}>
-      <Icon />
-      {label}
-    </MenuItem>
+    <>
+      <Menu>
+        <MenuTrigger
+          render={
+            <SidebarMenuButton
+              size="lg"
+              aria-label={name === undefined ? "Your account" : undefined}
+              className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
+            />
+          }
+        >
+          {face("bg-background rounded-lg border")}
+          <div className="grid flex-1 text-left text-sm leading-tight">
+            {nameLine}
+            {session === undefined ? (
+              <Skeleton className="my-0.5 h-3 w-32 rounded" />
+            ) : (
+              <span className="text-sidebar-muted-foreground truncate text-xs">
+                {Account.detail(session.user)}
+              </span>
+            )}
+          </div>
+          <ChevronsUpDown className="ml-auto size-4" />
+        </MenuTrigger>
+        <MenuPopup
+          className="w-(--anchor-width) min-w-56"
+          side={props.side}
+          align="start"
+          sideOffset={4}
+        >
+          <MenuGroup>
+            <MenuGroupLabel className="p-0 font-normal">
+              <div className="flex items-center gap-2 px-2 py-1.5 text-left text-sm">
+                {face("rounded-lg")}
+                <div className="text-popover-foreground grid flex-1 text-left text-sm leading-tight">
+                  {nameLine}
+                  {plan === undefined ? null : (
+                    <span className="text-muted-foreground truncate text-xs">{plan}</span>
+                  )}
+                </div>
+              </div>
+            </MenuGroupLabel>
+          </MenuGroup>
+          <MenuSeparator />
+          {homeUsers.length > 1 ? (
+            <MenuSub>
+              <MenuSubTrigger>
+                <Users />
+                <span className="shrink-0">Switch Profile</span>
+                <span className="text-muted-foreground min-w-0 flex-1 truncate text-right text-xs">
+                  {homeUsers.length} profiles
+                </span>
+              </MenuSubTrigger>
+              <MenuSubPopup className="max-h-[60vh] min-w-48">
+                {homeUsers.map((user) => (
+                  <MenuCheckboxItem
+                    key={user.id}
+                    checked={user.id === session?.user.id}
+                    closeOnClick
+                    onClick={() => user.id === session?.user.id || switching.choose(user)}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ProfileFace user={user} />
+                      <span className="truncate">{HomeProfile.label(user)}</span>
+                      {user.protected ? (
+                        <span className="text-muted-foreground ml-auto text-xs">PIN</span>
+                      ) : null}
+                    </span>
+                  </MenuCheckboxItem>
+                ))}
+              </MenuSubPopup>
+            </MenuSub>
+          ) : null}
+          {servers.length > 1 ? (
+            <MenuSub>
+              <MenuSubTrigger>
+                <Server />
+                <span className="shrink-0">Server</span>
+                <span className="text-muted-foreground min-w-0 flex-1 truncate text-right text-xs">
+                  {server?.name}
+                </span>
+              </MenuSubTrigger>
+              <MenuSubPopup className="max-h-[60vh] min-w-48">
+                {servers.map((entry) => (
+                  <MenuCheckboxItem
+                    key={entry.machineIdentifier}
+                    checked={entry.machineIdentifier === server?.machineIdentifier}
+                    closeOnClick
+                    onClick={() => props.onSwitchServer(entry.machineIdentifier)}
+                  >
+                    <span className="grid leading-tight">
+                      <span className="truncate">{entry.name}</span>
+                      <span className="text-muted-foreground text-xs">
+                        {Account.serverDetail(entry)}
+                      </span>
+                    </span>
+                  </MenuCheckboxItem>
+                ))}
+              </MenuSubPopup>
+            </MenuSub>
+          ) : null}
+          <MenuItem onClick={props.onSettings}>
+            <Settings />
+            Settings
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem onClick={props.onSignOut}>
+            <LogOut />
+            Sign Out
+          </MenuItem>
+        </MenuPopup>
+      </Menu>
+      <PinDialog switching={switching} />
+    </>
   );
 }

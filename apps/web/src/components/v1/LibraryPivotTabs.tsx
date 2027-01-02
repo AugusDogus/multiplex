@@ -80,10 +80,19 @@ export interface LibraryPivotTabsProps {
   readonly active: LibraryPivot;
   readonly routeOf: (pivot: LibraryPivot) => LibraryRoute;
   readonly onSelect: (route: LibraryRoute) => void;
+  /** Words over a line, as under a library's name on a phone. */
+  readonly look?: "Line";
 }
 type LibraryRoute = Extract<Route, { readonly kind: "Section" }>;
 
-export function LibraryPivotTabs({ pivots, active, routeOf, onSelect }: LibraryPivotTabsProps) {
+export function LibraryPivotTabs({
+  pivots,
+  active,
+  routeOf,
+  onSelect,
+  look,
+}: LibraryPivotTabsProps) {
+  const isLine = look === "Line";
   const hrefOf = useServerHref();
   const scrollRef = useRef<HTMLElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
@@ -194,14 +203,21 @@ export function LibraryPivotTabs({ pivots, active, routeOf, onSelect }: LibraryP
     <nav
       ref={scrollRef}
       aria-label="Library views"
-      className="scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 md:gap-0 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1"
+      className={
+        isLine
+          ? "scrollbar-hide relative flex min-w-0 overflow-x-auto px-1.5"
+          : "scrollbar-hide md:bg-muted relative flex w-full max-w-full min-w-0 items-center justify-start gap-1 overflow-x-auto bg-transparent px-4 py-0.5 md:gap-0 max-md:mask-r-from-[calc(100%-1rem)] md:w-fit md:rounded-full md:p-1"
+      }
     >
       <span
         ref={pillRef}
         aria-hidden="true"
         onTransitionEnd={onPillTransitionEnd}
         className={cn(
-          "border-border/60 bg-muted md:bg-background pointer-events-none absolute top-0 left-0 z-0 rounded-lg border shadow-sm md:rounded-full md:border-0 md:shadow-sm",
+          "pointer-events-none absolute top-0 left-0 z-0",
+          isLine
+            ? "after:bg-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.75 after:rounded-full"
+            : "border-border/60 bg-muted md:bg-background rounded-lg border shadow-sm md:rounded-full md:border-0 md:shadow-sm",
           motionEnabled &&
             "transition-[transform,width,height] duration-[280ms] ease-in-out motion-reduce:transition-none",
           pill.ready ? "opacity-100" : "opacity-0",
@@ -225,10 +241,14 @@ export function LibraryPivotTabs({ pivots, active, routeOf, onSelect }: LibraryP
             draggable={false}
             onClick={(event) => InAppLink.follow(event, () => onSelect(route))}
             className={cn(
-              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @6xl/appheader:gap-2 @6xl/appheader:px-4",
-              isActive
-                ? "text-foreground"
-                : "text-muted-foreground hover:border-border/60 hover:bg-muted/50 hover:text-foreground md:hover:bg-transparent",
+              "focus-visible:ring-ring relative z-10 flex shrink-0 cursor-pointer items-center whitespace-nowrap transition-colors duration-200 ease-out focus-visible:ring-2 focus-visible:outline-none",
+              isLine
+                ? "min-h-11 rounded-md px-2.5 text-sm font-semibold focus-visible:ring-inset"
+                : "rounded-lg border border-transparent px-2 py-1.5 text-[13px] font-medium md:rounded-full md:border-0 @2xl/appheader:px-3 @2xl/appheader:text-sm @6xl/appheader:gap-2 @6xl/appheader:px-4",
+              isActive ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              !isLine &&
+                !isActive &&
+                "hover:border-border/60 hover:bg-muted/50 md:hover:bg-transparent",
             )}
           >
             <span className="inline-flex items-center @6xl/appheader:gap-2">

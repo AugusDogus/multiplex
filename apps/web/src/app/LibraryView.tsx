@@ -20,7 +20,7 @@ import { LibraryControls } from "../components/v1/LibraryControls";
 import { MediaCarousel } from "../components/v1/MediaCarousel";
 import { MediaPosterCard } from "../components/v1/MediaPosterCard";
 import { Ambience } from "./Ambience";
-import { gridClass } from "./gridClass";
+import { categoryGridClass, gridClass } from "./gridClass";
 import { type Catalog, HubLink, type HubPage, ItemTile, RowTitle, shelfTypes } from "./Home";
 import { worded, words } from "./Hero";
 import { InAppLink } from "./inAppLink";
@@ -178,9 +178,11 @@ export function LibraryView(
     readonly onTune: (channel: Channel) => void;
     /** Opens the page of a playlist, from the library `sectionKey`. */
     readonly onOpenPlaylist: (playlist: Playlist, sectionKey: string) => void;
+    /** Under the library's own header on a phone. */
+    readonly isPhone?: boolean;
   },
 ) {
-  const { client, catalog, route } = props;
+  const { client, catalog, route, isPhone = false } = props;
   const current = useMemo(
     () => LibraryTabs.select(LibraryTabs.of(catalog), route),
     [catalog, route],
@@ -212,6 +214,7 @@ export function LibraryView(
           client={client}
           server={catalog.server}
           library={current.library}
+          isPhone={isPhone}
           pivot={LibraryTabs.pivot(
             route,
             LibraryTabs.pivots(catalog, current.library.section.key, route),
@@ -236,6 +239,7 @@ type SectionProps = ItemActions & {
   readonly client: WebClient;
   readonly server: VerifiedServer;
   readonly library: Library;
+  readonly isPhone: boolean;
 };
 
 function Section(
@@ -250,16 +254,11 @@ function Section(
 ) {
   const { client, server, library, onRoute } = props;
   const sectionKey = library.section.key;
-  const browse = (query: BrowseQuery): SectionRoute => ({
-    kind: "Section",
-    sectionKey,
-    pivot: "library",
-    ...(BrowseQuery.same(query, BrowseQuery.empty) ? {} : { query }),
-  });
   const shared = {
     client,
     server,
     library,
+    isPhone: props.isPhone,
     onSelect: props.onSelect,
     onPlay: props.onPlay,
     onWatchTogether: props.onWatchTogether,
@@ -272,7 +271,7 @@ function Section(
         <BrowseTab
           {...shared}
           query={props.query ?? BrowseQuery.empty}
-          onChange={(query) => onRoute(browse(query), "push")}
+          onChange={(query) => onRoute(browsed(sectionKey, query), "push")}
         />
       );
     case "collections":
@@ -283,7 +282,7 @@ function Section(
       return (
         <Categories
           {...shared}
-          routeOf={(category) => browse(BrowseQuery.ofCategory(category.key))}
+          routeOf={(category) => categoryRoute(sectionKey, category)}
           onOpen={(route) => onRoute(route, "push")}
         />
       );
@@ -383,6 +382,7 @@ function BrowseTab(
           types.kind === "Loading" ? undefined : types.kind === "Loaded" ? types.value : noTypes
         }
         firstType={firstType[library.kind]}
+        isPhone={props.isPhone}
         query={query}
         total={total}
         onChange={props.onChange}
@@ -530,10 +530,7 @@ function Categories(
     return <LoadFailed what={`${title} categories`} problem={state.problem} onRetry={retry} />;
   if (state.value.length === 0) return <Quiet>No categories in this library.</Quiet>;
   return (
-    <ul
-      className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3", topOfGrid)}
-      aria-label={`${title} categories`}
-    >
+    <ul className={cn(categoryGridClass, topOfGrid)} aria-label={`${title} categories`}>
       {state.value.map((category) => {
         const route = props.routeOf(category);
         return (
@@ -546,7 +543,21 @@ function Categories(
   );
 }
 
-function CategoryTile(props: {
+/** The Library tab of `sectionKey`, as `query` narrows and orders it. */
+const browsed = (sectionKey: string, query: BrowseQuery): SectionRoute => ({
+  kind: "Section",
+  sectionKey,
+  pivot: "library",
+  ...(BrowseQuery.same(query, BrowseQuery.empty) ? {} : { query }),
+});
+
+/** The library of `sectionKey` with only what is in `category`. */
+export const categoryRoute = (sectionKey: string, category: BrowseValue) =>
+  browsed(sectionKey, BrowseQuery.ofCategory(category.key));
+
+export function CategoryTile(props: {
+  /** `Small` has its name in the corner, for many of them on a phone. */
+  readonly size?: "Small";
   readonly category: BrowseValue;
   readonly route: SectionRoute;
   readonly onOpen: () => void;
@@ -554,17 +565,33 @@ function CategoryTile(props: {
   const { category } = props;
   const art = useServerImage(category.thumb, 640, 360);
   const hrefOf = useServerHref();
+  const isSmall = props.size === "Small";
   return (
     <a
       href={hrefOf(props.route)}
       onClick={(event) => InAppLink.follow(event, props.onOpen)}
-      className="group bg-muted focus-visible:ring-ring relative flex aspect-video items-center justify-center overflow-hidden rounded-lg shadow-md transition-transform outline-none focus-visible:ring-2 active:scale-[0.99]"
+      className={cn(
+        "group bg-muted focus-visible:ring-ring relative flex overflow-hidden rounded-lg shadow-md transition-transform outline-none focus-visible:ring-2 active:scale-[0.99]",
+        isSmall ? "aspect-2/1 items-end" : "aspect-video items-center justify-center",
+      )}
     >
       {art === undefined ? null : (
         <img src={art} alt="" className="absolute inset-0 size-full object-cover" />
       )}
-      <span className="absolute inset-0 bg-black/45 transition-colors group-hover:bg-black/30" />
-      <span className="relative px-3 text-center text-lg font-semibold text-white drop-shadow">
+      <span
+        className={cn(
+          "absolute inset-0",
+          isSmall
+            ? "bg-linear-to-t from-black/80 via-black/30 to-black/10"
+            : "bg-black/45 transition-colors group-hover:bg-black/30",
+        )}
+      />
+      <span
+        className={cn(
+          "relative font-semibold text-white drop-shadow",
+          isSmall ? "line-clamp-2 p-3 text-base leading-tight" : "px-3 text-center text-lg",
+        )}
+      >
         {category.title}
       </span>
     </a>

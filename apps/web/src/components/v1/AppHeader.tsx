@@ -25,7 +25,6 @@ export interface AppHeaderBreadcrumb {
 export interface AppHeaderProps {
   readonly breadcrumbs?: readonly AppHeaderBreadcrumb[] | undefined;
   readonly center?: ReactNode;
-  readonly mobile?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onSearch: () => void;
   readonly onHome: () => void;
@@ -40,28 +39,16 @@ function isMacClient() {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 }
 
-export function AppHeader({
-  breadcrumbs,
-  center,
-  mobile,
-  trailing,
-  onSearch,
-  onHome,
-}: AppHeaderProps) {
+export function AppHeader({ breadcrumbs, center, trailing, onSearch, onHome }: AppHeaderProps) {
   const isMac = useSyncExternalStore(subscribePlatform, isMacClient, () => false);
   const isCollapsed = useSidebar().state === "collapsed";
   const centerLayout = center !== undefined;
-  const hasCustomMobile = mobile !== undefined;
   const hasBreadcrumb = (breadcrumbs?.length ?? 0) > 0;
-  const showLogoOnMobile = !hasCustomMobile && !hasBreadcrumb;
+  const showLogoOnMobile = !hasBreadcrumb;
 
   const leading = (
     <div className="flex min-w-0 flex-1 items-center gap-2">
       <SidebarTrigger className="-ml-2 hidden md:inline-flex" />
-
-      {hasCustomMobile ? (
-        <div className="flex w-full min-w-0 items-center md:hidden">{mobile}</div>
-      ) : null}
 
       {/* On desktop the sidebar carries the brand until it is collapsed. */}
       {showLogoOnMobile || isCollapsed ? (
@@ -83,7 +70,7 @@ export function AppHeader({
       {hasBreadcrumb && breadcrumbs ? (
         <>
           <Separator orientation="vertical" className="mr-1 hidden h-4 md:block" />
-          <Breadcrumb className={cn("min-w-0", hasCustomMobile ? "hidden md:block" : "flex-1")}>
+          <Breadcrumb className="min-w-0 flex-1">
             <BreadcrumbList className="scrollbar-hide flex-nowrap overflow-x-auto">
               {breadcrumbs.map((crumb, index) => (
                 <Fragment key={`${crumb.label}-${index}`}>

@@ -155,6 +155,10 @@ export function Demo(props: {
               <AppSidebar
                 session={session}
                 server={demoServer}
+                servers={[]}
+                homeUsers={[]}
+                onSwitchProfile={() => Promise.resolve(undefined)}
+                onSwitchServer={nothing}
                 current={start}
                 groups={groups}
                 pins={[moviesRow]}

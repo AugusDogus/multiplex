@@ -13,9 +13,7 @@ import {
 import { problemCard } from "../components/ui/problem";
 import { cn } from "../lib/utils";
 import { Spinner } from "./Loading";
-import { LoadingShell } from "./LoadingShell";
 import { PageTitle } from "./PageTitle";
-import type { Route } from "./router";
 import type { Unreached } from "./openAccount";
 import type { Reaching } from "./reconnect";
 import type { Lack } from "./serverWatch";
@@ -223,15 +221,14 @@ export function ReachPage(
   props: ReachActions & {
     readonly state: Reaching<Unreached>;
     readonly waiting: Waiting;
-    /** The page to show a skeleton of. */
-    readonly route: Route | undefined;
+    /** The app around a skeleton, for as long as there is nothing to say. */
+    readonly shell: ReactNode;
     readonly onSignOut: () => void;
   },
 ) {
   const { state, waiting } = props;
   const { dialog, open, choose } = useServerChoice(state, props);
-  if (state.failure === undefined && !state.slow)
-    return <LoadingShell server={waiting.server} route={props.route} />;
+  if (state.failure === undefined && !state.slow) return props.shell;
   const offer = otherServer(state);
   return (
     <main

@@ -87,6 +87,8 @@ export function breadcrumbs(
       return [{ label: "Watchlist" }];
     case "Rooms":
       return [{ label: "Watch Together" }];
+    case "Search":
+      return [{ label: "Search" }];
     case "Settings":
       return [
         { label: "Settings" },

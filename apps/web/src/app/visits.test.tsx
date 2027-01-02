@@ -96,7 +96,7 @@ test("what the account keeps is the same on Home after it changed on another ser
 test("choosing a server in Settings moves Home, now and for the next start", async () => {
   await openHome();
   await act(async () => app.page?.setModal({ kind: "None" }));
-  browser.history.pushState({ mpxDepth: 1 }, "", "/settings/appearance");
+  browser.history.pushState({ mpxDepth: 1 }, "", "/settings/account");
   await act(async () => window.dispatchEvent(new Event("popstate")));
   await until(() => hasButton("Cabin"), "there are no servers to choose from");
   await press("Cabin");

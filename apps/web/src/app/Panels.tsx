@@ -13,15 +13,18 @@ import { AddToPlaylistDialog } from "../components/v1/AddToPlaylistDialog";
 import { MediaInfoDialog } from "../components/v1/MediaInfoDialog";
 import type { Ready } from "./catalogCache";
 import { CommandPalette, ShortcutsDialog } from "./CommandPalette";
-import type { Modal } from "./page";
 import type { Found, PaletteAction } from "./palette";
+import type { Modal, Page } from "./page";
 import { Invite } from "./People";
+import type { Recent } from "./recentSearches";
 
 /** The dialogs that open over any page. */
 export function Panels(props: {
   readonly ready: Ready;
   readonly modal: Modal;
   readonly actions: readonly PaletteAction[];
+  readonly search: Page["search"];
+  readonly recent: Recent;
   readonly onFound: (found: Found) => void;
   readonly onStartRoom: (
     item: MediaItem,
@@ -91,6 +94,9 @@ export function Panels(props: {
           client={client}
           servers={servers}
           actions={props.actions}
+          text={props.search.text}
+          onText={props.search.setText}
+          recent={props.recent}
           onSelect={props.onFound}
           onClose={props.onClose}
         />

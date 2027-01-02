@@ -102,8 +102,13 @@ export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session
 const decodeSaved = S.decodeUnknownResult(S.fromJsonString(Saved));
 const decodeCatalog = S.decodeUnknownResult(S.fromJsonString(CachedCatalog));
 /** Whose sign-in is saved and where it opens, to name both before Plex answers. */
-const Remembered = S.Struct({ user: S.String, server: S.String });
-type Remembered = typeof Remembered.Type;
+const Remembered = S.Struct({
+  user: S.String,
+  server: S.String,
+  /** The profile, for what this browser keeps of it. */
+  uuid: S.optionalKey(S.String),
+});
+export type Remembered = typeof Remembered.Type;
 const decodeRemembered = S.decodeUnknownResult(S.fromJsonString(Remembered));
 const decodePlayback = S.decodeUnknownResult(S.fromJsonString(PlaybackPreferences));
 /** How loud the players are, and whether they are muted. */
@@ -113,6 +118,16 @@ const Sound = S.Struct({
 });
 type Sound = typeof Sound.Type;
 const decodeSound = S.decodeUnknownResult(S.fromJsonString(Sound));
+
+const decodeSearches = S.decodeUnknownResult(
+  S.fromJsonString(S.Record(S.String, S.Array(S.String))),
+);
+/** What was searched for, by the profile that did. */
+function searches(): Readonly<Record<string, readonly string[]>> {
+  const raw = read(keys.recentSearches);
+  const decoded = raw === null ? undefined : decodeSearches(raw);
+  return decoded !== undefined && Result.isSuccess(decoded) ? decoded.success : {};
+}
 
 type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 
@@ -129,6 +144,7 @@ const keys = {
   chosenTracks: "mpx.chosenTracks",
   captionSize: "mpx.captionSize",
   unsentPlaces: "mpx.unsentPlaces",
+  recentSearches: "mpx.recentSearches",
 } as const;
 
 function read(key: string) {
@@ -210,6 +226,10 @@ export const Storage = {
   /** What `UnsentPlaces` keeps, as it wrote it. */
   unsentPlaces: () => read(keys.unsentPlaces),
   saveUnsentPlaces: (places: string | null) => write(keys.unsentPlaces, places),
+  /** What this profile searched for in this browser, the latest first. */
+  recentSearches: (profile: string): readonly string[] => searches()[profile] ?? [],
+  saveRecentSearches: (profile: string, recent: readonly string[]) =>
+    write(keys.recentSearches, JSON.stringify({ ...searches(), [profile]: recent })),
   /** Machine identifier of the server last browsed, which the next start opens. */
   server: () => read(keys.server) ?? undefined,
   saveServer: (machineIdentifier: string | null) => write(keys.server, machineIdentifier),
@@ -273,12 +293,13 @@ export const Storage = {
   },
   /** Sign-out, a rejected token or a profile switch: the snapshot no longer describes the truth. */
   clearCachedCatalog: () => write(keys.catalog, null),
-  /** Sign-out: the sign-in, its server choice, its catalog snapshot and its places go together. */
+  /** Sign-out: the sign-in and everything that was kept for it go together. */
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);
     write(keys.remembered, null);
     write(keys.catalog, null);
     write(keys.unsentPlaces, null);
+    write(keys.recentSearches, null);
   },
 } as const;

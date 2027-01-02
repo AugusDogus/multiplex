@@ -1,7 +1,7 @@
 import type { VerifiedServer } from "../client/discovery";
 import { type MediaItem, type SearchResults, searchGroups } from "../client/library";
 import type { FoundPerson } from "../client/people";
-import type { Route } from "./router";
+import { Route } from "./router";
 
 /** A command the palette can run without a search: navigation and app-level actions. */
 export type PaletteAction = {
@@ -22,10 +22,14 @@ export type Found =
 export type FoundGroup = { readonly label: string; readonly found: readonly Found[] };
 
 export type PaletteRow =
+  | { readonly kind: "Recent"; readonly id: string; readonly words: string }
   | { readonly kind: "Action"; readonly id: string; readonly action: PaletteAction }
   | { readonly kind: "Found"; readonly id: string; readonly found: Found };
 
 export type PaletteSection = { readonly title: string; readonly rows: readonly PaletteRow[] };
+
+/** What was searched for before. */
+export const recentTitle = "Recent";
 
 /** People are listed between the titles and what titles are gathered in. */
 const abovePeople = "music";
@@ -73,6 +77,16 @@ export const Palette = {
       })
       .filter(({ found }) => found.length > 0),
 
+  /** The address of a result, on the server it is on. */
+  route: (found: Found): Route => {
+    const page =
+      "person" in found
+        ? Palette.personPage(found.person)
+        : (Palette.collectionPage(found.item) ??
+          ({ kind: "Item", ratingKey: found.item.ratingKey } as const));
+    return Route.on(page, found.server.machineIdentifier);
+  },
+
   /** The page a collection opens; every other result opens as an item's details. */
   collectionPage: (item: MediaItem): Extract<Route, { readonly kind: "Collection" }> | undefined =>
     item.type === "collection"
@@ -90,16 +104,29 @@ export const Palette = {
       ? { kind: "Hub", key: path, title: name }
       : { kind: "Person", id, name, picture },
 
-  /** Rows in display order: matching actions, then results. Row ids are stable. */
+  /** Rows in display order: recent searches before typing, matching actions, then results. Row ids are stable. */
   sections: (
     actions: readonly PaletteAction[],
     query: string,
     results: readonly FoundGroup[],
+    recent: readonly string[] = [],
   ): readonly PaletteSection[] => {
     const matching = actions
       .filter((action) => Palette.matches(action, query))
       .map((action): PaletteRow => ({ kind: "Action", id: `action-${action.id}`, action }));
     return [
+      ...(query.trim() === "" && recent.length > 0
+        ? [
+            {
+              title: recentTitle,
+              rows: recent.map((said): PaletteRow => ({
+                kind: "Recent",
+                id: `recent-${said}`,
+                words: said,
+              })),
+            },
+          ]
+        : []),
       ...(matching.length > 0 ? [{ title: "Actions", rows: matching }] : []),
       ...results.map((group): PaletteSection => ({
         title: group.label,

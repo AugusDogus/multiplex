@@ -108,6 +108,10 @@ const renderMain = (data: Catalog) => {
       <AppSidebar
         session={session}
         server={data.server}
+        servers={servers}
+        homeUsers={[]}
+        onSwitchProfile={() => Promise.resolve(undefined)}
+        onSwitchServer={noop}
         groups={groups}
         pins={ServerGroups.pins(groups, data.pinned)}
         {...actions}
