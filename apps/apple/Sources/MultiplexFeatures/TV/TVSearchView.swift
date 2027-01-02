@@ -139,10 +139,7 @@ struct TVSearchView: View {
                         if let categories = library.categories.value {
                             TVShelf(library.section.title, items: categories.toBrowse()) { category in
                                 TVCategoryTile(category: category, look: .foot, width: Self.tileWidth) {
-                                    guard let server = app.server else { return }
-                                    library.open(category)
-                                    // Not the sidebar's own page of it: Back leads here, and not every library is in there.
-                                    app.router.push(.library(.section(server: server.machineIdentifier, key: library.section.key)))
+                                    app.router.push(.category(library.section, category))
                                 }
                             }
                         } else {

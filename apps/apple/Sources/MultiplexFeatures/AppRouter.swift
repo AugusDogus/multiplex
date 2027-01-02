@@ -101,13 +101,13 @@ enum AppRoute: Hashable, Sendable {
     case curated(CuratedList)
     case person(Person)
     case lobby
+    case watchlist
+    /// What a library of the current server has in one category.
+    case category(LibrarySection, LibraryCategory)
     #if os(tvOS)
     /// A library opened from All Libraries.
     case library(LibraryRef)
     #else
-    case watchlist
-    /// What a library of the current server has in one category.
-    case category(LibrarySection, LibraryCategory)
     case downloads
     case liveTV
     #endif

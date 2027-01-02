@@ -38,10 +38,10 @@ struct TVDetailView: View {
 
     @ViewBuilder private var actions: some View {
         if ["artist", "album"].contains(item.type) {
-            TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading)
+            TVListActions(list: PlayList(item.type == "artist" ? songs : children), isLoading: isLoading, holdsSongs: true)
         } else if item.type != "photoalbum" {
             HStack(spacing: theme.gap) {
-                TVItemActions(item: shown, target: target)
+                TVItemActions(item: shown, target: target, isLoading: isLoading)
                 Spacer(minLength: 0)
                 technicalFacts
             }
@@ -75,7 +75,7 @@ struct TVDetailView: View {
             if children.isEmpty, isLoading, missing == nil {
                 TVSkeletonShelves(captions: 2)
             } else if !children.isEmpty {
-                TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true, namesItself: true) }
+                TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true, namesItself: true, place: .inParent) }
             }
         case "artist":
             if !children.isEmpty { TVShelf("Albums", items: children) { TVItemTile(item: $0, shape: .album, captioned: true) } }
@@ -305,7 +305,7 @@ struct TVSeasonView: View {
                     stills
                 }
                 if let current {
-                    TVItemActions(item: current, target: NextEpisode.Target(episode: current, season: shown ?? []))
+                    TVItemActions(item: current, target: NextEpisode.Target(episode: current, season: shown ?? []), place: .chosenInParent)
                         .padding(.leading, TVFrame.inset)
                         .focusSection()
                 }
@@ -346,7 +346,7 @@ struct TVSeasonView: View {
                     } overlay: {
                         if episode.isWatched { TVWatchedMark() }
                     }
-                    .contextMenu { MediaItemMenu(app: app, item: episode) }
+                    .contextMenu { MediaItemMenu(app: app, item: episode, place: .inParent) }
                     .focused($focused, equals: episode.ratingKey)
                 }
             }

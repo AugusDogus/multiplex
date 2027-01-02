@@ -96,7 +96,11 @@ struct TVRowStyle: ButtonStyle {
 struct TVListActions<More: View>: View {
     let list: PlayList
     let isLoading: Bool
+    /// Songs can be mixed, which the buttons say before the songs are here.
+    var holdsSongs = false
     @ViewBuilder let more: () -> More
+    /// What was pressed before the list was here.
+    @State private var wanted: Wanted?
     @FocusState private var isPlayFocused: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -105,27 +109,41 @@ struct TVListActions<More: View>: View {
         HStack(spacing: theme.gap / 2) {
             // It holds its place, and focus, while the list loads.
             if isLoading || list.first != nil {
-                Button { app.play(list) } label: {
-                    Label { Text(list.playVerb) } icon: { if list.first == nil { ProgressView() } else { Image(systemName: "play.fill") } }
+                Button { press(.play) } label: {
+                    Label { Text(list.playVerb) } icon: { if wanted == .play { ButtonSpinner() } else { Image(systemName: "play.fill") } }
                 }
                 .buttonStyle(TVActionStyle(isMain: true))
                 .focused($isPlayFocused)
                 .modifier(OffersFocus())
             }
-            if !list.shuffles.isEmpty {
-                Button("Shuffle", systemImage: "shuffle") { app.play(list, shuffled: true) }
+            if !list.shuffles.isEmpty || isLoading && holdsSongs {
+                Button { press(.shuffle) } label: {
+                    Label { Text("Shuffle") } icon: { if wanted == .shuffle { ButtonSpinner() } else { Image(systemName: "shuffle") } }
+                }
             }
             more()
         }
         .buttonStyle(TVActionStyle())
         .focusSection()
         .defaultFocus($isPlayFocused, true, priority: .userInitiated)
+        .onChange(of: isLoading) { _, isLoading in
+            if !isLoading, let wanted { start(wanted) }
+        }
+    }
+
+    private enum Wanted { case play, shuffle }
+
+    private func press(_ button: Wanted) { if isLoading, list.first == nil { wanted = button } else { start(button) } }
+
+    private func start(_ button: Wanted) {
+        wanted = nil
+        app.play(list, shuffled: button == .shuffle)
     }
 }
 
 extension TVListActions where More == EmptyView {
-    init(list: PlayList, isLoading: Bool) {
-        self.init(list: list, isLoading: isLoading) { EmptyView() }
+    init(list: PlayList, isLoading: Bool, holdsSongs: Bool) {
+        self.init(list: list, isLoading: isLoading, holdsSongs: holdsSongs) { EmptyView() }
     }
 }
 
@@ -134,7 +152,12 @@ struct TVItemActions: View {
     let item: MediaItem
     /// What Play starts: the item, or a show's next episode.
     let target: NextEpisode.Target?
+    /// Whether `target` may still come.
+    var isLoading = false
+    var place = MediaMenu.Place.ownPage
     @State private var isSavingWatched = false
+    /// Play was pressed before it was known what it starts.
+    @State private var isPlayWanted = false
     @FocusState private var isPlayFocused: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -142,10 +165,12 @@ struct TVItemActions: View {
     var body: some View {
         HStack(spacing: theme.gap / 2) {
             Button {
-                if let target { app.play(target.episode, episodeQueue: target.season) }
+                if target == nil { isPlayWanted = isLoading } else { play() }
             } label: {
-                Label(playLabel, systemImage: "play.fill")
+                Label { Text(playLabel) } icon: { if isPlayWanted { ButtonSpinner() } else { Image(systemName: "play.fill") } }
             }
+            .onChange(of: target != nil) { _, isKnown in if isKnown, isPlayWanted { play() } }
+            .onChange(of: isLoading) { _, isLoading in if !isLoading { isPlayWanted = false } }
             .buttonStyle(TVActionStyle(isMain: true))
             .focused($isPlayFocused)
             .modifier(OffersFocus())
@@ -170,7 +195,7 @@ struct TVItemActions: View {
                     Task { await app.toggleWatchlist(item) }
                 }
             }
-            let menu = MediaItemMenu(app: app, item: item, place: .ownPage)
+            let menu = MediaItemMenu(app: app, item: item, place: place)
             if !menu.isEmpty {
                 Menu { menu } label: { Label("More", systemImage: "ellipsis") }
                     .accessibilityLabel("More actions")
@@ -180,6 +205,11 @@ struct TVItemActions: View {
         .focusSection()
         // Coming from a row of tiles lands on Play, not on whichever button is straight ahead.
         .defaultFocus($isPlayFocused, true, priority: .userInitiated)
+    }
+
+    private func play() {
+        isPlayWanted = false
+        if let target { app.play(target.episode, episodeQueue: target.season) }
     }
 
     private var playLabel: String {

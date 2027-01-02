@@ -4,9 +4,17 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Home: open Watch Together rooms, Continue Watching, the Watchlist, what is on now, then the
-/// server's own hubs under Plex's titles.
+/// Home: open Watch Together rooms, Continue Watching, what is on now, then the server's own hubs under Plex's titles.
 struct TVHomeView: View {
+    private enum Row: Hashable {
+        case resuming, onNow
+        case hub(SearchHub.ID)
+    }
+
+    @State private var rows = SettledRows<Row>()
+    @State private var seen: Set<Row> = []
+    /// Nobody sees the page, so every row can take its place.
+    @State private var isAway = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
@@ -15,51 +23,72 @@ struct TVHomeView: View {
 
     var body: some View {
         // Only a server that answers can say that it has nothing.
-        let isAway = isEmpty && app.watch.away != nil
-        let isWaiting = app.isWaiting || isEmpty && !app.hasHomeAnswered && !isAway
+        let isServerAway = isEmpty && app.watch.away != nil
+        let isWaiting = app.isWaiting || isEmpty && !app.hasHomeAnswered && !isServerAway
         TVShelfPage(
             resting: isWaiting ? nil : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) },
             isLoading: isWaiting,
-            failure: isAway ? PageFailure(problem: nil) { app.viewerAsks() } : nil
+            failure: isServerAway ? PageFailure(problem: nil) { app.viewerAsks() } : nil
         ) {
             if isWaiting { TVSkeletonShelves(first: .still, isFirstOfAll: app.isWaiting) } else { shelves }
         }
+        .onChange(of: there, initial: true) { _, now in rows.settle(now, seen: isAway ? [] : seen) }
+        .onAppear { isAway = false }
+        .onDisappear { leave() }
+        .onChange(of: scenePhase) { if scenePhase == .background { leave() } else { isAway = false } }
         .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
             if scenePhase == .active { await app.room.watchRooms() }
         }
+        .task(id: scenePhase == .active && !app.channels.isEmpty) {
+            if scenePhase == .active, !app.channels.isEmpty { await app.keepGuideCurrent() }
+        }
+    }
+
+    /// The rows under the rooms, in the order they belong in.
+    private var there: [Row] {
+        (app.continueWatching.isEmpty ? [] : [.resuming]) + (EpgGuide.onNow(app.guide, at: Date()).isEmpty ? [] : [.onNow])
+            + app.homeHubs.map { .hub($0.id) }
+    }
+
+    private func leave() {
+        isAway = true
+        rows.takeAll()
     }
 
     @ViewBuilder private var shelves: some View {
+        // These go in whenever they come: the row with focus stays where it is.
         if !app.room.rooms.isEmpty {
             TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
         }
-        if !app.continueWatching.isEmpty {
+        ForEach(rows.shown, id: \.self) { row in
+            shelf(of: row)
+                .onScrollVisibilityChange(threshold: 0.01) { isSeen in
+                    if isSeen { seen.insert(row) } else { seen.remove(row) }
+                }
+        }
+    }
+
+    @ViewBuilder private func shelf(of row: Row) -> some View {
+        switch row {
+        case .resuming:
             TVShelf("Continue Watching", items: app.continueWatching) { item in
                 TVItemTile(item: item, shape: .still)
                     // Its own page is where a press leads. Music that plays has the button to itself.
                     .onPlayPauseCommand(perform: app.player.current == nil ? { play(item) } : nil)
             }
-        }
-        if !app.watchlist.isEmpty {
-            TVShelf("Watchlist", items: app.watchlist) { TVWatchlistTile(entry: $0) }
-        }
-        if !app.channels.isEmpty {
+        case .onNow:
             TimelineView(.everyMinute) { context in
                 let onNow = Array(EpgGuide.onNow(app.guide, at: context.date).prefix(Self.onNowLimit))
                 if !onNow.isEmpty {
                     TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0, now: context.date) }
                 }
             }
-            .task(id: scenePhase == .active) {
-                if scenePhase == .active { await app.keepGuideCurrent() }
-            }
+        case let .hub(id):
+            if let hub = app.homeHubs.first(where: { $0.id == id }) { TVHubShelf(hub: hub) }
         }
-        ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
     }
 
-    private var isEmpty: Bool {
-        app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.watchlist.isEmpty && app.homeHubs.isEmpty
-    }
+    private var isEmpty: Bool { app.room.rooms.isEmpty && app.continueWatching.isEmpty && app.homeHubs.isEmpty }
 
     private var nothingYet: TVSpotlight {
         TVSpotlight(
@@ -137,6 +166,28 @@ private struct TVRoomTile: View {
     }
 }
 
+/// What the account wants to watch, in the menu.
+struct TVWatchlistPage: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        let isLoading = app.watchlist.isEmpty && !app.isWatchlistKnown
+        TVGridPage(
+            title: AppleScreenCopy.watchlist, isLoading: isLoading,
+            notice: app.watchlist.isEmpty && !isLoading ? .message(AppleScreenCopy.watchlistEmpty) : nil,
+            resting: app.watchlist.first.flatMap(app.libraryItem(for:)).map { app.spotlight(for: $0) }
+        ) {
+            EmptyView()
+        } trailing: {
+            EmptyView()
+        } content: {
+            if isLoading { TVSkeletonCells() }
+            ForEach(app.watchlist) { TVWatchlistTile(entry: $0) }
+        }
+        .task(id: app.serverReturns) { await app.refreshWatchlist() }
+    }
+}
+
 /// A Watchlist title. Opens the matching library item when the current server has one.
 private struct TVWatchlistTile: View {
     let entry: WatchlistItem
@@ -145,10 +196,13 @@ private struct TVWatchlistTile: View {
 
     var body: some View {
         let local = app.libraryItem(for: entry)
+        let width = TVFrame.columnWidth()
         TVTile(
             label: entry.title,
-            artwork: app.artwork(local?.thumb ?? entry.thumb, width: TVFrame.poster * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
+            artwork: app.artwork(local?.thumb ?? entry.thumb, width: width * displayScale, aspect: MultiplexTile.Shape.poster.aspect),
             shape: .poster,
+            width: width,
+            caption: TVCaption(title: entry.title, detail: (local == nil ? app.watchlistNote(on: entry).short : nil) ?? entry.year.map(String.init)),
             spotlight: local.map { app.spotlight(for: $0) } ?? TVSpotlight(
                 title: entry.title,
                 facts: [entry.year.map(String.init), app.watchlistNote(on: entry).short].compactMap { $0 }

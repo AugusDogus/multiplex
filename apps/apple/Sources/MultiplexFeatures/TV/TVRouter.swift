@@ -7,6 +7,7 @@ enum TVDestination: Hashable, Sendable {
     case profile
     case search
     case home
+    case watchlist
     case library(LibraryRef)
     case allLibraries
     case downloads

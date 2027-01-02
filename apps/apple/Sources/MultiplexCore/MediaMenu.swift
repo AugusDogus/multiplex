@@ -15,6 +15,11 @@ public enum MediaMenu {
         case ownPage
         /// In the list on the page of the season or show it belongs to.
         case inParent
+        /// Both: chosen in that list, with its own buttons under it.
+        case chosenInParent
+
+        fileprivate var hasButtons: Bool { self == .ownPage || self == .chosenInParent }
+        fileprivate var isInParent: Bool { self == .inParent || self == .chosenInParent }
     }
 
     /// What the app knows of the title beyond what Plex says of it.
@@ -33,13 +38,13 @@ public enum MediaMenu {
         // Channels, collections and people have nothing to act on.
         guard types.contains(item.type) else { return [] }
         var entries: [Entry] = []
-        if canWatchTogether(item), place != .ownPage { entries.append(.watchTogether) }
+        if canWatchTogether(item), !place.hasButtons { entries.append(.watchTogether) }
         // Without something like it playing there is no queue to join.
         if facts.canQueue { entries += [.playNext, .addToQueue] }
         if PlexPlaylist.kind(for: item) != nil { entries.append(.addToPlaylist) }
         if let isOn = facts.isOnWatchlist { entries.append(.watchlist(isOn: isOn)) }
-        if let mark = item.markOffered(onOwnPage: place == .ownPage) { entries.append(.mark(mark)) }
-        if place != .inParent {
+        if let mark = item.markOffered(onOwnPage: place.hasButtons) { entries.append(.mark(mark)) }
+        if !place.isInParent {
             switch item.type {
             case "episode":
                 if let show = item.grandparentRatingKey { entries.append(.goToShow(show)) }
