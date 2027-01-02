@@ -8,6 +8,7 @@ import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
+import gg.multiplex.android.ui.primitives.Late
 import gg.multiplex.android.ui.primitives.settled
 import gg.multiplex.android.ui.primitives.tileTitle
 import gg.multiplex.android.ui.screens.PlayerSettings
@@ -95,6 +96,10 @@ class FeatureUnitTest {
         val shown = rows("continue", "popular", "films", "shows")
         val fresh = rows("rooms", "continue", "new", "popular", "films", "shows")
         assertEquals("the first two are on screen", rows("continue", "popular", "rooms", "new", "films", "shows"), settled(shown, fresh, seen = 1, key = { it }))
+        fun at(late: Late, seen: Int) = settled(shown, rows("rooms", "continue", "popular", "films", "shows"), seen, key = { it }, late = { if (it == "rooms") late else Late.Below })
+        assertEquals("rooms wait to be asked for on a phone", shown, at(Late.NotYet, seen = 1))
+        assertEquals("and are above what has focus on a television", rows("rooms") + shown, at(Late.InFront, seen = 1))
+        for (late in Late.entries) assertEquals("or take their place before anything was seen", rows("rooms") + shown, at(late, seen = -1))
         assertEquals("nothing was seen yet", fresh, settled(shown, fresh, seen = -1, key = { it }))
         assertEquals("one that is gone leaves no hole while it is looked at", rows("continue", "popular", "shows"), settled(shown, rows("continue", "shows"), seen = 1, key = { it }))
         assertEquals("unless there is nothing left in it", rows("popular", "shows"), settled(shown, rows("popular", "shows"), seen = 1, key = { it }, stays = { it != "continue" }))

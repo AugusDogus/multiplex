@@ -3,6 +3,7 @@ package gg.multiplex.android
 import android.content.ComponentName
 import android.os.Looper
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -69,6 +71,9 @@ class SlowServerTest {
     /** Everything waits for this. */
     private val answers = CountDownLatch(1)
 
+    /** How many rooms are open. */
+    @Volatile private var rooms = 0
+
     /** Ben's own question about Live TV, as opposed to what Anna was told. */
     private val bensTuner = CountDownLatch(1)
     private val threads = Executors.newCachedThreadPool()
@@ -95,6 +100,7 @@ class SlowServerTest {
                 "/identity" -> """{"MediaContainer":{"machineIdentifier":"den"}}"""
                 "/library/sections" -> sections
                 "/hubs" -> hubs
+                "/rooms" -> (1..rooms).joinToString(",", """{"rooms":[""", "]}") { """{"id":"r$it","title":"Evening $it"}""" }
                 else -> null
             }
             val bytes = (body ?: "{}").toByteArray()
@@ -223,7 +229,77 @@ class SlowServerTest {
         assertTrue("it shrinks toward the bottom", compose.onNodeWithText(TITLE).getBoundsInRoot().top > open.top)
     }
 
+    private fun roomsWait(count: Int) = compose.onAllNodesWithContentDescription("Watch Together, $count").fetchSemanticsNodes().isNotEmpty()
+
+    /** Lets Home look for rooms once more. */
+    private fun lookAgain() {
+        compose.mainClock.advanceTimeBy(ROOMS_MS)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ROOMS_MS))
+    }
+
+    private fun aRoomMovesNothing() {
+        open()
+        val before = page()
+        rooms = 2
+        answers.countDown()
+        await { roomsWait(2) }
+        assertEquals("as the rooms come", before, page())
+        assertFalse("the row waits", isShown("Watch Together"))
+        val button = compose.onNodeWithContentDescription("Watch Together, 2")
+        button.assertHasClickAction().assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)).assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        button.performClick()
+        compose.waitForIdle()
+        assertTrue("the row is where the first one was", boundsOf("Watch Together").top == before.getValue("Row 1").top)
+        assertFalse(roomsWait(2))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on a phone rooms that come late wait in a button, which brings their row in at the top`() = aRoomMovesNothing()
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun `and on a tablet`() = aRoomMovesNothing()
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the button leads back up from further down, and goes with the last room`() {
+        open()
+        answers.countDown()
+        compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText("Row 9"))
+        rooms = 1
+        lookAgain()
+        await { roomsWait(1) }
+        rooms = 0
+        lookAgain()
+        await { !roomsWait(1) }
+        rooms = 1
+        lookAgain()
+        await { roomsWait(1) }
+        compose.onNodeWithContentDescription("Watch Together, 1").performClick()
+        compose.waitForIdle()
+        assertTrue(boundsOf("Watch Together").top < boundsOf("Row 1").top)
+        assertFalse(roomsWait(1))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `without a press the row is there on the next visit`() {
+        open()
+        rooms = 1
+        answers.countDown()
+        await { roomsWait(1) }
+        compose.onAllNodesWithText("Downloads").onFirst().performClick()
+        await { !isShown("Row 1") }
+        compose.onAllNodesWithText("Home").onFirst().performClick()
+        await { isShown("Watch Together") }
+        assertTrue(boundsOf("Watch Together").top < boundsOf("Row 1").top)
+        assertFalse(roomsWait(1))
+    }
+
     private companion object {
+        /** A little longer than Home waits between two looks for rooms. */
+        const val ROOMS_MS = 10_500L
         const val TITLE = "Waiting for Den"
     }
 }

@@ -56,8 +56,16 @@ internal data class TvShelf(
     val captioned: Boolean = false,
     /** Whether the server sent it, rather than the app making it of what there is now. */
     val fromServer: Boolean = false,
+    /** Whether it goes in above the one with focus when it comes late, and a label leads up to it. */
+    val inFront: Boolean = false,
 ) {
     val row: FocusRow get() = FocusRow(key, cards.map { it.key }, start = true)
+}
+
+/** [shelves] as focus sees them while it is [on] one of them. The page does not start on one that came in front of that, which would take focus along. */
+internal fun focusRows(shelves: List<TvShelf>, on: String?): List<FocusRow> {
+    val isPlaced = shelves.any { it.key == on }
+    return shelves.map { if (it.inFront && isPlaced && it.key != on) it.row.copy(start = false) else it.row }
 }
 
 /** The height of a shelf's title and the gap under it: how far below its top a focused card rests. */
