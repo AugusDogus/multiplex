@@ -151,11 +151,6 @@ public final class AppRouter {
         if next == .search, tab == .search, search.isEmpty { searchPresses += 1 }
         if next == .you {
             sheet = .account
-            // The tab bar has already moved to You. Unless the selection follows it there and back,
-            // SwiftUI leaves this tab's stack detached, and the next page in it gets no environment.
-            let current = tab
-            tab = .you
-            Task { if tab == .you { tab = current } }
         } else {
             tab = next
         }
