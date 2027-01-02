@@ -2,6 +2,7 @@ package gg.multiplex.android
 
 import gg.multiplex.android.downloads.DownloadAccount
 import gg.multiplex.android.downloads.DownloadManager
+import gg.multiplex.android.downloads.DownloadNotices
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.downloads.DownloadState.Waiting.Why
 import gg.multiplex.android.downloads.Outlook
@@ -12,7 +13,10 @@ import gg.multiplex.core.media.Part
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.offline.DownloadFailure
 import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.offline.DownloadRecord
+import gg.multiplex.core.offline.DownloadTicket
 import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
 import gg.multiplex.core.playback.DecoderSupport
@@ -40,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -121,7 +126,7 @@ class DownloadManagerTest {
     }
 
     /** The app, started once. */
-    private fun app(pauses: List<Long> = listOf(0, 1, 1, 1, 20)): DownloadManager {
+    private fun app(pauses: List<Long> = listOf(0, 1, 1, 1, 20), room: Long = Long.MAX_VALUE): DownloadManager {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
         val account = object : DownloadAccount {
             override val profileUuid get() = profile
@@ -130,7 +135,7 @@ class DownloadManagerTest {
             override fun forgetServers() = Unit
         }
         val conversions = OfflineConversions(PlexHttp(OkHttpClient(), ClientIdentity("device")))
-        return DownloadManager(root, OkHttpClient(), scope, account, online, conversions, decoders, pausesMs = pauses)
+        return DownloadManager(root, OkHttpClient(), scope, account, online, conversions, decoders, pausesMs = pauses, room = { room })
     }
 
     private fun check(block: suspend () -> Unit) = runBlocking { withTimeout(20_000) { block() } }
@@ -305,6 +310,30 @@ class DownloadManagerTest {
         assertEquals(listOf("/library/parts/43/file.mp4"), asked.map { it.url.encodedPath })
         assertNull(asked.single().headers["Range"])
         assertEquals("nothing of the first is left", 2, files().size)
+    }
+
+    private fun sized(id: String, size: Long?) = item(id).let { it.copy(media = it.media.map { media -> media.copy(parts = media.parts.map { part -> part.copy(size = size) }) }) }
+
+    @Test
+    fun `a season that does not fit is known before it starts, with what waits already`() = check {
+        online.value = false
+        val app = app(room = 1_000)
+        val season = listOf(sized("1", 400), sized("2", 400), sized("3", null))
+        assertNull(app.shortOfRoom(owner, season))
+        app.start(owner.key("9"), "Den", sized("9", 300))
+        assertEquals(800L to 700L, app.shortOfRoom(owner, season))
+        assertNull("what is on its way is not counted twice", app.shortOfRoom(owner, listOf(sized("9", 300), sized("1", 400))))
+        plays = false
+        assertNull("nobody knows how large a converted copy will be", app.shortOfRoom(owner, season))
+    }
+
+    @Test
+    fun `of several downloads only the last makes a sound`() {
+        fun ticket(id: String, scope: OfflineScope = owner) = DownloadTicket(DownloadRecord(scope.key(id), "Den", item(id)), 0)
+        val last = DownloadNotices.channel(key, emptyList())
+        assertNotEquals("others wait", last, DownloadNotices.channel(key, listOf(ticket("43"))))
+        assertEquals("one that stopped does not go on", last, DownloadNotices.channel(key, listOf(ticket("43").copy(failure = DownloadFailure("gone")))))
+        assertEquals("nor does another profile's", last, DownloadNotices.channel(key, listOf(ticket("43", OfflineScope("guest", "server-a")))))
     }
 
     @Test
