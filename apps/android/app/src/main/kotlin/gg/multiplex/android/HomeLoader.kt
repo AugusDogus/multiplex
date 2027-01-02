@@ -86,7 +86,7 @@ class HomeLoader(private val library: LibraryClient, private val sidebarPins: Pl
             isLate = true
             val rest = asking.async { HomeParts(libraries, pins.await(), hubs.await(), resuming(), rooms.await()) }
             suspend fun <T> Deferred<T>.now(): T? = if (isCompleted) await() else null
-            return PlexResult.ok(HomeParts(libraries, pins.now(), hubs.now(), continueWatching.now(), rooms.now(), rest))
+            return PlexResult.ok(HomeParts(libraries, pins.now(), hubs.now(), continueWatching.now()?.takeIf { watchChanges() == changesBefore }, rooms.now(), rest))
         } finally {
             if (!isLate) asking.cancel()
         }

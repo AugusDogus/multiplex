@@ -52,11 +52,13 @@ class Servers {
 
     fun current(server: VerifiedServer): VerifiedServer = known.value.of(server)
 
-    /** Null when the server is gone: nothing it is asked now would be answered. A server that is only remembered is waited for. */
+    /** Null when the server is gone: nothing it is asked now would be answered. A server that is only remembered is waited for, but not past a change of profile. */
     suspend fun route(server: VerifiedServer): Known? {
         val id = server.machineIdentifier
-        val now = known.first { id in it.gone || id !in it.servers || it.of(server).accessToken.isNotEmpty() }
-        return now.takeUnless { id in it.gone || it.of(server).accessToken.isEmpty() }
+        val asking = known.value.profile
+        fun isOver(now: Known) = asking != null && now.profile != asking
+        val now = known.first { isOver(it) || id in it.gone || id !in it.servers || it.of(server).accessToken.isNotEmpty() }
+        return now.takeUnless { isOver(it) || id in it.gone || it.of(server).accessToken.isEmpty() }
     }
 
     companion object {

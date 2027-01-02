@@ -137,12 +137,17 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
         /** The very server that is named, whatever is known of it. */
         data class Direct(val profile: String) : Source
 
+        data class Of(val profile: String) : Source
+
         /** What they answered before, from this device. */
         data class Kept(val profile: String?) : Source
     }
 
     /** Asks the servers it is given, for finding out whether they are there. What they answer is kept for [profile]. */
     fun direct(profile: String) = LibraryClient(http, servers, answers, Source.Direct(profile))
+
+    /** Asks for [profile], also once somebody else is signed in, and then with the server as it is given: never with their sign-in. */
+    fun of(profile: String) = LibraryClient(http, servers, answers, Source.Of(profile))
 
     /** Answers from what was kept, of [profile] or of whoever is signed in, and asks no server. */
     fun kept(profile: String? = null) = LibraryClient(http, servers, answers, Source.Kept(profile))
@@ -183,6 +188,9 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
         val id = server.machineIdentifier
         val servers = servers ?: return send(server, null)
         when (source) {
+            is Source.Of -> if (servers.known.value.profile != source.profile) {
+                return if (server.accessToken.isEmpty()) PlexResult.err(Servers.notAsked(operation, server, ServerLoss.Silent)) else send(server, source.profile)
+            }
             is Source.Direct -> return send(server, source.profile)
             is Source.Kept -> return PlexResult.err(Servers.notAsked(operation, server, ServerLoss.Silent))
             Source.Watched -> Unit
