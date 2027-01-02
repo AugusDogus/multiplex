@@ -32,6 +32,12 @@ base {
     archivesName.set("multiplex")
 }
 
+/** Empty means live plex.tv. Set to e.g. "http://10.0.2.2:32401" to target `bun run emulate` from the Android Emulator. */
+val emulatorOrigin = providers.gradleProperty("multiplex.emulatorOrigin").getOrElse("")
+
+/** Signs the release build with this computer's debug key, so that it installs over a debug build and keeps its data. */
+val signsWithDebugKey = providers.gradleProperty("multiplex.debugKey").isPresent
+
 android {
     namespace = "gg.multiplex.android"
     // Current AndroidX, Compose 1.13, Coil 3.7 and Haze 2.3 AARs require compileSdk 37.1.
@@ -45,8 +51,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "2.0.0"
-        // Empty means live plex.tv. Set to e.g. "http://10.0.2.2:32401" to target `bun run emulate` from the Android Emulator.
-        buildConfigField("String", "MULTIPLEX_EMULATOR_ORIGIN", "\"${providers.gradleProperty("multiplex.emulatorOrigin").getOrElse("")}\"")
+        buildConfigField("String", "MULTIPLEX_EMULATOR_ORIGIN", "\"$emulatorOrigin\"")
     }
 
     buildTypes {
@@ -55,6 +60,15 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (signsWithDebugKey) signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    // Only a build for the emulator may talk to it, which it does without HTTPS.
+    if (emulatorOrigin.isNotEmpty()) {
+        sourceSets.getByName("release") {
+            manifest.srcFile("src/debug/AndroidManifest.xml")
+            res.directories.add("src/debug/res")
         }
     }
 
