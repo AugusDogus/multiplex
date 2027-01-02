@@ -53,6 +53,7 @@ static void check_vmu(void) {
   size_t got;
   assert(put(MPX_KV_SETTINGS_KEY, "show never\n") == MPX_OK);
   assert(put(MPX_KV_MENU_KEY, "live 1\n1 m100 Movies\n") == MPX_OK);
+  assert(put(MPX_KV_HOME_KEY, "home") == MPX_OK);
   assert(hal.delete_blob(hal.ctx, "acc_1") == MPX_OK);
   assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_OK);
@@ -60,6 +61,8 @@ static void check_vmu(void) {
   assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_ERR_NOT_FOUND);
   assert(hal.read_blob(hal.ctx, MPX_KV_MENU_KEY, out, sizeof(out), &got) ==
+         MPX_ERR_NOT_FOUND);
+  assert(hal.read_blob(hal.ctx, MPX_KV_HOME_KEY, out, sizeof(out), &got) ==
          MPX_ERR_NOT_FOUND);
   /* What titles start with is not the account's. */
   assert(hal.read_blob(hal.ctx, MPX_KV_SETTINGS_KEY, out, sizeof(out), &got) ==

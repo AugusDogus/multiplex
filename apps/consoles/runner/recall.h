@@ -124,18 +124,14 @@ static inline void mpx_console_remember_viewer(MpxConsoleAppState *s) {
   }
 }
 
-/* They signed out. The menu goes with the code that is asked for next. */
+/* They signed out. The menu and Home go with the code that is asked for next. */
 static inline void mpx_console_forget_viewer(MpxConsoleAppState *s) {
   const MpxStorageHal *storage = &s->hal->storage;
   s->app.recent_count = 0u;
-  s->app.library_count = s->app.home_count = 0u;
-  s->app.recents_changed = s->app.home_shown = s->app.home_changed = false;
-  mpx_known_forget(&s->app);
+  s->app.library_count = 0u;
+  s->app.recents_changed = false;
   if (storage->delete_blob != NULL) {
     (void)storage->delete_blob(storage->ctx, MPX_KV_RECENTS_KEY);
-    (void)storage->delete_blob(storage->ctx, MPX_KV_HOME_KEY);
-    (void)storage->delete_blob(storage->ctx, MPX_KV_HOME_NEXT_KEY);
-    mpx_artwork_forget(storage);
   }
 }
 
