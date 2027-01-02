@@ -40,7 +40,7 @@ import { ActionProblem, heroButton, HeroFrame, Poster, worded, words } from "./H
 import { InAppLink } from "./inAppLink";
 import { heroPictures, itemPosterThumb, posterSize } from "./itemPictures";
 import { type Loaded, useKept } from "./kept";
-import { ChildrenSkelly } from "./pageSkeletons";
+import { BelowSkelly, ChildrenSkelly } from "./pageSkeletons";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
@@ -137,6 +137,10 @@ export function Details(
         />
       ) : null}
       <CastGrid roles={item.Role} onOpen={props.onOpenPerson} />
+      {/* Last, so that the cast stays where it is when this goes. */}
+      {listsChildren(item) && children.kind === "Loading" ? (
+        <BelowSkelly of={item} label="Loading the rest of this page" />
+      ) : null}
     </div>
   );
 }

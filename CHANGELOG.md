@@ -33,7 +33,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **When your server is off**, the Android phone and TV apps open at once on what was here last time, with its pictures, and one notice says that the server cannot be reached and when it is tried again. Pages, search and posters that are missing fill in by themselves once it is back, and your downloads are one press away. Signing out removes all of it from the device.
 - Web: while your server is still answering, the app is there already, with its tabs or sidebar and the outline of the page. Press a tab and it stays open once the server answers.
 - Web: Search on a phone is a page of its own, with your last five searches and the categories of your pinned film and show libraries to browse. On a wide window the search palette shows your last searches too.
-- Web: on a phone, the name of a library is its title, with its tabs as plain words under it. They stay at the top while you scroll, and the title makes room for the posters.
+- Web: on a phone, the name of a library is its title, with its tabs as plain words under it. They stay at the top while you scroll, and the title makes room for the posters. On a wide window the name is larger and bolder than the words around it.
 - Web: pages that are still loading are outlined down to the bottom of the window.
 - Web: the account menu is short: switch profile, server, settings and sign out. Profiles and servers open as lists of their own. Your e-mail address, Plex Pass and the pages of your Plex account are in Settings, under Account.
 - Web: in the player, the button for the people in the room is at the right, beside the settings, and its panel opens above it. It never covers Up Next or Skip Credits.

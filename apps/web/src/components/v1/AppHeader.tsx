@@ -18,6 +18,8 @@ import { cn } from "~/lib/utils";
 
 export interface AppHeaderBreadcrumb {
   readonly label: string;
+  /** The library that is open. It heads its page, which has no title of its own. */
+  readonly isLibrary?: boolean;
   readonly href?: string | undefined;
   readonly onClick?: (() => void) | undefined;
 }
@@ -100,7 +102,13 @@ export function AppHeader({ breadcrumbs, center, trailing, onSearch, onHome }: A
                         );
                       })()
                     ) : (
-                      <BreadcrumbPage className="block min-w-0 truncate">
+                      <BreadcrumbPage
+                        title={crumb.isLibrary === true ? crumb.label : undefined}
+                        className={cn(
+                          "block min-w-0 truncate",
+                          crumb.isLibrary === true && "md:text-base md:font-semibold",
+                        )}
+                      >
                         {crumb.label}
                       </BreadcrumbPage>
                     )}

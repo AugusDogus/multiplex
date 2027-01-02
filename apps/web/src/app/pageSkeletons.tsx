@@ -77,9 +77,11 @@ export function RowsSkelly(props: {
   /** Without it, as many as it takes to get past the bottom of the window. */
   readonly rows?: number;
   readonly cards?: number | undefined;
+  /** How many there are on the lowest window. */
+  readonly least?: number;
 }) {
   const list = useRef<HTMLDivElement>(null);
-  const toFill = useCellsToFill(list);
+  const toFill = useCellsToFill(list, props.least);
   const rows = props.rows ?? toFill;
   return (
     <Shimmer wide label={props.label} drawn={rows}>
@@ -88,16 +90,12 @@ export function RowsSkelly(props: {
   );
 }
 
-/** As many as there will be, but no more than the window has room for. */
-const within = (count: number | undefined, most: number, otherwise = most) =>
-  Math.min(most, Math.max(1, count ?? otherwise));
-
 function SeasonsSkelly(props: { readonly count: number | undefined }) {
   return (
     <section className="flex flex-col gap-4 px-4 md:px-8">
       <Bone className="h-8 w-28" />
       <div className="flex gap-4 pb-2">
-        {several(within(props.count, 10, 5), (index) => (
+        {several(Math.min(props.count ?? 5, 14), (index) => (
           <div key={index} className="flex w-40 shrink-0 flex-col gap-3">
             <Bone className="aspect-2/3 rounded-xl" />
             <div className="flex flex-col gap-1">
@@ -111,9 +109,9 @@ function SeasonsSkelly(props: { readonly count: number | undefined }) {
   );
 }
 
-function EpisodesSkelly(props: { readonly count: number | undefined; readonly label: string }) {
+function EpisodesSkelly(props: { readonly label: string }) {
   const grid = useRef<HTMLDivElement>(null);
-  const count = within(props.count, useCellsToFill(grid));
+  const count = useCellsToFill(grid);
   return (
     <Shimmer label={props.label} drawn={count}>
       <section className="flex flex-col gap-4">
@@ -137,12 +135,9 @@ function EpisodesSkelly(props: { readonly count: number | undefined; readonly la
 }
 
 /** The rows of a list of songs. */
-export function SongsSkelly(props: {
-  readonly count?: number | undefined;
-  readonly label: string;
-}) {
+export function SongsSkelly(props: { readonly label: string }) {
   const list = useRef<HTMLDivElement>(null);
-  const count = within(props.count, useCellsToFill(list));
+  const count = useCellsToFill(list);
   return (
     <Shimmer label={props.label} drawn={count}>
       <div ref={list}>
@@ -161,12 +156,9 @@ export function SongsSkelly(props: {
 }
 
 /** The rows of a playlist of films or episodes. */
-export function PlaylistSkelly(props: {
-  readonly count: number | undefined;
-  readonly label: string;
-}) {
+export function PlaylistSkelly(props: { readonly label: string }) {
   const list = useRef<HTMLDivElement>(null);
-  const count = within(props.count, useCellsToFill(list));
+  const count = useCellsToFill(list);
   return (
     <Shimmer label={props.label} drawn={count}>
       <div ref={list}>
@@ -197,12 +189,12 @@ export function ChildrenSkelly(props: { readonly of: MediaItem; readonly label: 
         </Shimmer>
       );
     case "season":
-      return <EpisodesSkelly count={item.leafCount} label={label} />;
+      return <EpisodesSkelly label={label} />;
     case "album":
       return (
         <section className="flex flex-col gap-4">
           <Bone className="h-8 w-44" />
-          <SongsSkelly count={item.leafCount} label={label} />
+          <SongsSkelly label={label} />
         </section>
       );
     case "photoalbum":
@@ -215,6 +207,16 @@ export function ChildrenSkelly(props: { readonly of: MediaItem; readonly label: 
     default:
       return <RowsSkelly shape="square" rows={1} cards={item.childCount} label={label} />;
   }
+}
+
+/**
+ * What goes on under the one row of a show's seasons or an artist's albums, down to the bottom of
+ * the window. The other lists fill it by themselves.
+ */
+export function BelowSkelly(props: { readonly of: MediaItem; readonly label: string }) {
+  const { type } = props.of;
+  if (type === "season" || type === "album" || type === "photoalbum") return null;
+  return <RowsSkelly shape={type === "show" ? "poster" : "square"} label={props.label} least={1} />;
 }
 
 /** The page of a title that only its address has named, so what it is comes with the answer. */
