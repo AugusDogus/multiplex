@@ -24,6 +24,7 @@ import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.tilesPastEdge
@@ -57,12 +58,13 @@ internal fun gridTileWidth(): Dp {
     return if (Multiplex.viewport.isExpanded) posterWidth() else (Multiplex.viewport.width - spacing.gutter * 2 - spacing.half * (columns - 1)) / columns
 }
 
-/** A vertical grid of cards: three across on phones, as many as fit on larger screens. With only a skeleton in it, it [isWaiting] and stays where it is. */
+/** A vertical grid of cards: three across on phones, as many as fit on larger screens. With only a skeleton in it, it [isWaiting] and stays where it is. [first] is the key of its first title, for a grid that can get newer ones in front. */
 @Composable
-internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, isWaiting: Boolean = false, content: LazyGridScope.() -> Unit) {
+internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, isWaiting: Boolean = false, first: Any? = null, content: LazyGridScope.() -> Unit) {
     val spacing = Multiplex.spacing
     val state = rememberLazyGridState()
     TitleFollows(state)
+    StayAtStart(state, first)
     if (onNearEnd != null) {
         LaunchedEffect(state, onNearEnd) {
             // The count is part of it, so a page too short to scroll asks for the next one.
@@ -96,7 +98,7 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
     val waits = isSaid(state.error, lacks = !state.done)
     val tiles = gridSkeletonTiles()
     val isLoading = state.loading || (waits && !state.done)
-    val grid = @Composable { PosterGrid(onNearEnd = more, isWaiting = isLoading && state.items.isEmpty()) {
+    val grid = @Composable { PosterGrid(onNearEnd = more, isWaiting = isLoading && state.items.isEmpty(), first = state.items.firstOrNull()?.ratingKey.takeIf { header == null }) {
         if (header != null) fullRow("header") { header() }
         items(state.items, key = { it.ratingKey }) { item ->
             ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })

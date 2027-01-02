@@ -1,6 +1,9 @@
 package gg.multiplex.android
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -8,16 +11,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.playback.NowPlaying
@@ -34,6 +41,7 @@ import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
 import gg.multiplex.android.ui.screens.PersonRow
+import gg.multiplex.android.ui.screens.PosterGrid
 import gg.multiplex.android.ui.screens.RecentSearches
 import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
@@ -231,6 +239,46 @@ class PhoneScreensTest {
         val hubs = listOf("Top Rated", "More Top Rated").map { Hub("movie.toprated", it, items = listOf(movie("1", "Heat"))) }
         compose.setContent { MultiplexTheme { LazyColumn { hubShelves(hubs) { Text(it.title) } } } }
         hubs.forEach { compose.onNodeWithText(it.title).assertExists() }
+    }
+
+    private val films = (1..30).map { movie("$it", "Film $it") }
+    private val newest = movie("99", "Newest")
+
+    private fun leftOf(title: String) = compose.onNodeWithText(title).getUnclippedBoundsInRoot().left.value
+    private fun topOf(title: String) = compose.onNodeWithText(title).getUnclippedBoundsInRoot().top.value
+
+    @Test
+    fun `a shelf at its start shows what comes in front, and a scrolled one stays where it is`() {
+        var shown by mutableStateOf(films)
+        compose.setContent { MultiplexTheme { MultiplexShelf("Recently Added", shown, key = { it.ratingKey }) { Text(it.title, Modifier.width(150.dp)) } } }
+        val start = leftOf("Film 1")
+        shown = listOf(newest) + films
+        compose.waitForIdle()
+        assertEquals("the newest stands at the edge", start, leftOf("Newest"), 1f)
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        compose.waitForIdle()
+        val place = leftOf("Film 7")
+        shown = listOf(movie("100", "Newer still")) + shown
+        compose.waitForIdle()
+        assertEquals("what was looked at stays", place, leftOf("Film 7"), 1f)
+    }
+
+    @Test
+    fun `a grid at its top shows what comes in front, and a scrolled one stays where it is`() {
+        var shown by mutableStateOf(films)
+        compose.setContent { MultiplexTheme { PosterGrid(first = shown.first().ratingKey) { items(shown, key = { it.ratingKey }) { Text(it.title, Modifier.height(200.dp)) } } } }
+        val start = topOf("Film 1")
+        shown = (1..3).map { movie("9$it", "Newest $it") } + films
+        compose.waitForIdle()
+        assertEquals("the newest are on top", start, topOf("Newest 1"), 1f)
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(15)
+        compose.waitForIdle()
+        val place = topOf("Film 13")
+        shown = (4..6).map { movie("9$it", "Newest $it") } + shown
+        compose.waitForIdle()
+        assertEquals("what was looked at stays", place, topOf("Film 13"), 1f)
     }
 
     private val robin = PlexUser(1, "u1", "robin", "Robin", email = "robin@example.invalid", subscription = Subscription(active = true), subscriptionDescription = "Lifetime Plex Pass")
