@@ -22,6 +22,8 @@ struct TVShelfPage<Shelves: View>: View {
                 TVTitleBlock(spotlight: spotlight)
                     .padding(.leading, TVFrame.inset)
                     .padding(.top, TVFrame.inset)
+            } else if isLoading {
+                TVSkeletonTitle()
             }
             ScrollViewReader { scroller in
                 ScrollView {
@@ -397,7 +399,13 @@ struct OffersFocus: ViewModifier {
             .focused($isFocused)
             .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [place] in place.origin = $0 }
             .onChange(of: isFocused) { _, now in
-                if now { stage?.lastFocused = ObjectIdentifier(place) }
+                let id = ObjectIdentifier(place)
+                if now {
+                    stage?.lastFocused = id
+                    stage?.holder = id
+                } else if stage?.holder == id {
+                    stage?.holder = nil
+                }
             }
             .onChange(of: stage?.focusRequests) {
                 guard let stage, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
@@ -408,7 +416,10 @@ struct OffersFocus: ViewModifier {
 
 /// Holds focus for content that is still loading; the page hands it to the first thing that arrives.
 struct HoldsFocus: ViewModifier {
+    /// Takes it from wherever it is.
+    var asksForIt = false
     @FocusState private var isFocused: Bool
+    @State private var isShown = false
     @Environment(AppModel.self) private var app
 
     func body(content: Content) -> some View {
@@ -417,30 +428,131 @@ struct HoldsFocus: ViewModifier {
             .focused($isFocused)
             .focusEffectDisabled()
             .onChange(of: isFocused) { _, now in
-                if now { app.router.awaitFocus() }
+                if now { return app.router.awaitFocus() }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    // Still there without it: the viewer went elsewhere, and is not to be fetched back.
+                    if isShown, !isFocused { _ = app.router.takeAwaitedFocus() }
+                }
+            }
+            .onAppear { isShown = true }
+            .onDisappear { isShown = false }
+            .task {
+                guard asksForIt else { return }
+                // What takes its place has the focus too, however soon that is.
+                app.router.awaitFocus()
+                await TVFocus.settle()
+                if !Task.isCancelled { isFocused = true }
             }
     }
 }
 
-/// A shelf that is still loading. It takes focus, so focus has somewhere to be.
-struct TVSkeletonShelf: View {
+/// Shelves that are still loading, down to the bottom edge. The first takes focus, so focus has somewhere to be.
+struct TVSkeletonShelves: View {
+    /// What the first shelf holds, which has the focus later.
+    var first: MultiplexTile.Shape = .poster
+    /// Lines of words under a tile.
+    var captions = 0
+    /// Where something else of the page stands right below.
+    var count: Int?
+    /// Whether the shelf has a name.
+    var isTitled = true
+    /// Not on the search page, where the keyboard has it.
+    var takesFocus = true
+    /// The app has just started, and the system would open the sidebar for want of anything else.
+    var isFirstOfAll = false
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: theme.gap * 0.75) {
-            SkeletonBlock(width: TVFrame.poster * 1.5, height: theme.size(.body))
+        let poster = TVFrame.poster / CGFloat(MultiplexTile.Shape.poster.aspect.ratio)
+        VStack(alignment: .leading, spacing: theme.gap) {
+            ForEach(0..<(count ?? Skeletons.rows(filling: TVFrame.screenHeight, rowHeight: poster)), id: \.self) { row in
+                if row > 0 { shelf(.poster) } else if takesFocus { shelf(first).modifier(HoldsFocus(asksForIt: isFirstOfAll)) } else { shelf(first) }
+            }
+        }
+        .modifier(SkeletonLabel())
+        .gap()
+    }
+
+    private func shelf(_ shape: MultiplexTile.Shape) -> some View {
+        let width = TVFrame.tileWidth(for: shape)
+        return VStack(alignment: .leading, spacing: theme.gap * 0.75) {
+            if isTitled { SkeletonLine(font: theme.font(.body).weight(.bold), width: TVFrame.poster * 1.5) }
             HStack(spacing: TVFrame.gap) {
-                ForEach(0..<7, id: \.self) { _ in
-                    SkeletonBlock(width: TVFrame.poster, height: TVFrame.poster / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+                ForEach(0..<Int((TVFrame.screenWidth / (width + TVFrame.gap)).rounded(.up)), id: \.self) { _ in
+                    TVSkeletonTile(shape: shape, width: width, captions: captions)
                 }
             }
         }
         .padding(.leading, TVFrame.inset)
         .frame(width: TVFrame.screenWidth, alignment: .leading)
         .clipped()
-        .modifier(HoldsFocus())
+    }
+}
+
+/// A tile that is still loading, as tall as the real one with its words.
+struct TVSkeletonTile: View {
+    let shape: MultiplexTile.Shape
+    let width: CGFloat
+    var captions = 0
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            SkeletonBlock(height: width / CGFloat(shape.aspect.ratio))
+            if captions > 0 {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(0..<captions, id: \.self) { line in
+                        SkeletonLine(font: theme.font(.overline), width: line == 0 ? nil : width * 0.45)
+                    }
+                }
+            }
+        }
+        .frame(width: width)
+    }
+}
+
+/// Rows of a list that are still loading, with room for the small picture of a film in each.
+struct TVSkeletonRows: View {
+    /// Whether they are films or episodes, which have a picture.
+    let hasPictures: Bool
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let picture = CGSize(width: TVFrame.menuItem, height: TVFrame.menuItem / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+        let height = hasPictures ? picture.height + theme.gap / 2 : TVFrame.menuItem
+        VStack(spacing: 0) {
+            ForEach(0..<Skeletons.rows(filling: TVFrame.screenHeight - TVFrame.shelfTop, rowHeight: height), id: \.self) { _ in
+                HStack(spacing: theme.gap / 2) {
+                    SkeletonBlock(width: theme.gap * 1.25, height: theme.size(.overline))
+                    if hasPictures { SkeletonBlock(width: picture.width, height: picture.height) }
+                    SkeletonLine(font: theme.font(.caption), width: TVFrame.copyWidth / 2)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: height)
+            }
+        }
+        .padding(.horizontal, TVFrame.inset)
         .modifier(SkeletonLabel())
         .gap()
+    }
+}
+
+/// The title block of a page that does not know yet what it will show.
+private struct TVSkeletonTitle: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            SkeletonLine(font: theme.font(.display), width: TVFrame.copyWidth * 0.6)
+            SkeletonLine(font: theme.font(.caption), width: TVFrame.copyWidth * 0.4)
+            SkeletonLine(font: theme.font(.caption), width: TVFrame.copyWidth)
+            SkeletonLine(font: theme.font(.caption), width: TVFrame.copyWidth * 0.8)
+        }
+        .frame(width: TVFrame.copyWidth, alignment: .leading)
+        .padding(.leading, TVFrame.inset)
+        .padding(.top, TVFrame.inset)
+        .accessibilityHidden(true)
     }
 }
 #endif

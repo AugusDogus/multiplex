@@ -114,7 +114,8 @@ Without it, AVPlayer plays Apple-native files directly and everything else throu
 `PageKeeper` keeps the servers' answers that pages are made of in `Caches/Multiplex/Pages`, for each profile and server
 apart and up to 40 MB, and a cold start draws from them before anybody answers. `PictureStore` keeps up to 150 MB of
 pictures beside them. What was not used for the longest time goes first, and signing out removes both. No token is
-written to either: the last account with its servers' tokens is in the Keychain. The system's own web cache is off,
+written to either: the last account with its servers' tokens is in the Keychain. The last five searches of each
+profile are in the app's settings, and go with the sign-in too. The system's own web cache is off,
 because it stores addresses with their tokens.
 
 Downloads are in Application Support on iPhone and iPad. On Apple TV everything beyond 500 kB of settings has to be the

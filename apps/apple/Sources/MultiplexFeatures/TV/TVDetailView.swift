@@ -68,12 +68,12 @@ struct TVDetailView: View {
 
     @ViewBuilder private var contents: some View {
         if let missing {
-            LoadFailure(problem: missing) { Task { await load() } } shapes: { TVSkeletonShelf() }
+            LoadFailure(problem: missing) { Task { await load() } } shapes: { TVSkeletonShelves(captions: 2, count: 1) }
         }
         switch item.type {
         case "show":
             if children.isEmpty, isLoading, missing == nil {
-                TVSkeletonShelf()
+                TVSkeletonShelves(captions: 2)
             } else if !children.isEmpty {
                 TVShelf("Seasons", items: children) { TVItemTile(item: $0, captioned: true, namesItself: true) }
             }
@@ -300,9 +300,9 @@ struct TVSeasonView: View {
                 if let shown {
                     row(shown)
                 } else if let problem = missing[selected] {
-                    LoadFailure(problem: problem) { Task { await load(selected) } } shapes: { TVSkeletonShelf() }
+                    LoadFailure(problem: problem) { Task { await load(selected) } } shapes: { stills }
                 } else {
-                    TVSkeletonShelf()
+                    stills
                 }
                 if let current {
                     TVItemActions(item: current, target: NextEpisode.Target(episode: current, season: shown ?? []))
@@ -327,6 +327,8 @@ struct TVSeasonView: View {
         }
         .task(id: LoadKey(season: selected, revision: app.readings)) { await load(selected) }
     }
+
+    private var stills: some View { TVSkeletonShelves(first: .still, captions: 2, count: 1, isTitled: false) }
 
     private func row(_ shown: [MediaItem]) -> some View {
         ScrollView(.horizontal) {

@@ -25,8 +25,7 @@ struct AppSheetView: View {
         case let .info(item): MediaInfoSheet(item: item, dismiss: close)
         case let .playlist(item): AddToPlaylistSheet(item: item, dismiss: close)
         case .queue: MusicPlayer(dismiss: close).modifier(FittedDrawer())
-        case .playback: SettingsSheet { PlaybackSettingsView() }
-        case .about: SettingsSheet { AboutView() }
+        case .settings: SettingsSheet { SettingsView() }
         case .servers: ServerSheet(dismiss: close).modifier(FittedDrawer())
         }
     }
@@ -102,104 +101,149 @@ struct SheetHeader: View {
 
 // MARK: You
 
-/// The account drawer: who is signed in, Plex Pass, profiles, servers, Plex's account pages and
-/// log out.
+/// The account drawer: who is signed in, the way to other profiles, servers and settings, and signing out. Lists
+/// open inside it.
 private struct AccountDrawer: View {
-    @State private var pinTarget: HomeUser?
+    @State private var path: [Page] = []
+    @State private var sizes: [Page?: Size] = [:]
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
+    private enum Page: Hashable {
+        case profiles, servers
+        case pin(HomeUser)
+    }
+
+    /// How tall a page is, and the bar with the way back over it.
+    private struct Size { var content: CGFloat = 0, bar: CGFloat = 0 }
+
     var body: some View {
-        Group {
-            if let pinTarget {
-                HomePinForm(user: pinTarget) { self.pinTarget = nil }
-            } else {
-                menu
-            }
+        let size = sizes[path.last] ?? sizes[nil] ?? Size(content: 320)
+        let height = size.content + size.bar
+        NavigationStack(path: $path) {
+            page(nil) { menu }
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Page.self) { next in
+                    switch next {
+                    case .profiles:
+                        page(next) { SettingsCard(fill: theme.palette.surface3.color) { HomeProfileRows { path.append(.pin($0)) } } }
+                        .navigationTitle(AppleScreenCopy.switchProfile)
+                    case .servers:
+                        page(next) { SettingsCard(fill: theme.palette.surface3.color) { ServerRows { app.router.sheet = nil } } }
+                        .navigationTitle(AppleScreenCopy.server)
+                    case let .pin(user):
+                        // Nothing left to go back to once the other profile is open.
+                        page(next) { HomePinForm(user: user) { if !path.isEmpty { path.removeLast() } } }
+                    }
+                }
         }
-        .padding(.horizontal, theme.gap * 1.2)
-        .modifier(FittedDrawer())
+        .tint(theme.palette.textPrimary.color)
+        .frame(idealHeight: height)
+        .presentationDetents([.height(height)])
+        // An iPad centers a form instead of using detents; it fits its content too.
+        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        .presentationDragIndicator(.visible)
+    }
+
+    /// One page of the drawer, which is as tall as what is on it and scrolls when that is taller than the screen.
+    private func page(_ page: Page?, @ViewBuilder content: () -> some View) -> some View {
+        ScrollView {
+            content()
+                .padding(.horizontal, theme.gap * 1.2)
+                .padding(.top, page == nil ? theme.gap * 1.6 : theme.gap / 2)
+                .padding(.bottom, theme.gap / 2)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sizes[page, default: Size()].content = $0 }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { sizes[page, default: Size()].bar = $0 }
+        .scrollBounceBehavior(.basedOnSize)
+        .navigationBarTitleDisplayMode(.inline)
+        .containerBackground(theme.palette.surface2.color, for: .navigation)
     }
 
     private var menu: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let user = app.session?.user {
-                HStack(spacing: theme.gap * 0.7) {
-                    PersonAvatar(name: user.title, url: app.profilePhoto(user.thumb), size: theme.gap * 2.8)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(user.title)
-                            .font(theme.font(.caption).weight(.semibold))
-                            .foregroundStyle(theme.palette.textPrimary.color)
-                        if let email = user.email, !email.isEmpty {
-                            Text(email)
-                                .font(theme.font(.overline))
-                                .foregroundStyle(theme.palette.textSecondary.color)
-                        }
+        VStack(alignment: .leading, spacing: theme.gap) {
+            account
+            SettingsCard(fill: theme.palette.surface3.color) {
+                if app.homeUsers.count > 1 {
+                    Button { path = [.profiles] } label: {
+                        row(AppleScreenCopy.switchProfile, "person.2", value: "\(app.homeUsers.count) profiles")
                     }
-                    .lineLimit(1)
+                    SettingDivider()
                 }
-                .padding(.bottom, theme.gap * 0.7)
-                .accessibilityElement(children: .combine)
-                link(user.plexPassLabel, "sparkles", PlexAccountPage.plexPass(for: user))
+                if app.servers.count > 1 {
+                    Button { path = [.servers] } label: { row(AppleScreenCopy.server, "server.rack", value: app.server?.name) }
+                    SettingDivider()
+                }
+                Button { app.router.sheet = .settings } label: { row(AppleScreenCopy.settings, "gearshape") }
             }
-            if app.homeUsers.count > 1 {
-                group("Profiles") { HomeProfileRows { pinTarget = $0 } }
+            SettingsCard(fill: theme.palette.surface3.color) {
+                Button {
+                    app.router.sheet = nil
+                    app.signOut()
+                } label: {
+                    row("Sign Out", "rectangle.portrait.and.arrow.right", leads: false)
+                }
             }
-            if app.servers.count > 1 {
-                group("Servers") { ServerRows { app.router.sheet = nil } }
-            }
-            Divider().padding(.vertical, theme.gap / 4)
-            page(AppleScreenCopy.playback, "play.circle", .playback)
-            page(AppleScreenCopy.about, "info.circle", .about)
-            Divider().padding(.vertical, theme.gap / 4)
-            link("Plex Account", "checkmark.seal", PlexAccountPage.account)
-            link("Plex Billing", "creditcard", PlexAccountPage.billing)
-            Divider().padding(.vertical, theme.gap / 4)
-            Button {
-                app.router.sheet = nil
-                app.signOut()
-            } label: {
-                row("Sign Out", "rectangle.portrait.and.arrow.right")
-            }
-            .multiplexPressStyle()
         }
+        .multiplexPressStyle()
     }
 
-    @ViewBuilder private func group(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
-        Divider().padding(.vertical, theme.gap / 4)
-        VStack(alignment: .leading, spacing: theme.gap * 0.7) {
-            Text(title)
-                .font(theme.fineFont)
-                .foregroundStyle(theme.palette.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
-            rows()
+    @ViewBuilder private var account: some View {
+        let size = theme.gap * 2.8
+        HStack(spacing: theme.gap * 0.7) {
+            if let user = app.session?.user {
+                PersonAvatar(name: user.title, url: app.profilePhoto(user.thumb), size: size)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(user.title)
+                        .font(theme.font(.body).weight(.semibold))
+                        .foregroundStyle(theme.palette.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    if user.hasPlexPass {
+                        Text(user.plexPassLabel)
+                            .font(theme.font(.overline))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                    }
+                }
+                .lineLimit(1)
+            } else {
+                SkeletonBlock(width: size, height: size).clipShape(Circle())
+                VStack(alignment: .leading, spacing: 0) {
+                    SkeletonLine(font: theme.font(.body).weight(.semibold), width: theme.posterWidth * 0.8)
+                    SkeletonLine(font: theme.font(.overline), width: theme.posterWidth)
+                }
+            }
         }
-        .padding(.vertical, theme.gap / 2)
+        .accessibilityElement(children: .combine)
     }
 
-    private func page(_ title: String, _ symbol: String, _ sheet: AppSheet) -> some View {
-        Button { app.router.sheet = sheet } label: { row(title, symbol) }
-            .multiplexPressStyle()
-    }
-
-    private func link(_ title: String, _ symbol: String, _ url: URL) -> some View {
-        Link(destination: url) { row(title, symbol) }
-            .multiplexPressStyle()
-            .accessibilityHint("Opens plex.tv")
-    }
-
-    private func row(_ title: String, _ symbol: String) -> some View {
+    private func row(_ title: String, _ symbol: String, value: String? = nil, leads: Bool = true) -> some View {
         HStack(spacing: theme.gap * 0.7) {
             Image(systemName: symbol)
-                .font(theme.font(.overline))
-                .frame(width: theme.gap * 1.2)
+                .font(theme.font(.caption))
+                .frame(width: theme.gap * 1.3)
                 .accessibilityHidden(true)
-            Text(title).font(theme.font(.caption))
-            Spacer(minLength: 0)
+            Text(title)
+                .font(theme.font(.caption))
+                .layoutPriority(1)
+            Spacer(minLength: theme.gap / 2)
+            if let value {
+                Text(value)
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
+            if leads {
+                Image(systemName: "chevron.right")
+                    .font(theme.font(.overline).weight(.semibold))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
         }
+        .lineLimit(1)
         .foregroundStyle(theme.palette.textPrimary.color)
-        .frame(minHeight: 44)
+        .padding(.horizontal, theme.gap * 0.8)
+        .frame(minHeight: theme.gap * 3)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 

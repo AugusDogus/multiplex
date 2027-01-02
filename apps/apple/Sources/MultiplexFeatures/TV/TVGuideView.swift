@@ -47,7 +47,7 @@ struct TVGuideView: View {
                 if !app.channels.isEmpty {
                     guide(start: start, now: now).offset(y: Self.guideTop)
                 } else if isWaiting, !isAway {
-                    TVSkeletonShelf().offset(y: Self.guideTop)
+                    skeleton.offset(y: Self.guideTop)
                 }
             }
             // The guide starts at the top of the hour, so each new hour needs its own listings.
@@ -96,6 +96,33 @@ struct TVGuideView: View {
             .focusSection()
         }
         .frame(width: TVFrame.screenWidth, height: height, alignment: .topLeading)
+    }
+
+    /// Channels and what is on, before anybody knows which there are.
+    private var skeleton: some View {
+        let height = TVFrame.screenHeight - Self.guideTop
+        return VStack(alignment: .leading, spacing: Self.spacing) {
+            Color.clear.frame(height: Self.headerHeight)
+            ForEach(0..<Skeletons.rows(filling: height, rowHeight: Self.rowHeight + Self.spacing), id: \.self) { row in
+                HStack(spacing: Self.spacing) {
+                    HStack(spacing: theme.gap / 2) {
+                        SkeletonBlock(width: Self.logoWidth, height: Self.logoWidth / CGFloat(ChannelLogo.aspect.ratio))
+                        SkeletonLine(font: theme.font(.overline), width: Self.logoWidth * 0.8)
+                    }
+                    .frame(width: Self.channelWidth, height: Self.rowHeight, alignment: .leading)
+                    // Programs of an hour and of two, by turns.
+                    SkeletonBlock(width: Self.slotWidth * CGFloat(row.isMultiple(of: 2) ? 2 : 4) - Self.spacing, height: Self.rowHeight)
+                    SkeletonBlock(height: Self.rowHeight)
+                }
+            }
+        }
+        .padding(.leading, TVFrame.inset)
+        .padding(.trailing, TVFrame.safe + Self.spacing)
+        .frame(width: TVFrame.screenWidth, height: height, alignment: .topLeading)
+        .clipped()
+        .modifier(HoldsFocus())
+        .modifier(SkeletonLabel())
+        .gap()
     }
 
     private func header(_ start: Date) -> some View {

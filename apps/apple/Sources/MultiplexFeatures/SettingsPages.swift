@@ -35,8 +35,52 @@ struct SettingsSheet<Page: View>: View {
     }
 }
 
+/// How the app plays, what it is, and the pages Plex itself has for the account.
+struct SettingsView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        SettingsPage(note: nil) {
+            SettingsCard {
+                NavigationLink { PlaybackSettingsView() } label: { SettingRow(title: AppleScreenCopy.playback, symbol: "chevron.right") }
+                SettingDivider()
+                NavigationLink { AboutView() } label: { SettingRow(title: AppleScreenCopy.about, symbol: "chevron.right") }
+            }
+            .multiplexPressStyle()
+            VStack(alignment: .leading, spacing: theme.gap / 2) {
+                Text("Plex")
+                    .font(theme.font(.caption).weight(.semibold))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+                    .padding(.horizontal, theme.gap * 0.8)
+                    .accessibilityAddTraits(.isHeader)
+                SettingsCard {
+                    if let user = app.session?.user {
+                        if let email = user.email, !email.isEmpty {
+                            SettingRow(title: "Email", detail: email).textSelection(.enabled)
+                            SettingDivider()
+                        }
+                        link("Plex Pass", user.plexPassLabel, PlexAccountPage.plexPass(for: user))
+                        SettingDivider()
+                    }
+                    link("Plex Account", nil, PlexAccountPage.account)
+                    SettingDivider()
+                    link("Plex Billing", nil, PlexAccountPage.billing)
+                }
+                .multiplexPressStyle()
+            }
+        }
+        .navigationTitle(AppleScreenCopy.settings)
+    }
+
+    private func link(_ title: String, _ detail: String?, _ url: URL) -> some View {
+        Link(destination: url) { SettingRow(title: title, detail: detail, symbol: "arrow.up.right") }
+            .accessibilityHint("Opens plex.tv")
+    }
+}
+
 /// What every video starts with.
-struct PlaybackSettingsView: View {
+private struct PlaybackSettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -100,7 +144,7 @@ private struct PlaybackChoicesView: View {
 }
 
 /// What this app is, whose it is not, and where it comes from.
-struct AboutView: View {
+private struct AboutView: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
@@ -138,7 +182,7 @@ struct AboutView: View {
 
 private struct SettingLabel: View {
     let title: String
-    let detail: String
+    var detail: String? = nil
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
@@ -146,26 +190,32 @@ private struct SettingLabel: View {
             Text(title)
                 .font(theme.font(.caption))
                 .foregroundStyle(theme.palette.textPrimary.color)
-            Text(detail)
-                .font(theme.font(.overline))
-                .foregroundStyle(theme.palette.textSecondary.color)
+            if let detail {
+                Text(detail)
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+            }
         }
     }
 }
 
 private struct SettingRow: View {
     let title: String
-    let detail: String
-    let symbol: String
+    var detail: String? = nil
+    /// `nil` for a row that only says something.
+    var symbol: String? = nil
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         HStack(spacing: theme.gap) {
             SettingLabel(title: title, detail: detail)
             Spacer(minLength: 0)
-            Image(systemName: symbol)
-                .font(theme.font(.overline))
-                .foregroundStyle(theme.palette.textSecondary.color)
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
         }
         .multilineTextAlignment(.leading)
         .padding(theme.gap * 0.8)
@@ -173,21 +223,23 @@ private struct SettingRow: View {
     }
 }
 
-private struct SettingDivider: View {
+struct SettingDivider: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View { Divider().padding(.leading, theme.gap * 0.8) }
 }
 
 /// Rows that belong together.
-private struct SettingsCard<Content: View>: View {
+struct SettingsCard<Content: View>: View {
+    /// What sets it off from the ground it is on.
+    var fill: Color?
     @ViewBuilder let content: () -> Content
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.palette.surface2.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+            .background(fill ?? theme.palette.surface2.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius))
     }
 }
 

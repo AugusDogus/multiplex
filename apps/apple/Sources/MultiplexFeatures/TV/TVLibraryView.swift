@@ -46,7 +46,7 @@ struct TVLibraryView: View {
                 failure: model.hubs.failure.map { problem in PageFailure(problem: problem) { Task { await model.load(.recommended) } } }
             ) {
                 switch model.hubs {
-                case .loading: TVSkeletonShelf()
+                case .loading: TVSkeletonShelves()
                 case .failed: EmptyView()
                 case let .loaded(hubs): ForEach(hubs) { TVHubShelf(hub: $0) }
                 }
@@ -82,7 +82,7 @@ struct TVLibraryView: View {
             resting: state.value?.first.map { TVSpotlight(title: "", backdrop: app.backdrop(picture($0))) }
         ) {
             switch state {
-            case .loading: TVSkeletonCells(columns: columns)
+            case .loading: TVSkeletonCells(columns: columns, shape: columns == TVFrame.gridColumns ? .poster : .still, captions: columns == TVFrame.gridColumns ? 2 : 0)
             case .failed: EmptyView()
             case let .loaded(values): ForEach(values, id: id, content: tile)
             }
@@ -211,12 +211,18 @@ extension TVGridPage where Controls == EmptyView, Trailing == EmptyView {
 /// Grid cells that are still loading. The first takes focus until real ones arrive.
 struct TVSkeletonCells: View {
     var columns = TVFrame.gridColumns
+    var shape: MultiplexTile.Shape = .poster
+    /// Lines of words under a tile.
+    var captions = 2
+    /// Where more of the page follows.
+    var rows: Int?
 
     var body: some View {
-        let aspect = columns == TVFrame.gridColumns ? MultiplexTile.Shape.poster.aspect : MultiplexTile.Shape.still.aspect
-        ForEach(0..<columns * 2, id: \.self) { index in
-            let block = SkeletonBlock(height: TVFrame.columnWidth(columns: columns) / CGFloat(aspect.ratio))
-            if index == 0 { block.modifier(HoldsFocus()).gap() } else { block }
+        let width = TVFrame.columnWidth(columns: columns)
+        let rows = rows ?? Skeletons.rows(filling: TVFrame.screenHeight, rowHeight: width / shape.aspect.ratio)
+        ForEach(0..<columns * rows, id: \.self) { index in
+            let tile = TVSkeletonTile(shape: shape, width: width, captions: captions)
+            if index == 0 { tile.modifier(HoldsFocus()).modifier(SkeletonLabel()).gap() } else { tile }
         }
     }
 }
@@ -427,15 +433,16 @@ private struct TVCuratedTile: View {
 }
 
 /// A category's name over its art.
-private struct TVCategoryTile: View {
+struct TVCategoryTile: View {
     let category: LibraryCategory
+    var look = CategoryName.Look.middle
+    var width = TVFrame.columnWidth(columns: 3)
     let action: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.displayScale) private var displayScale
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        let width = TVFrame.columnWidth(columns: 3)
         TVTile(
             label: category.title,
             artwork: app.artwork(category.picturePath, width: width * displayScale, aspect: MultiplexTile.Shape.still.aspect),
@@ -444,12 +451,7 @@ private struct TVCategoryTile: View {
             spotlight: TVSpotlight(title: category.title, backdrop: app.backdrop(category.picturePath)),
             action: action
         ) {
-            MultiplexTokens.dark.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity)
-                .overlay {
-                    Text(category.title)
-                        .font(theme.font(.title))
-                        .foregroundStyle(MultiplexTokens.dark.textPrimary.color)
-                }
+            CategoryName(title: category.title, look: look)
                 .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
         }
     }
@@ -538,12 +540,19 @@ struct TVLibrariesView: View {
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        TVGridPage(columns: 4, resting: resting, hasCaptions: false) {
+        TVGridPage(columns: 4, isLoading: app.isWaiting, resting: resting, hasCaptions: false) {
+            if app.isWaiting {
+                Section {
+                    placeholders(rows: Skeletons.rows(filling: TVFrame.screenHeight, rowHeight: TVFrame.columnWidth(columns: 4) / Self.aspect))
+                } header: {
+                    SkeletonLine(font: theme.font(.body).weight(.bold), width: TVFrame.poster).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             ForEach(app.serverLibraries) { libraries in
                 Section {
                     switch libraries.load {
-                    case .loading: TVSkeletonCells(columns: 4)
-                    case .failed where libraries.id == app.watch.away?.failure?.server?.id: TVSkeletonCells(columns: 4)
+                    case .loading: placeholders(rows: 2)
+                    case .failed where libraries.id == app.watch.away?.failure?.server?.id: placeholders(rows: 2)
                     case .failed: LoadFailure(problem: "This server did not answer.") { app.reloadLibraries(on: libraries.server) } shapes: { EmptyView() }
                     case .loaded: tiles(libraries)
                     }
@@ -557,6 +566,15 @@ struct TVLibrariesView: View {
             }
         }
     }
+
+    private func placeholders(rows: Int) -> some View {
+        ForEach(0..<rows * 4, id: \.self) { index in
+            let tile = SkeletonBlock().aspectRatio(Self.aspect, contentMode: .fit)
+            if index == 0 { tile.modifier(HoldsFocus()).modifier(SkeletonLabel()).gap() } else { tile }
+        }
+    }
+
+    private static let aspect: CGFloat = 2.4
 
     private var resting: TVSpotlight? {
         app.serverLibraries.lazy.compactMap { libraries in libraries.sections.first.map { spotlight($0, on: libraries.server) } }.first
@@ -590,7 +608,7 @@ struct TVLibrariesView: View {
         Button(action: action) {
             RoundedRectangle(cornerRadius: theme.tileRadius)
                 .fill(theme.palette.surface2.color)
-                .aspectRatio(2.4, contentMode: .fit)
+                .aspectRatio(Self.aspect, contentMode: .fit)
                 .overlay {
                     VStack(spacing: theme.gap / 2) {
                         Image(systemName: symbol).font(theme.font(.title))
@@ -612,6 +630,7 @@ struct TVLibrariesView: View {
                 .modifier(TakesStage(spotlight: spotlight))
         }
         .buttonStyle(.borderless)
+        .modifier(OffersFocus())
         .accessibilityLabel(title)
     }
 }

@@ -273,7 +273,7 @@ struct DetailView: View {
     }
 
     @ViewBuilder private var childSection: some View {
-        if let missing { LoadFailure(problem: missing) { Task { await load() } } shapes: { SkeletonShelf() } }
+        if let missing { LoadFailure(problem: missing) { Task { await load() } } shapes: { SkeletonShelves(shape: isMusic ? .album : .poster, count: 1) } }
         switch item.type {
         case "show" where !children.isEmpty:
             MultiplexShelf("Seasons", items: children) { SeasonCard(season: $0) }
@@ -305,10 +305,22 @@ struct DetailView: View {
                 }
             }
             .padding(.horizontal, theme.edgeInset)
-        case "show" where isLoading && missing == nil, "season" where isLoading && missing == nil:
-            SkeletonShelf()
         default:
             EmptyView()
+        }
+        if isLoading, missing == nil, children.isEmpty, full == nil || item.playable == nil { skeleton }
+    }
+
+    /// What the page is about, in the shape it will have.
+    @ViewBuilder private var skeleton: some View {
+        switch item.type {
+        case "season":
+            let width = EpisodeRow.stillWidth(theme)
+            SkeletonRows(picture: CGSize(width: width, height: width / CGFloat(MultiplexTokens.Primitive.tileStill.ratio)), lines: 3, spacing: theme.gap * 0.7)
+        case "album": SkeletonRows.songs(theme)
+        case "artist": SkeletonShelves(shape: .album)
+        case "photoalbum": SkeletonGrid(shape: .photo)
+        default: SkeletonShelves()
         }
     }
 
@@ -563,9 +575,11 @@ private struct EpisodeRow: View {
         .contextMenu { MediaItemMenu(app: app, item: episode) }
     }
 
+    static func stillWidth(_ theme: MultiplexTheme) -> CGFloat { theme.gap * 7.6 }
+
     private var still: some View {
         let aspect = MultiplexTokens.Primitive.tileStill
-        let width = theme.gap * 7.6
+        let width = Self.stillWidth(theme)
         let playSize = theme.gap * 2.5
         return Button(action: play) {
             theme.palette.surface3.color

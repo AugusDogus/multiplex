@@ -116,11 +116,15 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     case roomInvite
     case info(MediaItem)
     case playlist(MediaItem)
-    case playback
-    case about
     /// The account's servers, while the current one does not answer.
     case servers
-    #if os(iOS)
+    #if os(tvOS)
+    case playback
+    case about
+    /// The account's servers, to open another.
+    case switchServer
+    #else
+    case settings
     /// The song that plays, large, and what follows it.
     case queue
     #endif
@@ -139,9 +143,12 @@ public final class AppRouter {
     var search: [AppRoute] = []
     var sheet: AppSheet?
     var lightbox: MediaItem?
+    /// Counts the presses on Search while its first page was open already, which ask for the keyboard.
+    private(set) var searchPresses = 0
 
     /// Selects a tab; You opens the account drawer and leaves the current tab selected.
     func select(_ next: AppTab) {
+        if next == .search, tab == .search, search.isEmpty { searchPresses += 1 }
         if next == .you {
             sheet = .account
             // The tab bar has already moved to You. Unless the selection follows it there and back,

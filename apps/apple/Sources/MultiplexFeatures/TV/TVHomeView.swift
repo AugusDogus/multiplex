@@ -16,41 +16,45 @@ struct TVHomeView: View {
     var body: some View {
         // Only a server that answers can say that it has nothing.
         let isAway = isEmpty && app.watch.away != nil
-        let isWaiting = isEmpty && !app.hasHomeAnswered && !isAway
+        let isWaiting = app.isWaiting || isEmpty && !app.hasHomeAnswered && !isAway
         TVShelfPage(
-            resting: isWaiting ? TVSpotlight(title: app.server?.name ?? "Home") : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) },
+            resting: isWaiting ? nil : isEmpty ? nothingYet : app.continueWatching.first.map { app.spotlight(for: $0) },
+            isLoading: isWaiting,
             failure: isAway ? PageFailure(problem: nil) { app.viewerAsks() } : nil
         ) {
-            if !app.room.rooms.isEmpty {
-                TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
-            }
-            if !app.continueWatching.isEmpty {
-                TVShelf("Continue Watching", items: app.continueWatching) { item in
-                    TVItemTile(item: item, shape: .still)
-                        // Its own page is where a press leads. Music that plays has the button to itself.
-                        .onPlayPauseCommand(perform: app.player.current == nil ? { play(item) } : nil)
-                }
-            }
-            if !app.watchlist.isEmpty {
-                TVShelf("Watchlist", items: app.watchlist) { TVWatchlistTile(entry: $0) }
-            }
-            if !app.channels.isEmpty {
-                TimelineView(.everyMinute) { context in
-                    let onNow = Array(EpgGuide.onNow(app.guide, at: context.date).prefix(Self.onNowLimit))
-                    if !onNow.isEmpty {
-                        TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0, now: context.date) }
-                    }
-                }
-                .task(id: scenePhase == .active) {
-                    if scenePhase == .active { await app.keepGuideCurrent() }
-                }
-            }
-            ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
-            if isWaiting { TVSkeletonShelf() }
+            if isWaiting { TVSkeletonShelves(first: .still, isFirstOfAll: app.isWaiting) } else { shelves }
         }
         .task(id: RoomWatch(user: app.session?.user.uuid, isActive: scenePhase == .active)) {
             if scenePhase == .active { await app.room.watchRooms() }
         }
+    }
+
+    @ViewBuilder private var shelves: some View {
+        if !app.room.rooms.isEmpty {
+            TVShelf(WatchTogetherCopy.title, items: app.room.rooms) { TVRoomTile(room: $0) }
+        }
+        if !app.continueWatching.isEmpty {
+            TVShelf("Continue Watching", items: app.continueWatching) { item in
+                TVItemTile(item: item, shape: .still)
+                    // Its own page is where a press leads. Music that plays has the button to itself.
+                    .onPlayPauseCommand(perform: app.player.current == nil ? { play(item) } : nil)
+            }
+        }
+        if !app.watchlist.isEmpty {
+            TVShelf("Watchlist", items: app.watchlist) { TVWatchlistTile(entry: $0) }
+        }
+        if !app.channels.isEmpty {
+            TimelineView(.everyMinute) { context in
+                let onNow = Array(EpgGuide.onNow(app.guide, at: context.date).prefix(Self.onNowLimit))
+                if !onNow.isEmpty {
+                    TVShelf("On Now", items: onNow, onSeeAll: openGuide) { TVAiringTile(airing: $0, now: context.date) }
+                }
+            }
+            .task(id: scenePhase == .active) {
+                if scenePhase == .active { await app.keepGuideCurrent() }
+            }
+        }
+        ForEach(app.homeHubs) { TVHubShelf(hub: $0) }
     }
 
     private var isEmpty: Bool {

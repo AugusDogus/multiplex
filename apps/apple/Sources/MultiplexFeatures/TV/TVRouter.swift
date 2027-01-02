@@ -24,7 +24,7 @@ public final class AppRouter {
     var lightbox: MediaItem?
 
     /// Focus sits on a placeholder. Whatever replaces it takes focus, or it would be lost.
-    @ObservationIgnored private var isFocusAwaited = false
+    @ObservationIgnored private(set) var isFocusAwaited = false
 
     func awaitFocus() { isFocusAwaited = true }
 

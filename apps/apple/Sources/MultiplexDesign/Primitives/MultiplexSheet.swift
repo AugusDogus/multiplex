@@ -9,6 +9,8 @@ public struct MultiplexSheetRow<Leading: View>: View {
     let subtitle: String?
     let selected: Bool
     let unselectedSymbol: String?
+    /// Around the words in a card, where the whole row can be pressed.
+    let inset: CGFloat
     let action: () -> Void
     let leading: Leading
     @Environment(\.multiplexTheme) private var theme
@@ -28,6 +30,7 @@ public struct MultiplexSheetRow<Leading: View>: View {
         subtitle: String? = nil,
         selected: Bool,
         unselectedSymbol: String? = nil,
+        inset: CGFloat = 0,
         action: @escaping () -> Void,
         @ViewBuilder leading: () -> Leading
     ) {
@@ -35,6 +38,7 @@ public struct MultiplexSheetRow<Leading: View>: View {
         self.subtitle = subtitle
         self.selected = selected
         self.unselectedSymbol = unselectedSymbol
+        self.inset = inset
         self.action = action
         self.leading = leading()
     }
@@ -68,6 +72,7 @@ public struct MultiplexSheetRow<Leading: View>: View {
                         .transition(.opacity)
                 }
             }
+            .padding(inset)
             .contentShape(Rectangle())
         }
         .multiplexPressStyle()
@@ -80,8 +85,8 @@ public struct MultiplexSheetRow<Leading: View>: View {
 }
 
 extension MultiplexSheetRow where Leading == EmptyView {
-    public init(title: String, subtitle: String? = nil, selected: Bool, action: @escaping () -> Void) {
-        self.init(title: title, subtitle: subtitle, selected: selected, action: action) { EmptyView() }
+    public init(title: String, subtitle: String? = nil, selected: Bool, inset: CGFloat = 0, action: @escaping () -> Void) {
+        self.init(title: title, subtitle: subtitle, selected: selected, inset: inset, action: action) { EmptyView() }
     }
 }
 #endif

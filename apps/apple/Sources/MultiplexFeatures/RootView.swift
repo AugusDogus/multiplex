@@ -4,7 +4,8 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Sign-in, waiting for the server and error states; `ready` content comes from the platform shell.
+/// Sign-in, a server that does not answer and error states. `ready` is the platform's shell, which also stands
+/// there, with skeletons, while the server is asked.
 public struct MultiplexRootView<Ready: View>: View {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -18,9 +19,19 @@ public struct MultiplexRootView<Ready: View>: View {
     public var body: some View {
         Group {
             switch app.phase {
+            // One case for all of them, or the shell would start over when the server answers.
+            case .restoring where app.isWaiting, .reaching where app.isWaiting, .ready:
+                ready()
+                    #if os(tvOS)
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 0) {
+                            NoticeBanner()
+                            ConfirmationBanner()
+                        }
+                    }
+                    #endif
             case .restoring:
-                ProgressView()
-                    .accessibilityLabel("Starting")
+                Color.clear
             case .signedOut, .signingIn(page: nil):
                 SignInView(isBusy: app.phase != .signedOut)
                     // At the bottom of the screen, clear of the card.
@@ -34,23 +45,16 @@ public struct MultiplexRootView<Ready: View>: View {
                 LinkCodeView(code: code, link: link)
             case let .failed(error):
                 FailureView(problem: Problem(error))
-            case .ready:
-                ready()
-                    #if os(tvOS)
-                    .overlay(alignment: .bottom) {
-                        VStack(spacing: 0) {
-                            NoticeBanner()
-                            ConfirmationBanner()
-                        }
-                    }
-                    #endif
             }
         }
         .environment(\.pictureRound, app.serverReturns)
         .task { await app.start() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             app.downloads.follow(phase)
-            if phase == .active { app.viewerAsks() }
+            if phase == .active {
+                app.viewerAsks()
+                app.tryAgain()
+            }
         }
     }
 }
