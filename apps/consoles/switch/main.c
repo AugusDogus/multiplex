@@ -34,21 +34,26 @@ static void sw_log_init(void) {
   setvbuf(stdout, line, _IOLBF, sizeof(line));
 }
 
+/* libnx socket calls require a successful socketInitializeDefault. */
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
+  enum { AGAIN_US = 5000000 };
+  (void)ctx;
+  static uint64_t next_us;
+  const uint64_t now = mpx_console_now_us();
+  if (!g_sw.network_ready && now >= next_us) {
+    next_us = now + AGAIN_US;
+    (void)mpx_switch_hal_start_network(&g_sw);
+  }
+  *fault = (MpxConsoleFault){MPX_REACH_NO_NETWORK, MPX_ERR_IO, g_sw.network_code};
+  return g_sw.network_ready;
+}
+
 static int sw_run(const MpxAppConfig *cfg) {
   MpxConsoleAppState *s = &mpx_console_state;
-  if (g_sw.network_ready) {
-    if (mpx_console_app_start(s, &g_hal, &g_sw.media_ctx, &g_sw.net_ctx, cfg,
-                              NULL) != MPX_OK) {
-      return 1;
-    }
-  } else {
-    /* libnx socket calls require a successful socketInitializeDefault. */
-    if (mpx_app_init(&s->app, cfg, 0u) != MPX_OK) {
-      return 1;
-    }
-    s->player = &g_sw.media_ctx;
-    s->clock_origin_us = s->last_frame_us = mpx_console_now_us();
-    mpx_console_go_offline(s, MPX_ERR_IO);
+  s->hooks.network_up = network_up;
+  if (mpx_console_app_start(s, &g_hal, &g_sw.media_ctx, &g_sw.net_ctx, cfg,
+                            NULL) != MPX_OK) {
+    return 1;
   }
   while (appletMainLoop()) {
     MpxInputState input = {0};

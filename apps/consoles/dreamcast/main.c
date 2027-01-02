@@ -22,7 +22,7 @@
 #include <malloc.h>
 #include <stdio.h>
 
-KOS_INIT_FLAGS(INIT_DEFAULT | INIT_NET);
+KOS_INIT_FLAGS(INIT_DEFAULT);
 
 static MpxDreamcastContext g_dc;
 static MpxPlatformHal g_hal;
@@ -63,6 +63,18 @@ static uint64_t now_us(void *ctx) {
   return timer_us_gettime64();
 }
 
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
+  (void)ctx;
+  static bool ready;
+  if (!ready && mpx_dreamcast_hal_network_up(&fault->why, &fault->code)) {
+    ready = true;
+    printf("MPX_NET ready=1 tls=%d\n", (int)g_dc.tls_ready);
+  }
+  fault->status =
+      fault->why == MPX_REACH_NO_ADDRESS ? MPX_ERR_TIMEOUT : MPX_ERR_IO;
+  return ready;
+}
+
 /* A video this console cannot decode ends playback with a message. */
 static MpxStatus decoder_status(void *ctx) {
   (void)ctx;
@@ -80,8 +92,6 @@ static int run(void) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
-  printf("MPX_NET ready=%d tls=%d\n", (int)g_dc.network_ready,
-         (int)g_dc.tls_ready);
   printf("MPX_DREAMCAST video=%s audio=%d video_decode=%d\n",
          g_dc.progressive_480p ? "480p" : "480i", (int)g_dc.audio_ready,
          (int)mpx_dreamcast_hal_open_video_decoder(&g_dc));
@@ -96,13 +106,15 @@ static int run(void) {
 #endif
   MpxConsoleAppState *app = &mpx_console_state;
   app->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
-                                 .now_us = now_us};
+                                 .now_us = now_us,
+                                 .network_up = network_up};
   app->hooks.quality_count = mpx_dc_media_qualities(app->hooks.qualities);
   flashrom_syscfg_t set;
   if (flashrom_get_syscfg(&set) == FLASHROM_ERR_NONE)
     app->hooks.language =
         mpx_console_language(MPX_LANGUAGES_DREAMCAST, set.language);
-  if (mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
+  if (!mpx_dreamcast_hal_start_network(&g_dc) ||
+      mpx_console_app_start(app, &g_hal, &g_dc.media_ctx, &g_dc.net_ctx, &cfg,
                             NULL) != MPX_OK) {
     (void)mpx_dreamcast_hal_shutdown(&g_dc);
     return 1;

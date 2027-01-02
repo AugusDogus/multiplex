@@ -1,6 +1,7 @@
 #ifndef MPX_PS2_HAL_H
 #define MPX_PS2_HAL_H
 
+#include "mpx_app.h"
 #include "ps2_card.h"
 #include "ps2_gs.h"
 
@@ -43,7 +44,8 @@ typedef struct MpxPs2Context {
   bool rebuild;          /* Its page has to be put together anew. */
   uint32_t frames_presented, pages_built;
   MpxSockNetContext net_ctx;
-  bool network_ready; /* target SDK network stack initialized */
+  MpxReachWhy network_fault; /* why the drivers did not start, or FIRST */
+  int32_t network_code;      /* and what the one that failed answered */
   MpxPcmRingAudio audio_ctx;
   MpxDcVmuStorage storage_ctx; /* RAM, and a memory card if there is one */
   MpxMediaPlayer media_ctx;
@@ -64,6 +66,9 @@ MpxStatus mpx_ps2_hal_shutdown(MpxPs2Context *ctx);
 #if defined(_EE)
 /* Microseconds since boot, for MpxConsoleHooks.now_us. */
 uint64_t mpx_ps2_now_us(void *ctx);
+/* Whether the console has an address yet. Otherwise why says what it waits for, or
+ * MPX_REACH_FIRST while that may still come. */
+bool mpx_ps2_network_up(MpxPs2Context *ctx, MpxReachWhy *why);
 /* Sends what is printed to UDP port 18194 of every computer on the local
  * network, since the console has nowhere to show it. */
 void mpx_ps2_log_to_network(void);

@@ -31,7 +31,10 @@ typedef struct MpxXboxContext {
   MpxDcQuadList quads;
   const MpxDcVideoFrame *picture; /* due this frame, or NULL */
   MpxSockNetContext net_ctx;
-  bool network_ready; /* target SDK network stack initialized */
+  /* Written by the thread that brings the network up. */
+  volatile bool network_ready;          /* the console has an address */
+  volatile MpxReachWhy network_fault;   /* or what it waits for, once that is clear */
+  volatile int32_t network_code;        /* and what nxdk answered */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;
@@ -49,9 +52,6 @@ typedef struct MpxXboxContext {
 } MpxXboxContext;
 
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal);
-/* The network comes up beside the interface. network_ready is final, and
- * requests are allowed, once this returns true. */
-bool mpx_xbox_hal_network_settled(void);
 /* The decoder's first unrecoverable error, which ends playback. */
 MpxStatus mpx_xbox_hal_decoder_status(void);
 /* The decoder, for its counters. NULL without one. */

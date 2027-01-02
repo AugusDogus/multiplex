@@ -2726,9 +2726,14 @@ static void test_waiting_start(void) {
 static void test_reach_page(void) {
   static const MpxReachWhy whys[] = {MPX_REACH_FIRST, MPX_REACH_NETWORK,
                                      MPX_REACH_SERVER, MPX_REACH_ERROR,
-                                     MPX_REACH_NO_SERVERS};
+                                     MPX_REACH_NO_SERVERS, MPX_REACH_UNSAFE,
+                                     MPX_REACH_NO_ADAPTER, MPX_REACH_NO_CABLE,
+                                     MPX_REACH_NO_ADDRESS, MPX_REACH_NO_NETWORK};
   static const char *const says_why[] = {"long time", "nor plex.tv", "may be off",
-                                         "with an error", "has no server yet"};
+                                         "with an error", "has no server yet",
+                                         "secure connection", "firmly",
+                                         "ends of the cable", "gives this console no",
+                                         "settings, and"};
   for (size_t t = 0u; t < TIERS; ++t) {
     start_live(tiers[t]);
     (void)mpx_app_set_screen(&app, MPX_SCREEN_REACH);
@@ -2747,11 +2752,17 @@ static void test_reach_page(void) {
           memset(app.profile_name, 'M', sizeof(app.profile_name) - 1u);
         }
         app.reach = (MpxReach){.why = whys[i],
+                               .status = profiles ? MPX_ERR_PROTOCOL : MPX_OK,
+                               .code = -9984,
                                .next_ms = app.now_ms + 11500u,
                                .profiles = profiles};
         render("reach card");
+        EXPECT(says("Error 13 (-9984)") == profiles,
+               "with the number of the error, if there is one");
         if (whys[i] != MPX_REACH_FIRST)
-          EXPECT(says_part(says_why[i]) && says("Trying again in 12 s") &&
+          EXPECT(says_part(says_why[i]) &&
+                     says("Trying again in 12 s") ==
+                         (whys[i] != MPX_REACH_NO_ADAPTER) &&
                      says("Try Again") && says("Sign Out"),
                  "the card says why, when and what to do (%u)", (unsigned)i);
         EXPECT(says("Choose Server") == (whys[i] != MPX_REACH_NO_SERVERS),
@@ -2767,6 +2778,28 @@ static void test_reach_page(void) {
         app.prompt_col = 0u;
         app.panel_sure = false;
       }
+    for (size_t i = 0u; i < sizeof(whys) / sizeof(whys[0]); ++i) {
+      app.reach = (MpxReach){.why = whys[i], .nobody = true, .trying = i == 0u,
+                             .status = i == 0u ? MPX_OK : MPX_ERR_IO};
+      app.prompt_col = 2u;
+      render("nobody is signed in");
+      const bool asks = i != 0u && whys[i] < MPX_REACH_NO_ADAPTER;
+      EXPECT(says("Try Again") == asks && !says("Choose Server") && !says("Switch Profile") &&
+                 !says("Sign Out") && !says_part("signed in") && !says_part("MMM"),
+             "there is nobody to go on as (%u)", (unsigned)i);
+      EXPECT(says("Error 14") == (i != 0u), "the error has a number (%u)",
+             (unsigned)i);
+      EXPECT(i != 0u || (says("Waiting for the network") && says("Connecting")),
+             "it says what is waited for");
+      EXPECT((i != 1u && i != 2u) ||
+                 (says("Cannot reach Plex") && says_part("plex.tv does not answer")),
+             "and what does not answer");
+      press(MPX_BTN_ACCEPT);
+      EXPECT(app.reach.again == asks && app.panel_depth == 0u,
+             "the one button tries again, unless there is no network to try (%u)",
+             (unsigned)i);
+    }
+    app.prompt_col = 0u;
     app.reach = (MpxReach){.why = MPX_REACH_SERVER, .next_ms = app.now_ms + 99999u};
     render("reach card");
     press(MPX_BTN_LEFT | MPX_BTN_BACK);

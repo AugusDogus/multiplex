@@ -169,18 +169,19 @@ MpxStatus mpx_url_parse(const char *url, MpxUrlParts *out) {
 
 #ifdef MPX_OGC
 MpxStatus mpx_sock_net_init_libogc(MpxSockNetContext *ctx, bool dhcp,
-                                   int retries, char *ip, char *gw) {
-  if (!ctx)
+                                   int retries, char *ip, char *gw,
+                                   int32_t *code) {
+  if (!ctx || !code)
     return MPX_ERR_INVALID_ARG;
 #ifdef __GAMECUBE__
   char local[16] = {0}, gateway[16] = {0}, mask[16] = {0};
-  return if_config(ip ? ip : local, mask, gw ? gw : gateway, dhcp, retries) < 0
-             ? MPX_ERR_IO
-             : MPX_OK;
+  *code = if_config(ip ? ip : local, mask, gw ? gw : gateway, dhcp, retries);
+  return *code < 0 ? MPX_ERR_IO : MPX_OK;
 #else
   (void)dhcp;
   (void)retries;
-  if (net_init() < 0)
+  *code = net_init();
+  if (*code < 0)
     return MPX_ERR_IO;
   if (ip) {
     uint32_t addr = net_gethostip();
@@ -372,8 +373,9 @@ static MpxStatus ready(Socket fd, bool writing, uint64_t deadline) {
   }
 }
 
+/* code is the system's own number for a connection that fails. */
 static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
-                               uint64_t deadline) {
+                               uint64_t deadline, int32_t *code) {
 #ifdef MPX_WINSOCK
   u_long flag = 1;
   if (ioctlsocket(fd, FIONBIO, &flag))
@@ -405,10 +407,12 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
   if (result == 0)
     return MPX_OK;
 #ifdef MPX_WINSOCK
-  if (WSAGetLastError() != WSAEWOULDBLOCK)
+  *code = WSAGetLastError();
+  if (*code != WSAEWOULDBLOCK)
     return MPX_ERR_IO;
   int size = sizeof(int);
 #elif defined(__WII__)
+  *code = result;
   /* Wii IOS /dev/net/ip/top returns -SO_EINPROGRESS (-26), -SO_EAGAIN (-6),
    * -SO_EALREADY (-7), or -SO_EISCONN (-30) directly rather than newlib errno.
    */
@@ -422,22 +426,26 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
    * or -106 (EISCONN) rather than newlib EINPROGRESS (119). */
   if (result == -106)
     return MPX_OK;
+  *code = result;
   if (result != -115 && result != -114 && result != -11 &&
       result != -EINPROGRESS && result != -EWOULDBLOCK &&
       errno != EINPROGRESS && errno != EWOULDBLOCK)
     return MPX_ERR_IO;
   socklen_t size = sizeof(int);
 #elif defined(__PS3__)
+  *code = net_errno;
   if (net_errno != NET_EINPROGRESS && net_errno != NET_EWOULDBLOCK &&
       errno != EINPROGRESS && errno != EWOULDBLOCK)
     return MPX_ERR_IO;
   socklen_t size = sizeof(int);
 #else
+  *code = errno;
   if (errno != EINPROGRESS && errno != EWOULDBLOCK && result != -EINPROGRESS &&
       result != -EWOULDBLOCK)
     return MPX_ERR_IO;
   socklen_t size = sizeof(int);
 #endif
+  *code = 0; /* It is under way. */
 #if defined(__WII__)
   /* libogc's Wii net_getsockopt is stubbed to -EINVAL; probe completion by
    * polling writable and re-checking net_connect until 0 or -EISCONN. */
@@ -451,6 +459,7 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
     if (probe == -EINPROGRESS || probe == -EALREADY || probe == -EWOULDBLOCK ||
         probe == -26 || probe == -7 || probe == -6)
       continue;
+    *code = probe;
     return MPX_ERR_IO;
   }
 #else
@@ -459,8 +468,10 @@ static MpxStatus start_connect(Socket fd, struct sockaddr_in *addr,
     return st;
   int error = 0;
   if (SOCK(getsockopt)(fd, SOL_SOCKET, SO_ERROR, (char *)&error, &size) < 0 ||
-      error)
+      error) {
+    *code = error;
     return MPX_ERR_IO;
+  }
   return MPX_OK;
 #endif
 }
@@ -503,6 +514,7 @@ static void hangup(MpxSockConnection *conn) {
 static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
                       uint64_t deadline, MpxSockConnection *out) {
   const MpxTlsOps *tls = url->tls ? ctx->tls_ops : NULL;
+  ctx->last_error = 0;
   if (url->tls &&
       (!tls || !tls->connect || !tls->send || !tls->recv || !tls->close))
     return MPX_ERR_UNSUPPORTED;
@@ -529,12 +541,14 @@ static MpxStatus dial(MpxSockNetContext *ctx, const MpxUrlParts *url,
     return MPX_ERR_IO;
   }
 #endif
-  st = start_connect(fd, &addr, deadline);
+  st = start_connect(fd, &addr, deadline, &ctx->last_error);
   void *session = NULL;
   if (st == MPX_OK && tls) {
     uint32_t ms = remaining(deadline);
     st = ms ? (tls->connect)(tls->ctx, (intptr_t)fd, url->host, ms, &session)
             : MPX_ERR_TIMEOUT;
+    if (st != MPX_OK && ms && tls->why)
+      ctx->last_error = (tls->why)(tls->ctx);
   }
   if (st != MPX_OK)
     sock_close(fd);

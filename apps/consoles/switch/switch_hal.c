@@ -471,6 +471,19 @@ static MpxStatus sw_input_poll(void *vctx, MpxInputState *out) {
 #endif
 }
 
+bool mpx_switch_hal_start_network(MpxSwitchContext *ctx) {
+#ifdef MPX_SWITCH_LIBNX
+  if (!ctx->network_ready) {
+    const Result result = socketInitializeDefault();
+    ctx->network_ready = R_SUCCEEDED(result);
+    ctx->network_code = (int32_t)result;
+  }
+#else
+  ctx->network_ready = true; /* host contract build: OS network stack */
+#endif
+  return ctx->network_ready;
+}
+
 MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
     return MPX_ERR_INVALID_ARG;
@@ -482,11 +495,7 @@ MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal) {
                        sizeof(g_switch_textures));
   ctx->fb_width = MPX_TIER3_LOGICAL_W;
   ctx->fb_height = MPX_TIER3_LOGICAL_H;
-#ifdef MPX_SWITCH_LIBNX
-  ctx->network_ready = R_SUCCEEDED(socketInitializeDefault());
-#else
-  ctx->network_ready = true; /* host contract build: OS network stack */
-#endif
+  (void)mpx_switch_hal_start_network(ctx);
 
   MpxStatus st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {

@@ -71,5 +71,21 @@ RUN set -eu; \
     make install-libs install-headers; \
     rm -rf /tmp/src
 
+# 3. The driver of the GameCube's network adapter, patched: see README.md
+COPY patches/libogc-start-bba-without-network.patch /tmp/
+RUN set -eu; \
+    mkdir -p /tmp/src; \
+    curl -fsSL -o /tmp/libogc.tar.gz https://github.com/devkitPro/libogc/archive/refs/tags/v3.1.0.tar.gz; \
+    echo "e8106f4006752146eff9bb7f7ff7c74c56aff8c7f348942533f4fcb03b8b731e  /tmp/libogc.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/libogc.tar.gz -C /tmp/src; \
+    cd /tmp/src/libogc-3.1.0; \
+    patch --batch -p1 </tmp/libogc-start-bba-without-network.patch; \
+    powerpc-eabi-gcc -DGEKKO -DHW_DOL -mogc -mcpu=750 -meabi -mhard-float -msdata=eabi -O2 \
+      -ffunction-sections -fdata-sections -fno-strict-aliasing \
+      -Igc -Ilibogc -Igc/netif -Igc/ipv4 -Igc/ogc -Igc/ogc/machine -Iexternal/bsd/include \
+      -c lwip/arch/gc/netif/gcif.c -o gcif.o; \
+    powerpc-eabi-ar r "${DEVKITPRO}/libogc/lib/cube/libbba.a" gcif.o; \
+    rm -rf /tmp/src /tmp/libogc.tar.gz
+
 WORKDIR /workspace
 CMD ["sh", "-c", "make -C apps/consoles/gamecube && make -C apps/consoles/wii"]

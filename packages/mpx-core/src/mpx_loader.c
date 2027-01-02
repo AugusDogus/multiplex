@@ -89,6 +89,8 @@ static MpxStatus failed(MpxLoader *ld, const MpxPlexClient *c, MpxApp *app,
   ld->retry_ms = app->now_ms + RETRY_MS;
   app->gone = (MpxReach){
       .why = unreachable(st) ? MPX_REACH_SERVER : MPX_REACH_ERROR,
+      .status = st,
+      .code = (int32_t)c->last_status,
       .next_ms = ld->retry_ms};
   char said[sizeof(app->message)];
   mpx_plex_explain(c, st, "", MPX_ITSELF_TRIES, said, sizeof(said));

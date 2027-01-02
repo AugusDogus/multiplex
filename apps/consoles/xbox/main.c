@@ -44,7 +44,6 @@ void _xbox_assert(const char *const expression, const char *const file_name,
 #include "../console_app.h"
 #include "../shared/mpx_console_language.h"
 #include "../smoke/console_log.h"
-#include "../../../packages/tokens/generated/mpx_tokens.h"
 
 static MpxXboxContext g_xbox;
 static MpxPlatformHal g_hal;
@@ -75,39 +74,21 @@ static MpxStatus decoder_status(void *ctx) {
   return mpx_xbox_hal_decoder_status();
 }
 
-/* The name and the interface's spinner, until the network is up. */
-static MpxStatus draw_start_page(uint64_t now_us) {
-  static const int16_t ring[8][2] = {{0, -16},  {11, -11}, {16, 0},  {11, 11},
-                                     {0, 16},   {-11, 11}, {-16, 0}, {-11, -11}};
-  static MpxDrawList list;
-  enum { DOTS = 8, DOT_PX = 4, TURN_US = 5 * MPX_MOTION_LIFT_MS * 1000 };
-  MpxStatus st = mpx_drawlist_reset(&list, MPX_TIER_4);
-  if (g_xbox.quads.wide) {
-    list.layout = mpx_layout_wide();
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
+  (void)ctx;
+  static bool ready;
+  if (!ready && g_xbox.network_ready) {
+    ready = true;
+    printf("MPX_NET ready=1\n");
+#ifdef MPX_ENABLE_TLS
+    printf("MPX_TLS init=%d\n", (int)mpx_xbox_tls_init(&g_xbox.net_ctx));
+#endif
   }
-  const MpxRect screen = list.layout.viewport;
-  const MpxRect name = {0, 200, screen.w, 40};
-  if (st == MPX_OK) {
-    st = mpx_draw_glyph_run(&list, name, "Multiplex", MPX_COLOR_TEXT_PRIMARY_RGBA8,
-                            MPX_TIER4_FONT_PX_DISPLAY, MPX_ALIGN_CENTER, 0u);
-  }
-  const unsigned lit = (unsigned)(now_us * DOTS / TURN_US % DOTS);
-  for (unsigned i = 0u; i < DOTS && st == MPX_OK; ++i) {
-    const unsigned age = (lit + DOTS - i) % DOTS;
-    const MpxRect dot = {(int16_t)((screen.w - DOT_PX) / 2 + ring[i][0]),
-                         (int16_t)((272 + ring[i][1]) & ~1), DOT_PX, DOT_PX};
-    const MpxColor color =
-        (MPX_COLOR_TEXT_PRIMARY_RGBA8 & ~UINT32_C(0xFF)) | (255u - age * 28u);
-    st = mpx_draw_fill_rect(&list, dot, color, 0u, 0u, 0u);
-  }
-  MpxRect viewport;
-  if (st == MPX_OK) {
-    st = g_hal.gfx.begin_frame(g_hal.gfx.ctx, &viewport);
-  }
-  if (st == MPX_OK) {
-    st = g_hal.gfx.submit_drawlist(g_hal.gfx.ctx, &list);
-  }
-  return st == MPX_OK ? g_hal.gfx.end_frame(g_hal.gfx.ctx) : st;
+  const MpxReachWhy why = g_xbox.network_fault;
+  *fault = (MpxConsoleFault){
+      why, why == MPX_REACH_NO_ADDRESS ? MPX_ERR_TIMEOUT : MPX_ERR_IO,
+      g_xbox.network_code};
+  return ready;
 }
 
 static void log_memory(void) {
@@ -175,22 +156,12 @@ int main(void) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
-  while (!mpx_xbox_hal_network_settled()) {
-    st = draw_start_page(now_us(NULL));
-    if (st != MPX_OK) {
-      printf("MPX_START page=%d\n", (int)st);
-      return 1;
-    }
-  }
-  printf("MPX_NET ready=%d\n", (int)g_xbox.network_ready);
-#ifdef MPX_ENABLE_TLS
-  printf("MPX_TLS init=%d\n", (int)mpx_xbox_tls_init(&g_xbox.net_ctx));
-#endif
   MpxAppConfig cfg = {"xbox", "xbox-nv2a-pbkit", MPX_TIER_4,
                       MPX_XBOX_RAM_BUDGET_BYTES, MPX_PAD_XBOX_ORIGINAL,
                       g_xbox.quads.wide};
   mpx_console_state.hooks.decoder_status = decoder_status;
   mpx_console_state.hooks.now_us = now_us;
+  mpx_console_state.hooks.network_up = network_up;
   ULONG type, language = 0u;
   if (NT_SUCCESS(ExQueryNonVolatileSetting(XC_LANGUAGE, &type, &language,
                                            sizeof(language), NULL)))

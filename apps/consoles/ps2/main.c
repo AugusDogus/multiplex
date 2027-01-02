@@ -19,6 +19,25 @@ static MpxConsoleCodec g_codec;
 static MpxPs2Context g_ps2;
 static MpxPlatformHal g_hal;
 
+#ifdef _EE
+/* The link and DHCP take seconds, and go on beside the interface. */
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
+  (void)ctx;
+  static bool ready;
+  if (!ready && mpx_ps2_network_up(&g_ps2, &fault->why)) {
+    ready = true;
+#ifdef MPX_LOG
+    mpx_ps2_log_to_network();
+#endif
+    printf("MPX_NET ready=1\n");
+  }
+  fault->status =
+      fault->why == MPX_REACH_NO_ADDRESS ? MPX_ERR_TIMEOUT : MPX_ERR_IO;
+  fault->code = g_ps2.network_code;
+  return ready;
+}
+#endif
+
 #if defined(MPX_ENABLE_CODECS) && defined(MPX_LOG_MEDIA)
 #include "../smoke/console_log.h"
 #include <malloc.h>
@@ -57,15 +76,12 @@ int main(void) {
     printf("MPX_HAL init=%d\n", (int)st);
     return 1;
   }
-#ifdef MPX_LOG
-  mpx_ps2_log_to_network();
-#endif
-  printf("MPX_NET ready=%d\n", (int)g_ps2.network_ready);
   MpxAppConfig cfg = {"ps2", "ps2-ee-gs", MPX_TIER_4,
                       MPX_PS2_EE_RAM_BUDGET_BYTES, MPX_PAD_PLAYSTATION_START,
                       g_ps2.quads.wide};
 #ifdef _EE
   mpx_console_state.hooks.now_us = mpx_ps2_now_us;
+  mpx_console_state.hooks.network_up = network_up;
   mpx_console_state.hooks.language =
       mpx_console_language(MPX_LANGUAGES_PLAYSTATION, configGetLanguage());
 #endif

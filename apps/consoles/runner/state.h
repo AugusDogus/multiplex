@@ -112,7 +112,7 @@ enum {
   MPX_CONSOLE_STOP_RETRY_MS = 5000,
   /* The sound queue and the hardware's buffers, with room to spare. */
   MPX_CONSOLE_HEAR_OUT_MS = 600,
-  /* The offline demo looks for the server again this often, this long. */
+  /* Without a code, plex.tv is asked again this often, this long. */
   MPX_CONSOLE_OFFLINE_RETRY_MS = 10000,
   MPX_CONSOLE_OFFLINE_TIMEOUT_MS = 3000,
   /* A server that does not answer is tried again after this, then twice as
@@ -133,8 +133,6 @@ enum {
   MPX_CONSOLE_AGAIN_TRIES = 3,
   /* It answers, but not when it is told where a title stopped. */
   MPX_CONSOLE_PLACE_RETRY_MS = 60000,
-  /* How long the network may take to come up before the card says so. */
-  MPX_CONSOLE_NETWORK_MS = 15000,
   /* A segment later than this gets the spinner. */
   MPX_CONSOLE_LATE_MS = 500,
   /* How long nobody has pressed anything before Home is stored on a card. */
@@ -144,7 +142,7 @@ enum {
 };
 
 typedef enum MpxConsoleLink {
-  MPX_CONSOLE_LINK_OFFLINE = 0, /* demo catalog, no network calls */
+  MPX_CONSOLE_LINK_OFFLINE = 0, /* nobody signed in, and no code yet */
   MPX_CONSOLE_LINK_PIN = 1,     /* waiting for PIN approval */
   MPX_CONSOLE_LINK_ONLINE = 2,  /* live catalog and playback */
   MPX_CONSOLE_LINK_WAITING = 3  /* signed in; the server has yet to answer */
@@ -160,6 +158,14 @@ typedef enum MpxConsoleWait {
   MPX_CONSOLE_WAIT_MEDIA   /* So does no longer wanting what is opening. */
 } MpxConsoleWait;
 
+/* What is wrong, for the page that says so, and the number the console, the server
+ * or the TLS library gave for it, or 0. */
+typedef struct MpxConsoleFault {
+  MpxReachWhy why;
+  MpxStatus status;
+  int32_t code;
+} MpxConsoleFault;
+
 /* What a platform with its own decoders does differently. Every member is
  * optional. */
 typedef struct MpxConsoleHooks {
@@ -172,8 +178,10 @@ typedef struct MpxConsoleHooks {
   void (*reset_decoder)(void *ctx);
   uint64_t (*now_us)(void *ctx);
   /* Whether the network is up, on a console that brings it up beside the
-   * interface. Nothing is asked of it before. */
-  bool (*network_up)(void *ctx);
+   * interface and keeps trying. Asked every frame until it is, and nothing is asked
+   * of the network before. Until then it may say what is wrong; a why of
+   * MPX_REACH_FIRST is that nothing is yet. */
+  bool (*network_up)(void *ctx, MpxConsoleFault *fault);
   /* What this console can play, best first, if its decoder sets the limit and
    * not its tier: see mpx_dc_media_qualities(). */
   MpxQuality qualities[MPX_APP_QUALITIES];
@@ -225,7 +233,7 @@ typedef struct MpxConsoleAppState {
   bool late_seek;
   uint64_t late_seek_ms;
   char late_seek_key[MPX_APP_KEY_MAX];
-  uint64_t idle_poll_ms, idle_draw_ms, next_pin_ms, next_offline_ms;
+  uint64_t idle_poll_ms, idle_draw_ms, next_pin_ms;
   /* Configured origins; a room may advertise a trusted SyncPlay origin. */
   char auth_url[256], together_url[256], syncplay_url[256];
   MpxConsoleSaved saved;
@@ -236,6 +244,8 @@ typedef struct MpxConsoleAppState {
   uint64_t next_place_ms;
   /* plex.server_away, and it did not answer when asked for it either. */
   bool server_gone;
+  bool begun; /* The first connection has been tried. */
+  const MpxSockNetContext *sockets; /* Why the last connection failed. */
   uint64_t next_look_ms;
   /* The film that waits to go on (app.player_goes_on). again_until_ms is 0 while
    * none does. */

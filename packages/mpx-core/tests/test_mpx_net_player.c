@@ -1020,7 +1020,8 @@ static void plain_close(void *ctx, void *session) {
 static PlainTls *plain_tls(void) {
   PlainTls *tls = calloc(1, sizeof(*tls));
   assert(tls);
-  tls->ops = (MpxTlsOps){tls, plain_connect, plain_send, plain_recv, plain_close};
+  tls->ops = (MpxTlsOps){tls,        plain_connect, plain_send,
+                          plain_recv, plain_close,   NULL};
   return tls;
 }
 

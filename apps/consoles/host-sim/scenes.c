@@ -1286,6 +1286,25 @@ static void reach_error(MpxApp *app) {
   app->prompt_col = 1u;
 }
 
+/* Before there is a code, and then without an adapter to get one with. */
+static void reach_nobody(MpxApp *app) {
+  reach(app);
+  app->reach.nobody = true;
+}
+static void reach_no_adapter(MpxApp *app) {
+  reach_nobody(app);
+  app->reach.why = MPX_REACH_NO_ADAPTER;
+  app->reach.status = MPX_ERR_IO;
+  app->reach.code = -1;
+}
+/* All there can be at once. */
+static void reach_no_cable(MpxApp *app) {
+  reach_card(app, MPX_REACH_NO_CABLE);
+  app->reach.trying = app->reach.profiles = true;
+  app->reach.status = MPX_ERR_IO;
+  app->reach.code = -1;
+}
+
 /* The profile last used has no server, and somebody else in its Home may. */
 static void reach_no_servers(MpxApp *app) {
   reach_card(app, MPX_REACH_NO_SERVERS);
@@ -1775,6 +1794,9 @@ const Scene scenes[] = {
     {"reach-server", reach_server},
     {"reach-network", reach_network},
     {"reach-error", reach_error},
+    {"reach-nobody", reach_nobody},
+    {"reach-no-adapter", reach_no_adapter},
+    {"reach-no-cable", reach_no_cable},
     {"reach-no-servers", reach_no_servers},
     {"reach-no-servers-alone", reach_no_servers_alone},
     {"reach-profiles", reach_profiles},

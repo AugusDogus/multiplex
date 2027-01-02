@@ -199,10 +199,53 @@ static inline bool mpx_console_resume(MpxConsoleAppState *s,
   return true;
 }
 
+static inline bool mpx_console_known(const MpxConsoleAppState *s,
+                                     MpxConsoleSaved *saved) {
+  return mpx_console_read_saved(&s->hal->storage, saved) &&
+         (s->uses_discovery || !strcmp(saved->url, s->plex.server_base_url));
+}
+
+/* The first connection without a sign-in that can be taken up, once the network is
+ * there. */
+static inline void mpx_console_begin(MpxConsoleAppState *s) {
+  MpxConsoleSaved saved;
+  const bool known = mpx_console_known(s, &saved);
+  MpxStatus st = MPX_OK;
+  s->begun = true;
+  if (known && s->uses_discovery && saved.machine[0] == '\0' &&
+      mpx_plex_set_endpoints(&s->plex, s->auth_url, saved.url,
+                             s->syncplay_url) == MPX_OK) {
+    /* Stored before the machine's name was: only the server can tell it. */
+    s->uses_discovery = false;
+    s->app.screen = MPX_SCREEN_HOME;
+    st = mpx_console_connect(s);
+    s->uses_discovery = true;
+    s->queued_count = 0u;
+    if (st == MPX_OK) {
+      s->discover_after_pin = s->link == MPX_CONSOLE_LINK_PIN;
+      return;
+    }
+  }
+  if (known && s->uses_discovery) {
+    st = mpx_plex_set_endpoints(&s->plex, s->auth_url, s->auth_url,
+                                s->syncplay_url);
+  }
+  /* Something to look at while the server answers: Home taking shape where one
+   * is known, else the sign-in page, which needs a code first. */
+  s->app.screen = s->uses_discovery ? MPX_SCREEN_PIN_AUTH : MPX_SCREEN_HOME;
+  if (st == MPX_OK) {
+    st = mpx_console_connect(s);
+  }
+  s->queued_count = 0u;
+  if (st != MPX_OK) {
+    mpx_console_go_offline(s, st);
+  }
+}
+
 /* Initializes the app, attaches TLS (MPX_ENABLE_TLS) and connects. With a
- * stored sign-in a server that does not answer is waited for. Without one a
- * network failure falls back to the offline demo. Invalid configuration fails
- * early.
+ * stored sign-in a server that does not answer is waited for. Without one, or
+ * without a network, a page says what is missing until there is a code. Invalid
+ * configuration fails early.
  *
  * Without a configured server one is found through plex.tv after a PIN. */
 static inline MpxStatus
@@ -217,6 +260,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   memset(s, 0, sizeof(*s));
   s->hooks = hooks; /* Set by the platform before starting. */
   s->player = player;
+  s->sockets = net_ctx;
   player->hear_out = mpx_console_hear_out;
   player->hear_out_ctx = s;
   player->play_on = mpx_console_play_on;
@@ -253,48 +297,16 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
 #endif
   s->clock_origin_us = s->last_frame_us = mpx_console_time_us(s);
   MpxConsoleSaved saved;
-  const bool known = mpx_console_read_saved(&hal->storage, &saved) &&
-                     (s->uses_discovery ||
-                      !strcmp(saved.url, s->plex.server_base_url));
-  const bool network = mpx_console_network_up(s);
-  if (known && mpx_console_resume(s, &saved)) {
-    if (network) {
+  if (mpx_console_known(s, &saved) && mpx_console_resume(s, &saved)) {
+    s->begun = true;
+    if (mpx_console_network_up(s)) {
       mpx_console_reach(s);
     }
     s->queued_count = 0u;
-    return MPX_OK;
-  }
-  if (known && network && s->uses_discovery && saved.machine[0] == '\0' &&
-      mpx_plex_set_endpoints(&s->plex, s->auth_url, saved.url,
-                             s->syncplay_url) == MPX_OK) {
-    /* Stored before the machine's name was: only the server can tell it. */
-    s->uses_discovery = false;
-    s->app.screen = MPX_SCREEN_HOME;
-    st = mpx_console_connect(s);
-    s->uses_discovery = true;
-    s->queued_count = 0u;
-    if (st == MPX_OK) {
-      s->discover_after_pin = s->link == MPX_CONSOLE_LINK_PIN;
-      return MPX_OK;
-    }
-    s->app.screen = MPX_SCREEN_PIN_AUTH;
-  }
-  if (known && s->uses_discovery) {
-    st = mpx_plex_set_endpoints(&s->plex, s->auth_url, s->auth_url,
-                                s->syncplay_url);
-    if (st != MPX_OK) {
-      return st;
-    }
-  }
-  /* Something to look at while the server answers: Home taking shape where one
-   * is known, else the sign-in page, which needs a code first. */
-  if (!s->uses_discovery) {
-    s->app.screen = MPX_SCREEN_HOME;
-  }
-  st = network ? mpx_console_connect(s) : MPX_ERR_IO;
-  s->queued_count = 0u;
-  if (st != MPX_OK) {
-    mpx_console_go_offline(s, st);
+  } else if (mpx_console_network_up(s)) {
+    mpx_console_begin(s);
+  } else {
+    mpx_console_wait_for_code(s);
   }
   return MPX_OK;
 }
@@ -367,8 +379,12 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
                          : (uint32_t)delta_ms;
 
   mpx_console_tick(s, input);
-  if (s->link == MPX_CONSOLE_LINK_OFFLINE) {
-    mpx_console_retry_offline(s);
+  if (s->link == MPX_CONSOLE_LINK_OFFLINE && mpx_console_network_up(s)) {
+    if (s->begun) {
+      mpx_console_retry_offline(s);
+    } else {
+      mpx_console_begin(s);
+    }
   }
   if (s->link == MPX_CONSOLE_LINK_WAITING) {
     mpx_console_keep_reaching(s);

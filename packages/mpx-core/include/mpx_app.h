@@ -100,12 +100,23 @@ typedef enum MpxReachWhy {
   MPX_REACH_NETWORK,   /* Neither the server nor plex.tv answers. */
   MPX_REACH_SERVER,    /* The server does not answer. */
   MPX_REACH_ERROR,     /* It answers, with an error. */
-  MPX_REACH_NO_SERVERS /* plex.tv answers that this account has none. */
+  MPX_REACH_NO_SERVERS, /* plex.tv answers that this account has none. */
+  MPX_REACH_UNSAFE,     /* It answers, but not over a secure connection. */
+  /* The console's own network, before anything is asked of it. */
+  MPX_REACH_NO_ADAPTER, /* It has no adapter, or none that works. */
+  MPX_REACH_NO_CABLE,   /* The adapter has no link. */
+  MPX_REACH_NO_ADDRESS, /* Nobody gives it an address. */
+  MPX_REACH_NO_NETWORK  /* It is not there, and the console does not say why. */
 } MpxReachWhy;
 
 typedef struct MpxReach {
   bool waiting; /* Signed in, and the server has yet to answer for the first time. */
+  bool nobody;  /* Nobody is signed in, and plex.tv has yet to give a code. */
   MpxReachWhy why;
+  /* What failed, in small type: a status of this app, and the number the console,
+   * the server or the TLS library gave for it, or 0. */
+  MpxStatus status;
+  int32_t code;
   bool trying;
   bool again; /* Asked for. The runner tries and clears this. */
   bool profiles; /* plex.tv lists more than one to choose from. */
@@ -758,7 +769,7 @@ typedef struct MpxApp {
   bool settings_changed; /* The runner stores them and clears this. */
   uint8_t language;      /* The console's own, or 0 when it does not say. */
 
-  /* True only after mpx_app_seed_demo: no server could be reached. */
+  /* True only after mpx_app_seed_demo, for pictures and tests without a server. */
   bool is_demo_mode;
 
   /* Page stack, menu and side panel */
