@@ -140,6 +140,10 @@ const showTile = (type: string) =>
 
 const pinnedTitles = (data: Catalog) => LibraryTabs.pinned(data).map(LibraryTabs.title);
 
+/** What Search shows of a library with these categories. */
+const browsedOf = (...titles: readonly string[]) =>
+  browsedCategories(titles.map((title) => ({ key: title, title }))).map(({ title }) => title);
+
 describe("Library", () => {
   test("tabs show only the kinds the server has, in shared tab order", () => {
     const full = catalog({
@@ -236,10 +240,8 @@ describe("Library", () => {
   });
 
   test("Search shows the well-known categories first, then the others in the server's order", () => {
-    const named = (...titles: readonly string[]) =>
-      browsedCategories(titles.map((title) => ({ key: title, title }))).map(({ title }) => title);
     expect(
-      named(
+      browsedOf(
         "4-Koma manga",
         "Air force",
         "animation",
@@ -250,7 +252,7 @@ describe("Library", () => {
       ),
     ).toEqual(["Comedy", "DRAMA", "Science Fiction", "animation", "4-Koma manga", "Air force"]);
     // Another language matches none.
-    expect(named("Abenteuer", "Drama-Serie", "Komödie")).toEqual([
+    expect(browsedOf("Abenteuer", "Drama-Serie", "Komödie")).toEqual([
       "Abenteuer",
       "Drama-Serie",
       "Komödie",
