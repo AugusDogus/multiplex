@@ -30,7 +30,7 @@ public struct LiveTVView: View {
             if app.channels.isEmpty, app.watch.away != nil {
                 ScrollView { PageFailure(problem: nil) { app.viewerAsks() } }
             } else if app.channels.isEmpty, !app.isLineupKnown {
-                ScrollView { SkeletonRows(height: theme.gap * 3).padding(.top, theme.gap) }
+                skeleton
             } else if app.channels.isEmpty {
                 Text("No Live TV tuner on \(app.server?.name ?? "this server"). Set up a DVR in Plex to watch live channels.")
                     .font(theme.font(.body))
@@ -60,28 +60,8 @@ public struct LiveTVView: View {
     /// Channels down the side, hours across the top, and a line at the current minute. The channel
     /// column stays put while the hours scroll sideways.
     private func guide(now: Date) -> some View {
-        let start = EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)
-        return GeometryReader { proxy in
-            let isNarrow = proxy.size.width < proxy.size.height
-            let hours = AppModel.guideSlots * MultiplexTokens.Primitive.epgSlotMinutes / Self.hour
-            // A phone puts the name under the logo; wider screens have room for it beside.
-            let isStacked = isNarrow && sizeClass == .compact
-            let logoWidth = theme.gap * (isStacked ? 5 : 4.5)
-            let channelWidth = logoWidth + theme.gap * (isStacked ? 1 : 7.5)
-            let available = proxy.size.width - theme.edgeInset * 2 - channelWidth
-            let grid = Grid(
-                start: start,
-                hours: hours,
-                // A phone shows an hour and a half at a time; wider screens show the whole window.
-                hourWidth: isNarrow ? available / 1.5 : available / CGFloat(hours),
-                channelWidth: channelWidth,
-                logoWidth: logoWidth,
-                isStacked: isStacked,
-                rowHeight: isStacked
-                    ? logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap * 2.75
-                    : max(theme.vh(MultiplexTokens.Primitive.epgRowHeightVh), logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap / 2),
-                headerHeight: theme.gap * 2
-            )
+        GeometryReader { proxy in
+            let grid = grid(in: proxy.size, now: now)
             ScrollView {
                 HStack(alignment: .top, spacing: 0) {
                     channelColumn(grid, now: now)
@@ -97,6 +77,56 @@ public struct LiveTVView: View {
                 .padding(theme.edgeInset)
             }
         }
+    }
+
+    /// The sizes of the guide on a page of `size`.
+    private func grid(in size: CGSize, now: Date) -> Grid {
+        let start = EpgGuide.windowStart(containing: now, slotMinutes: Self.hour)
+        let isNarrow = size.width < size.height
+        let hours = AppModel.guideSlots * MultiplexTokens.Primitive.epgSlotMinutes / Self.hour
+        // A phone puts the name under the logo; wider screens have room for it beside.
+        let isStacked = isNarrow && sizeClass == .compact
+        let logoWidth = theme.gap * (isStacked ? 5 : 4.5)
+        let channelWidth = logoWidth + theme.gap * (isStacked ? 1 : 7.5)
+        let available = size.width - theme.edgeInset * 2 - channelWidth
+        return Grid(
+            start: start,
+            hours: hours,
+            // A phone shows an hour and a half at a time; wider screens show the whole window.
+            hourWidth: isNarrow ? available / 1.5 : available / CGFloat(hours),
+            channelWidth: channelWidth,
+            logoWidth: logoWidth,
+            isStacked: isStacked,
+            rowHeight: isStacked
+                ? logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap * 2.75
+                : max(theme.vh(MultiplexTokens.Primitive.epgRowHeightVh), logoWidth / CGFloat(ChannelLogo.aspect.ratio) + theme.gap / 2),
+            headerHeight: theme.gap * 2
+        )
+    }
+
+    /// The guide before anybody knows which channels there are.
+    private var skeleton: some View {
+        GeometryReader { proxy in
+            let grid = grid(in: proxy.size, now: Date())
+            VStack(alignment: .leading, spacing: theme.gap / 6) {
+                Color.clear.frame(height: grid.headerHeight)
+                ForEach(0..<Skeletons.rows(filling: proxy.size.height, rowHeight: grid.rowHeight), id: \.self) { row in
+                    HStack(spacing: theme.gap / 6) {
+                        SkeletonBlock(width: grid.logoWidth, height: grid.logoWidth / CGFloat(ChannelLogo.aspect.ratio))
+                            .frame(width: grid.channelWidth, height: grid.rowHeight)
+                        // Programs of an hour and of half an hour, by turns.
+                        SkeletonBlock(width: grid.hourWidth / (row.isMultiple(of: 2) ? 1 : 2), height: grid.rowHeight - theme.gap / 6)
+                        SkeletonBlock(height: grid.rowHeight - theme.gap / 6)
+                    }
+                }
+            }
+            .background(theme.palette.surface1.color)
+            .clipShape(RoundedRectangle(cornerRadius: theme.sheetRadius))
+            .padding(theme.edgeInset)
+            .frame(height: proxy.size.height, alignment: .top)
+        }
+        .modifier(SkeletonLabel())
+        .gap()
     }
 
     private nonisolated static let hour = 60

@@ -4,7 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Who is watching: the account, its Plex Home profiles, the servers it can use, and signing out.
+/// Who is watching: the account, its Plex Home profiles, the way to another server, and signing out.
 struct TVAccountView: View {
     @State private var pinTarget: HomeUser?
     @State private var confirmingSignOut = false
@@ -21,8 +21,11 @@ struct TVAccountView: View {
                     }
                 }
                 if app.homeUsers.count > 1 { row("Profiles") { ForEach(app.homeUsers) { profile($0) } } }
-                if app.servers.count > 1 { row("Servers") { ForEach(app.servers) { server($0) } } }
                 HStack(spacing: TVFrame.gap) {
+                    if app.servers.count > 1 {
+                        Button(app.server?.name ?? AppleScreenCopy.server, systemImage: "server.rack") { app.router.sheet = .switchServer }
+                            .accessibilityLabel("\(AppleScreenCopy.server), \(app.server?.name ?? "")")
+                    }
                     Button(AppleScreenCopy.playback, systemImage: "play.circle") { app.router.sheet = .playback }
                     Button(AppleScreenCopy.about, systemImage: "info.circle") { app.router.sheet = .about }
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right") { confirmingSignOut = true }
@@ -81,33 +84,29 @@ struct TVAccountView: View {
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
-    private func server(_ server: VerifiedServer) -> some View {
-        let isCurrent = server.machineIdentifier == app.server?.machineIdentifier
-        return Button {
-            guard !isCurrent else { return }
-            Task { await app.switchServer(server) }
-        } label: {
-            HStack(spacing: theme.gap / 2) {
-                Image(systemName: isCurrent ? "checkmark.circle.fill" : "server.rack")
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(server.name).font(theme.font(.caption).weight(.semibold))
-                    Text(server.owned ? "Yours" : "Shared with you").font(theme.font(.overline)).opacity(0.7)
-                }
-                .lineLimit(1)
-            }
-        }
-        .buttonStyle(TVRowStyle())
-        .frame(width: TVFrame.poster * 1.5)
-        .background(theme.palette.surface2.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius))
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-    }
-
     private func caption(_ title: String, _ detail: String) -> some View {
         VStack(spacing: 0) {
             Text(title).font(theme.font(.overline).weight(.semibold)).foregroundStyle(theme.palette.textPrimary.color)
             Text(detail).font(theme.font(.overline)).foregroundStyle(theme.palette.textSecondary.color)
         }
         .lineLimit(1)
+    }
+}
+
+/// The servers of the account, to open another.
+struct TVSwitchServerPanel: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        TVPanel(title: AppleScreenCopy.server) {
+            ForEach(app.servers) { server in
+                let isCurrent = server.machineIdentifier == app.server?.machineIdentifier
+                TVPanelRow(title: server.name, detail: server.line, isSelected: isCurrent) {
+                    app.router.sheet = nil
+                    if !isCurrent { Task { await app.switchServer(server) } }
+                }
+            }
+        }
     }
 }
 #endif

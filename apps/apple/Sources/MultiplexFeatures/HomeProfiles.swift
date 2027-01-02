@@ -4,6 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
+#if os(iOS)
 /// Plex Home profiles, shown only when there is more than one. A protected profile asks for its
 /// PIN through `askPin`; the others switch at once, which signs in again and rebuilds the app.
 struct HomeProfileRows: View {
@@ -18,7 +19,8 @@ struct HomeProfileRows: View {
                 title: user.displayName,
                 subtitle: detail(user),
                 selected: isCurrent,
-                unselectedSymbol: user.isProtected ? "lock.fill" : nil
+                unselectedSymbol: user.isProtected ? "lock.fill" : nil,
+                inset: theme.gap * 0.7
             ) {
                 guard !isCurrent else { return }
                 if user.isProtected {
@@ -29,6 +31,7 @@ struct HomeProfileRows: View {
             } leading: {
                 PersonAvatar(name: user.displayName, url: app.profilePhoto(user.thumb), size: theme.gap * 1.6)
             }
+            if user.id != app.homeUsers.last?.id { SettingDivider() }
         }
     }
 
@@ -42,26 +45,33 @@ struct HomeProfileRows: View {
     }
 }
 
+#endif
+
+extension VerifiedServer {
+    /// Whose it is, and how it is reached.
+    var line: String { "\(owned ? "Owned" : "Shared") · \(local ? "Local" : (relay ? "Relay" : "Remote"))" }
+}
+
+#if os(iOS)
 /// The server Home shows. Libraries and search already span every server.
 struct ServerRows: View {
-    var onSwitch: () -> Void = {}
+    let onSwitch: () -> Void
     @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         ForEach(app.servers) { server in
             let isCurrent = server.machineIdentifier == app.server?.machineIdentifier
-            MultiplexSheetRow(title: server.name, subtitle: detail(server), selected: isCurrent) {
+            MultiplexSheetRow(title: server.name, subtitle: server.line, selected: isCurrent, inset: theme.gap * 0.7) {
                 guard !isCurrent else { return }
                 Task { await app.switchServer(server) }
                 onSwitch()
             }
+            if server.id != app.servers.last?.id { SettingDivider() }
         }
     }
-
-    private func detail(_ server: VerifiedServer) -> String {
-        "\(server.owned ? "Owned" : "Shared") · \(server.local ? "Local" : (server.relay ? "Relay" : "Remote"))"
-    }
 }
+#endif
 
 /// Asks for a protected profile's PIN and switches to it.
 struct HomePinForm: View {

@@ -14,29 +14,10 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: theme.gap * 1.6) {
-                if !app.room.rooms.isEmpty {
-                    MultiplexShelf(WatchTogetherCopy.title, items: app.room.rooms) { RoomCard(room: $0) }
-                }
-                if !app.continueWatching.isEmpty {
-                    MultiplexShelf("Continue Watching", items: app.continueWatching) { item in
-                        ItemCard(item: item, action: { resume(item) })
-                    }
-                }
-                if !app.watchlist.isEmpty {
-                    MultiplexShelf("Watchlist", items: app.watchlist) { WatchlistCard(entry: $0) }
-                }
-                ForEach(app.homeHubs) { HubShelf(hub: $0) }
-                // Only a server that answers can say that it has nothing.
-                if isEmpty, app.watch.away != nil {
-                    PageFailure(problem: nil) { app.viewerAsks() }
-                } else if isEmpty, !app.hasHomeAnswered {
-                    SkeletonShelf()
-                    SkeletonShelf()
-                } else if isEmpty {
-                    Text("Nothing on \(app.server?.name ?? "this server") yet. Add something in Plex and it shows up here.")
-                        .font(theme.font(.caption))
-                        .foregroundStyle(theme.palette.textSecondary.color)
-                        .padding(.horizontal, theme.edgeInset)
+                if app.isWaiting {
+                    SkeletonShelves()
+                } else {
+                    shelves
                 }
             }
             .padding(.vertical, theme.gap / 2)
@@ -62,6 +43,32 @@ struct HomeView: View {
                 .accessibilityAddTraits(.isHeader)
             }
             .sharedBackgroundVisibility(.hidden)
+        }
+    }
+
+    @ViewBuilder private var shelves: some View {
+        if !app.room.rooms.isEmpty {
+            MultiplexShelf(WatchTogetherCopy.title, items: app.room.rooms) { RoomCard(room: $0) }
+        }
+        if !app.continueWatching.isEmpty {
+            MultiplexShelf("Continue Watching", items: app.continueWatching) { item in
+                ItemCard(item: item, action: { resume(item) })
+            }
+        }
+        if !app.watchlist.isEmpty {
+            MultiplexShelf("Watchlist", items: app.watchlist) { WatchlistCard(entry: $0) }
+        }
+        ForEach(app.homeHubs) { HubShelf(hub: $0) }
+        // Only a server that answers can say that it has nothing.
+        if isEmpty, app.watch.away != nil {
+            PageFailure(problem: nil) { app.viewerAsks() }
+        } else if isEmpty, !app.hasHomeAnswered {
+            SkeletonShelves()
+        } else if isEmpty {
+            Text("Nothing on \(app.server?.name ?? "this server") yet. Add something in Plex and it shows up here.")
+                .font(theme.font(.caption))
+                .foregroundStyle(theme.palette.textSecondary.color)
+                .padding(.horizontal, theme.edgeInset)
         }
     }
 
@@ -124,6 +131,8 @@ struct HubPage: View {
 /// Card grid over `PagedItems`, with skeletons, failure and empty states.
 struct PagedGrid: View {
     let pages: PagedItems
+    /// What the items look like, as far as that is known before they are here.
+    var expected: MultiplexTile.Shape = .poster
     let emptyMessage: String
     let loadMore: () async -> Void
     @Environment(\.multiplexTheme) private var theme
@@ -141,7 +150,7 @@ struct PagedGrid: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, theme.edgeInset)
                 } else {
-                    SkeletonGrid()
+                    SkeletonGrid(shape: expected)
                 }
             }
             LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {

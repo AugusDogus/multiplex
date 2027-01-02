@@ -13,21 +13,21 @@ struct LibraryView: View {
         let ref = app.currentLibrary
         Group {
             if ref == .downloads {
-                DownloadsView()
-                    .safeAreaInset(edge: .top, spacing: 0) { LibraryHeader(title: "Downloads", subtitle: "On this device") }
+                DownloadsView().libraryHeader(title: "Downloads", detail: "On this device")
+            } else if app.isWaiting {
+                waiting
             } else if let ref, let server = app.servers.first(where: { $0.machineIdentifier == ref.server }) {
                 if server.machineIdentifier != app.server?.machineIdentifier {
                     // The current server has no libraries, so another one's open instead.
-                    SkeletonGrid().task { app.openLibrary(ref) }.modifier(NoticesOnTop())
+                    waiting.task { app.openLibrary(ref) }
                 } else if case .liveTV = ref {
-                    LiveTVView(embedded: true)
-                        .safeAreaInset(edge: .top, spacing: 0) { LibraryHeader(title: MediaKind.liveTV.label, subtitle: server.name) }
+                    LiveTVView(embedded: true).libraryHeader(title: MediaKind.liveTV.label, detail: server.name)
                 } else if let section = app.section(for: ref) {
-                    SectionView(section: section, server: server)
+                    SectionView(section: section, server: server, app: app)
                         .id(ref)
                 }
             } else {
-                noLibraries.modifier(NoticesOnTop())
+                noLibraries
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -35,23 +35,31 @@ struct LibraryView: View {
         .toolbar(.hidden, for: .navigationBar)
     }
 
+    /// A library before anybody knows which one it is.
+    private var waiting: some View {
+        ScrollView { SkeletonShelves().padding(.vertical, theme.gap / 2) }
+            .modifier(LibraryHeader(title: nil, detail: nil) { LibraryTabsSkeleton() })
+    }
+
     @ViewBuilder private var noLibraries: some View {
         // Nobody can say what a server has that is away.
         if app.watch.away != nil {
-            PageFailure(problem: nil) { app.viewerAsks() }
+            PageFailure(problem: nil) { app.viewerAsks() }.modifier(NoticesOnTop())
         } else if app.serverLibraries.contains(where: { $0.load == .loading }) {
-            SkeletonGrid().padding(.top, theme.gap)
+            waiting
         } else if app.isServerInUse, let server = app.server {
-            Text("No libraries could be listed on \(server.name). Stop what is playing, or leave the room, to browse your other servers.")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.textSecondary.color)
-                .padding(theme.edgeInset)
+            nothing("No libraries could be listed on \(server.name). Stop what is playing, or leave the room, to browse your other servers.")
         } else {
-            Text("No libraries on your Plex servers yet. Add one in Plex and it shows up here.")
-                .font(theme.font(.caption))
-                .foregroundStyle(theme.palette.textSecondary.color)
-                .padding(theme.edgeInset)
+            nothing("No libraries on your Plex servers yet. Add one in Plex and it shows up here.")
         }
+    }
+
+    private func nothing(_ why: String) -> some View {
+        Text(why)
+            .font(theme.font(.caption))
+            .foregroundStyle(theme.palette.textSecondary.color)
+            .padding(theme.edgeInset)
+            .modifier(NoticesOnTop())
     }
 }
 
@@ -62,61 +70,90 @@ private struct NoticesOnTop: ViewModifier {
     }
 }
 
-/// The library's name and server, which open the library switcher, and its tabs beside them, or below
-/// where large text needs the whole width.
-private struct LibraryHeader<Tabs: View>: View {
-    let title: String
-    let subtitle: String
+/// The library's name, which opens the library switcher, over its tabs. The name goes away with what scrolls
+/// under it, and the tabs stay.
+private struct LibraryHeader<Tabs: View>: ViewModifier {
+    /// `nil` while nobody knows it.
+    let title: String?
+    let detail: String?
     @ViewBuilder let tabs: () -> Tabs
+    @State private var scrolled: CGFloat = 0
+    @State private var nameHeight: CGFloat = 0
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            PageNotices()
-        }
+    /// More than any name is tall: how far a page is scrolled beyond that changes nothing here.
+    private nonisolated static var farthest: CGFloat { 400 }
+
+    func body(content: Content) -> some View {
+        let gone = min(scrolled, nameHeight)
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { scroll in
+                min(max(0, scroll.contentOffset.y + scroll.contentInsets.top), Self.farthest)
+            } action: { _, now in
+                scrolled = now
+            }
+            // As tall as ever for what scrolls, or the page would jump under the finger.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        name
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nameHeight = $0 }
+                            .opacity(1 - Double(gone / max(nameHeight, 1)))
+                        tabs()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background { theme.palette.canvas.color.ignoresSafeArea(edges: .top) }
+                    PageNotices()
+                }
+                .offset(y: -gone)
+            }
     }
 
-    private var header: some View {
-        let layout = theme.dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: theme.gap / 4))
-            : AnyLayout(HStackLayout(spacing: theme.gap * 0.7))
-        return layout {
-            Button { app.router.sheet = .libraries } label: {
-                HStack(spacing: theme.gap / 2) {
+    @ViewBuilder private var name: some View {
+        Group {
+            if let title, let detail {
+                Button { app.router.sheet = .libraries } label: {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(title)
-                            .font(theme.font(.caption).weight(.semibold))
-                            .foregroundStyle(theme.palette.textPrimary.color)
-                        Text(subtitle)
-                            .font(theme.fineFont)
+                        HStack(spacing: theme.gap * 0.6) {
+                            Text(title)
+                                .font(theme.font(.title).weight(.bold))
+                                .foregroundStyle(theme.palette.textPrimary.color)
+                            Image(systemName: "chevron.down")
+                                .font(theme.font(.overline).weight(.bold))
+                                .foregroundStyle(theme.palette.textPrimary.color)
+                                .frame(width: theme.size(.title), height: theme.size(.title))
+                                .background(theme.palette.surface3.color, in: Circle())
+                        }
+                        Text(detail)
+                            .font(theme.font(.overline))
                             .foregroundStyle(theme.palette.textSecondary.color)
                     }
                     .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(theme.fineFont.weight(.semibold))
-                        .foregroundStyle(theme.palette.textSecondary.color)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .multiplexPressStyle()
+                .accessibilityLabel("\(title), \(detail)")
+                .accessibilityHint("Switches library")
+                .accessibilityAddTraits(.isHeader)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    SkeletonLine(font: theme.font(.title).weight(.bold), width: theme.posterWidth)
+                    SkeletonLine(font: theme.font(.overline), width: theme.posterWidth * 0.6)
+                }
+                .accessibilityHidden(true)
             }
-            .multiplexPressStyle()
-            .accessibilityLabel("\(title), \(subtitle)")
-            .accessibilityHint("Switches library")
-            .layoutPriority(1)
-            tabs()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, theme.edgeInset)
-        .padding(.vertical, theme.gap / 2)
-        // Posters scroll beneath; the fade holds through the bare names.
-        .background { MultiplexTopEdgeScrim(opacity: MultiplexTokens.Primitive.heroScrimOpacity, coversHeader: true) }
+        .padding(.horizontal, theme.edgeInset)
+        .padding(.top, theme.gap / 2)
+        .padding(.bottom, theme.gap / 4)
     }
 }
 
-extension LibraryHeader where Tabs == EmptyView {
-    init(title: String, subtitle: String) {
-        self.init(title: title, subtitle: subtitle) { EmptyView() }
+extension View {
+    /// The name of a library without tabs over its page.
+    fileprivate func libraryHeader(title: String, detail: String) -> some View {
+        modifier(LibraryHeader(title: title, detail: detail) { EmptyView() })
     }
 }
 
@@ -124,43 +161,41 @@ extension LibraryHeader where Tabs == EmptyView {
 private struct SectionView: View {
     let section: LibrarySection
     let server: VerifiedServer
-    @State private var model: LibraryModel?
+    @State private var model: LibraryModel
+    @State private var hasOpened = false
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
+    init(section: LibrarySection, server: VerifiedServer, app: AppModel) {
+        self.section = section
+        self.server = server
+        _model = State(initialValue: app.openLibrary(of: section))
+    }
+
     var body: some View {
         ScrollView {
-            if let model {
-                content(model)
-                    .padding(.vertical, theme.gap / 2)
-            }
+            content(model)
+                .padding(.vertical, theme.gap / 2)
         }
         .scrollPosition($scrollPosition)
-        .onChange(of: model?.tab) { scrollPosition.scrollTo(edge: .top) }
-        .refreshable { await model?.refresh() }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            LibraryHeader(title: section.title, subtitle: server.name) {
-                if let model { LibraryTabs(model: model) }
-            }
-        }
+        .onChange(of: model.tab) { scrollPosition.scrollTo(edge: .top) }
+        .refreshable { await model.refresh() }
+        .modifier(LibraryHeader(title: section.title, detail: server.name) { LibraryTabs(model: model) })
         .task {
-            guard model == nil else { return }
-            let opened = app.openLibrary(of: section)
-            model = opened
-            await opened.reopened()
+            guard !hasOpened else { return }
+            hasOpened = true
+            await model.reopened()
         }
-        .task(id: model?.tab) {
-            if let model { await model.load(model.tab) }
-        }
-        .onChange(of: app.libraryRevision) { Task { await model?.refresh() } }
-        .onChange(of: app.serverReturns) { Task { await model?.serverReturned() } }
+        .task(id: model.tab) { await model.load(model.tab) }
+        .onChange(of: app.libraryRevision) { Task { await model.refresh() } }
+        .onChange(of: app.serverReturns) { Task { await model.serverReturned() } }
     }
 
     @ViewBuilder private func content(_ model: LibraryModel) -> some View {
         switch model.tab {
         case .recommended:
-            loaded(model.hubs, isEmpty: \.isEmpty, tab: .recommended, skeleton: { shelves }) { hubs in
+            loaded(model.hubs, isEmpty: \.isEmpty, tab: .recommended, skeleton: { SkeletonShelves(shape: shape) }) { hubs in
                 LazyVStack(alignment: .leading, spacing: theme.gap * 1.6) {
                     ForEach(hubs) { HubShelf(hub: $0) }
                 }
@@ -168,7 +203,7 @@ private struct SectionView: View {
         case .library:
             VStack(alignment: .leading, spacing: theme.gap / 2) {
                 LibraryControls(model: model)
-                PagedGrid(pages: model.pages, emptyMessage: LibraryTab.library.emptyMessage, loadMore: model.loadPage)
+                PagedGrid(pages: model.pages, expected: shape, emptyMessage: LibraryTab.library.emptyMessage, loadMore: model.loadPage)
             }
         case .collections:
             loaded(model.collections, isEmpty: \.isEmpty, tab: .collections, skeleton: { SkeletonGrid() }) { collections in
@@ -193,23 +228,22 @@ private struct SectionView: View {
                 }
             }
         case .categories:
-            loaded(model.categories, isEmpty: \.isEmpty, tab: .categories, skeleton: { SkeletonGrid() }) { categories in
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: theme.posterWidth * 1.5), spacing: theme.gap)], spacing: theme.gap) {
-                    ForEach(categories) { category in
-                        CategoryTile(category: category) { model.open(category) }
-                    }
-                }
-                .padding(.horizontal, theme.edgeInset)
+            loaded(model.categories, isEmpty: \.isEmpty, tab: .categories, skeleton: { CategoryGrid(categories: nil, columns: columns) { _ in } }) { categories in
+                CategoryGrid(categories: categories, columns: columns) { model.open($0) }
             }
         }
     }
 
-    private var shelves: some View {
-        VStack(spacing: theme.gap * 1.6) {
-            SkeletonShelf()
-            SkeletonShelf()
+    /// What the library holds, before the first of it is here.
+    private var shape: MultiplexTile.Shape {
+        switch section.type {
+        case "artist": .album
+        case "photo": .photo
+        default: .poster
         }
     }
+
+    private var columns: [GridItem] { [GridItem(.adaptive(minimum: theme.posterWidth * 1.5), spacing: theme.gap)] }
 
     @ViewBuilder private func loaded<Value: Sendable>(
         _ state: Loadable<Value>,
@@ -222,7 +256,7 @@ private struct SectionView: View {
         case .loading:
             skeleton()
         case let .failed(problem):
-            PageFailure(problem: problem) { Task { await model?.load(tab) } }
+            PageFailure(problem: problem) { Task { await model.load(tab) } }
         case let .loaded(value) where isEmpty(value):
             Text(tab.emptyMessage)
                 .font(theme.font(.overline))
@@ -235,38 +269,40 @@ private struct SectionView: View {
     }
 }
 
-/// Recommended, Library, Collections, Playlists, Categories.
+/// Recommended, Library, Collections, Playlists, Categories: words, with a line under the open one.
 private struct LibraryTabs: View {
     let model: LibraryModel
     @State private var overflow = Overflow()
-    @Namespace private var pill
+    @Namespace private var line
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollViewReader { scroller in
             ScrollView(.horizontal) {
-                HStack(spacing: theme.gap / 4) {
+                HStack(spacing: 0) {
                     ForEach(LibraryTab.allCases, id: \.self) { tab in
                         button(tab).id(tab)
                     }
                 }
-                .padding(.trailing, theme.edgeInset)
             }
+            .contentMargins(.horizontal, theme.edgeInset - LibraryTabPlace.side(theme), for: .scrollContent)
             .scrollIndicators(.hidden)
             .onScrollGeometryChange(for: Overflow.self) { scroll in
                 Overflow(
-                    before: scroll.contentOffset.x > 1,
-                    after: scroll.contentOffset.x + scroll.containerSize.width < scroll.contentSize.width - 1
+                    before: scroll.contentOffset.x + scroll.contentInsets.leading > 1,
+                    after: scroll.contentOffset.x + scroll.containerSize.width < scroll.contentSize.width + scroll.contentInsets.trailing - 1
                 )
             } action: { _, now in
                 overflow = now
             }
             .mask { fade }
+            .onAppear { scroller.scrollTo(model.tab, anchor: .center) }
             .onChange(of: model.tab) { _, tab in
                 withAnimation(reduceMotion ? nil : MultiplexMotion.transition) { scroller.scrollTo(tab, anchor: .center) }
             }
         }
+        .modifier(LibraryTabPlace())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Library views")
     }
@@ -291,25 +327,60 @@ private struct LibraryTabs: View {
     private func button(_ tab: LibraryTab) -> some View {
         let isSelected = model.tab == tab
         return Button {
-            withAnimation(reduceMotion ? MultiplexMotion.reducedMotionFade() : MultiplexMotion.transition) { model.tab = tab }
+            withAnimation(reduceMotion ? nil : MultiplexMotion.transition) { model.tab = tab }
         } label: {
             Text(tab.label)
-                .font(theme.font(.overline).weight(.medium))
+                .font(LibraryTabPlace.font(theme))
                 .foregroundStyle(isSelected ? theme.palette.textPrimary.color : theme.palette.textSecondary.color)
-                .padding(.horizontal, theme.gap * 0.65)
-                .frame(minHeight: theme.headerControlHeight)
-                .background {
+                .frame(minHeight: 44)
+                .overlay(alignment: .bottom) {
                     if isSelected {
-                        let shape = RoundedRectangle(cornerRadius: theme.tileRadius)
-                        shape.fill(theme.palette.surface3.color)
-                            .overlay { shape.strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
-                            .matchedGeometryEffect(id: "pill", in: pill)
+                        Capsule()
+                            .fill(theme.palette.textPrimary.color)
+                            .frame(height: CGFloat(MultiplexTokens.Focus.outlineWidthPx))
+                            .matchedGeometryEffect(id: "line", in: line)
                     }
                 }
+                .padding(.horizontal, LibraryTabPlace.side(theme))
                 .contentShape(Rectangle())
         }
         .multiplexPressStyle()
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The row tabs stand in, on a hairline, which their skeleton shares.
+private struct LibraryTabPlace: ViewModifier {
+    @Environment(\.multiplexTheme) private var theme
+
+    /// Half of what is between two words, all of which can be pressed.
+    static func side(_ theme: MultiplexTheme) -> CGFloat { theme.gap * 0.65 }
+    static func font(_ theme: MultiplexTheme) -> Font { theme.font(.caption).weight(.semibold) }
+
+    func body(content: Content) -> some View {
+        content.background(alignment: .bottom) { theme.hairlineColor.frame(height: CGFloat(theme.capabilities.minStrokePx)) }
+    }
+}
+
+private struct LibraryTabsSkeleton: View {
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: LibraryTabPlace.side(theme) * 2) {
+            ForEach(LibraryTab.allCases, id: \.self) { tab in
+                Text(tab.label)
+                    .font(LibraryTabPlace.font(theme))
+                    .fixedSize()
+                    .hidden()
+                    .overlay { SkeletonBlock().padding(.vertical, theme.gap / 6) }
+            }
+        }
+        .frame(minHeight: 44)
+        .padding(.leading, theme.edgeInset)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .modifier(LibraryTabPlace())
+        .accessibilityHidden(true)
     }
 }
 
@@ -320,35 +391,41 @@ private struct LibraryControls: View {
 
     var body: some View {
         let type = model.activeType
-        HStack(spacing: theme.gap * 0.9) {
-            if model.types.count > 1 {
-                Menu {
-                    ForEach(model.types) { option in
-                        Toggle(option.title, isOn: choice(option.number == model.query.typeNumber) {
-                            model.setQuery(model.query.selecting(type: option))
-                            Task { await model.loadValues() }
-                        })
+        HStack(spacing: theme.gap / 2) {
+            ScrollView(.horizontal) {
+                HStack(spacing: theme.gap / 2) {
+                    if model.types.count > 1 {
+                        Menu {
+                            ForEach(model.types) { option in
+                                Toggle(option.title, isOn: choice(option.number == model.query.typeNumber) {
+                                    model.setQuery(model.query.selecting(type: option))
+                                    Task { await model.loadValues() }
+                                })
+                            }
+                        } label: {
+                            label(type?.title ?? "Type", trailing: "chevron.down")
+                        }
                     }
-                } label: {
-                    label(type?.title ?? "Type", trailing: "chevron.down")
+                    if let type, !type.filters.isEmpty {
+                        Menu { filterMenu(type) } label: {
+                            label(model.query.isFiltered ? "Filtered" : "All", trailing: "chevron.down")
+                        }
+                    }
+                    if let type, !type.sorts.isEmpty { sortMenu(type) }
                 }
+                .frame(minHeight: theme.headerControlHeight)
             }
-            if let type, !type.filters.isEmpty {
-                Menu { filterMenu(type) } label: {
-                    label(model.query.isFiltered ? "Filtered" : "All", trailing: "chevron.down")
-                }
-            }
-            if let type, !type.sorts.isEmpty { sortMenu(type) }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .contentMargins(.leading, theme.edgeInset, for: .scrollContent)
             if let total = model.pages.total, total > 0 {
                 Text("\(total)")
                     .font(theme.font(.overline).monospacedDigit())
                     .foregroundStyle(theme.palette.textSecondary.color)
                     .accessibilityLabel(MediaFormat.itemCount(total))
             }
-            Spacer(minLength: 0)
         }
-        .frame(minHeight: theme.headerControlHeight)
-        .padding(.horizontal, theme.edgeInset)
+        .padding(.trailing, theme.edgeInset)
     }
 
     @ViewBuilder private func filterMenu(_ type: LibraryType) -> some View {
@@ -387,7 +464,7 @@ private struct LibraryControls: View {
                 }
             }
         } label: {
-            label("By \(active?.title ?? "Title")", leading: arrow)
+            label(active?.title ?? "Title", leading: arrow)
         }
         .accessibilityLabel("Sort by \(active?.title ?? "Title"), \(model.query.descending ? "descending" : "ascending")")
     }
@@ -401,8 +478,10 @@ private struct LibraryControls: View {
             if let trailing { symbol(trailing) }
         }
         .fixedSize()
+        .padding(.horizontal, theme.gap * 0.65)
         .frame(minHeight: theme.headerControlHeight)
-        .contentShape(Rectangle())
+        .overlay { Capsule().strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
+        .contentShape(Capsule())
     }
 
     private func symbol(_ name: String) -> some View {
@@ -433,9 +512,41 @@ private struct CuratedGrid<Item: Identifiable, Card: View>: View {
     }
 }
 
-/// A category's name over its art.
+/// Categories as tiles, or what stands for them while they are `nil`.
+struct CategoryGrid: View {
+    let categories: [LibraryCategory]?
+    var look = CategoryName.Look.middle
+    let columns: [GridItem]
+    /// How many stand there meanwhile; `nil` fills the page.
+    var expected: Int?
+    let open: (LibraryCategory) -> Void
+    @Environment(\.multiplexTheme) private var theme
+
+    private static var aspect: CGFloat { CGFloat(MultiplexTokens.Primitive.tileStill.ratio) }
+
+    var body: some View {
+        let grid = LazyVGrid(columns: columns, spacing: columns.first?.spacing) {
+            if let categories {
+                ForEach(categories) { category in CategoryTile(category: category, look: look) { open(category) } }
+            } else {
+                ForEach(0..<(expected ?? filling), id: \.self) { _ in SkeletonBlock().aspectRatio(Self.aspect, contentMode: .fit) }
+            }
+        }
+        .padding(.horizontal, theme.edgeInset)
+        if categories == nil { grid.modifier(SkeletonLabel()).gap() } else { grid }
+    }
+
+    /// Enough for any number of columns: none is narrower than a poster.
+    private var filling: Int {
+        let across = max(1, Int(theme.viewportWidth / theme.posterWidth))
+        return across * Skeletons.rows(filling: theme.viewportHeight, rowHeight: theme.posterWidth * 1.5 / Self.aspect)
+    }
+}
+
+/// A category's name on its art.
 private struct CategoryTile: View {
     let category: LibraryCategory
+    let look: CategoryName.Look
     let action: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -453,18 +564,66 @@ private struct CategoryTile: View {
                         Color.clear
                     }
                 }
-                .overlay { MultiplexTokens.dark.canvas.color.opacity(MultiplexTokens.Primitive.sheetScrimOpacity * 0.75) }
-                .overlay {
-                    Text(category.title)
-                        .font(theme.font(.body).weight(.semibold))
-                        .foregroundStyle(MultiplexTokens.dark.textPrimary.color)
-                        .multilineTextAlignment(.center)
-                        .padding(theme.gap / 2)
-                }
+                .overlay { CategoryName(title: category.title, look: look) }
                 .clipShape(RoundedRectangle(cornerRadius: theme.tileRadius))
         }
         .multiplexTileStyle()
-        .accessibilityHint("Shows \(category.title) in this library")
+        .accessibilityLabel(category.title)
+        .accessibilityHint("Shows \(category.title) in its library")
+    }
+}
+#endif
+
+#if os(iOS) || os(tvOS)
+import MultiplexDesign
+import MultiplexDesignTokens
+import SwiftUI
+
+/// The name of a category on its picture, which is dark enough there for white words on a white one.
+struct CategoryName: View {
+    enum Look {
+        /// On a large tile of the Categories tab.
+        case middle
+        /// At the foot of a small one, which leaves the picture as it is above.
+        case foot
+    }
+
+    let title: String
+    let look: Look
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        let dark = MultiplexTokens.dark.canvas.color
+        switch look {
+        case .middle:
+            dark.opacity(MultiplexTokens.Primitive.sheetScrimOpacity * 0.75)
+                .overlay { name.font(middleFont).multilineTextAlignment(.center) }
+        case .foot:
+            LinearGradient(
+                stops: [
+                    .init(color: dark.opacity(0), location: 0.3),
+                    .init(color: dark.opacity(MultiplexTokens.Primitive.heroScrimOpacity), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+            .overlay(alignment: .bottomLeading) {
+                name.font(theme.font(.caption).weight(.bold)).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
+            }
+        }
+    }
+
+    private var name: some View {
+        Text(title)
+            .foregroundStyle(MultiplexTokens.dark.textPrimary.color)
+            .padding(theme.gap * 0.6)
+    }
+
+    private var middleFont: Font {
+        #if os(tvOS)
+        theme.font(.title)
+        #else
+        theme.font(.body).weight(.semibold)
+        #endif
     }
 }
 #endif

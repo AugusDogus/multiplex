@@ -15,9 +15,9 @@ struct TVPersonPage: View {
         TVShelfPage(resting: TVSpotlight(title: person.name), isLoading: found.isLoading) {
             switch found {
             case .loading:
-                TVSkeletonShelf()
+                TVSkeletonShelves()
             case let .failed(problem):
-                LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { TVSkeletonShelf() }
+                LoadFailure(problem: problem) { Task { found = await app.appearances(of: person) } } shapes: { TVSkeletonShelves() }
             case let .loaded(found) where found.rows.isEmpty:
                 // Focusable so that focus stays on the page and Back still works from it.
                 Text(person.nothing(on: app.server?.name))

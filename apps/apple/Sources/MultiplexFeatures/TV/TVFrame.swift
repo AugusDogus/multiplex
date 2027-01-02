@@ -81,6 +81,49 @@ extension AppModel {
     }
 }
 
+@MainActor
+enum TVFocus {
+    /// Whether the system has focus on anything.
+    static var isSomewhere: Bool {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.focusSystem.map { $0.focusedItem != nil } ?? true
+    }
+
+    /// Waits until the system has placed focus by itself and left it there for a moment. At the start it opens the
+    /// sidebar, and focus that is taken while that still slides in leaves it where nothing opens it any more.
+    static func settle() async {
+        var steady = 0
+        for _ in 0..<60 where steady < 12 {
+            try? await Task.sleep(for: .milliseconds(50))
+            steady = isSomewhere ? steady + 1 : 0
+        }
+    }
+
+    /// Puts focus on the keyboard of the search page on screen, which SwiftUI has no way to ask for here.
+    static func goToSearchField() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let root = scene?.keyWindow?.rootViewController, let search = search(in: root) else { return }
+        // Left to itself, its focus goes to what it found.
+        let results = search.preferredFocusEnvironments.compactMap { ($0 as? UIViewController)?.view ?? $0 as? UIView }
+        func keys(in view: UIView) -> UIView? {
+            if results.contains(view) { return nil }
+            return view.canBecomeFocused ? view : view.subviews.lazy.compactMap(keys).first
+        }
+        guard let keys = keys(in: search.view) else { return }
+        // Nobody gives up focus here for being asked. It goes once there is nowhere else for it.
+        results.forEach { $0.isUserInteractionEnabled = false }
+        search.setNeedsFocusUpdate()
+        scene?.focusSystem?.requestFocusUpdate(to: keys)
+        scene?.focusSystem?.updateFocusIfNeeded()
+        results.forEach { $0.isUserInteractionEnabled = true }
+    }
+
+    private static func search(in controller: UIViewController) -> UISearchController? {
+        if let found = controller as? UISearchController { return found }
+        return (controller.children + [controller.presentedViewController].compactMap { $0 }).lazy.compactMap(search).first
+    }
+}
+
 /// The page's title block and backdrop follow whatever last reported focus. It also hands out focus
 /// when what had it is gone, which tvOS otherwise leaves nowhere.
 @MainActor
@@ -88,6 +131,8 @@ extension AppModel {
 final class TVStage {
     private(set) var spotlight: TVSpotlight?
     @ObservationIgnored var lastFocused: ObjectIdentifier?
+    /// What has it now, of all that can be given it.
+    @ObservationIgnored var holder: ObjectIdentifier?
     /// The shelf with focus, which its page scrolls into place.
     var shelf: String?
     /// The row of a list with focus.
@@ -110,8 +155,11 @@ final class TVStage {
     /// whatever is nearest the page's top left.
     func requestFocus(fromTop: Bool = false) async {
         offers = []
-        focusRequests += 1
-        try? await Task.sleep(for: .milliseconds(50))
+        // A page that has just been filled can take a moment until its first tile is there.
+        for _ in 0..<10 where offers.isEmpty {
+            focusRequests += 1
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         let first = offers.min { ($0.origin.y, $0.origin.x) < ($1.origin.y, $1.origin.x) }
         (fromTop ? first : offers.first(where: \.isChosen) ?? offers.first(where: \.wasLast) ?? first)?.take()
         offers = []
@@ -170,8 +218,7 @@ struct TVPage<Content: View>: View {
         var wasLost = false
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            let isLost = scene?.focusSystem.map { $0.focusedItem == nil } ?? false
+            let isLost = !TVFocus.isSomewhere
             if isLost, wasLost { await stage.requestFocus() }
             wasLost = isLost
         }
@@ -459,14 +506,8 @@ private struct BackToTop: ViewModifier {
         content
             .scrollPosition($position)
             .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 1 } action: { _, now in isScrolled = now }
-            .onChange(of: isLoading) { _, now in
-                // Focus sat on a placeholder that is now gone: the first real item takes it.
-                guard !now, app.router.takeAwaitedFocus() else { return }
-                Task {
-                    try? await Task.sleep(for: .milliseconds(50))
-                    await stage?.requestFocus(fromTop: true)
-                }
-            }
+            .onChange(of: isLoading) { takeFocus() }
+            .onAppear(perform: takeFocus)
             .onBack(when: isScrolled) {
                 withAnimation { position.scrollTo(edge: .top) }
                 Task {
@@ -474,6 +515,22 @@ private struct BackToTop: ViewModifier {
                     await stage?.requestFocus(fromTop: true)
                 }
             }
+    }
+
+    /// Focus sat on a placeholder, or on a card, that is now gone: the first real item takes it.
+    private func takeFocus() {
+        guard !isLoading, app.router.isFocusAwaited else { return }
+        Task {
+            await TVFocus.settle()
+            // While the app starts, the sidebar can still open over the page, and the system builds the page twice
+            // and drops the first: that one never gets focus, and leaves it to the other.
+            for _ in 0..<5 where app.router.isFocusAwaited {
+                await stage?.requestFocus(fromTop: true)
+                try? await Task.sleep(for: .milliseconds(200))
+                if stage?.holder != nil { break }
+            }
+            _ = app.router.takeAwaitedFocus()
+        }
     }
 }
 

@@ -27,6 +27,25 @@ public final class AppModel {
     }
 
     public private(set) var phase: Phase = .restoring
+    /// Signed in, and the server has not answered yet: the app's own frame stands there with skeletons in it. Once
+    /// there is more to say than that, a card takes its place.
+    var isWaiting: Bool {
+        switch phase {
+        case .restoring: hasSignIn
+        case let .reaching(state): !state.hasCard
+        default: false
+        }
+    }
+    /// What a skeleton waits for, for a screen reader.
+    var skeletonLabel: String {
+        switch phase {
+        case .restoring: remembered.connecting
+        case let .reaching(state): state.connecting
+        default: watch.away == nil ? "Loading" : "Not here yet"
+        }
+    }
+    /// Whether a sign-in was saved when the app started.
+    @ObservationIgnored private let hasSignIn: Bool
     public private(set) var session: PlexSession?
     public private(set) var servers: [VerifiedServer] = [] { didSet { downloads.servers = servers } }
     public private(set) var server: VerifiedServer?
@@ -168,6 +187,7 @@ public final class AppModel {
     private static let log = Logger(subsystem: "gg.multiplex", category: "AppModel")
 
     private static let lastLibraryDefaultsKey = "gg.multiplex.lastLibrary"
+    private static let recentSearchesDefaultsKey = "gg.multiplex.recentSearches"
 
     private var activeProfileDefaultsKey: String {
         "gg.multiplex.activeProfileUUID:\(context.endpoints.credentialScope)"
@@ -176,6 +196,12 @@ public final class AppModel {
     /// The server and the viewer to name while Plex has not answered yet.
     private var serverNameDefaultsKey: String { "gg.multiplex.serverName:\(context.endpoints.credentialScope)" }
     private var userNameDefaultsKey: String { "gg.multiplex.userName:\(context.endpoints.credentialScope)" }
+    private var remembered: Reaching {
+        Reaching(
+            server: UserDefaults.standard.string(forKey: serverNameDefaultsKey),
+            user: UserDefaults.standard.string(forKey: userNameDefaultsKey)
+        )
+    }
 
     /// True when the active (or last signed-in) Plex Home profile has local downloaded items
     /// playable without network connectivity.
@@ -226,6 +252,7 @@ public final class AppModel {
         #else
         let hasStoredCredential = store.load() != nil
         #endif
+        hasSignIn = hasStoredCredential && startupError == nil
         if hasStoredCredential {
             let savedProfile = UserDefaults.standard.string(forKey: "gg.multiplex.activeProfileUUID:\(endpoints.credentialScope)")
             let savedServer = UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey)
@@ -617,9 +644,10 @@ public final class AppModel {
 
     public func signOut() {
         store.clear()
-        for key in [activeProfileDefaultsKey, serverNameDefaultsKey, userNameDefaultsKey] {
+        for key in [activeProfileDefaultsKey, serverNameDefaultsKey, userNameDefaultsKey, Self.recentSearchesDefaultsKey] {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        recentSearches = RecentSearches()
         accountStore.clear()
         lastServers = []
         leaveAccount()
@@ -635,6 +663,12 @@ public final class AppModel {
         stopReaching()
         downloads.stopForSignOut()
         downloads.setScope(profileUUID: nil, serverMachineIdentifier: nil)
+        closeAccount()
+        askForSignIn()
+    }
+
+    /// Goes back to Home with nobody signed in, so that no page asks for the last profile while the next one opens.
+    private func closeAccount() {
         player.stop()
         player.server = nil
         room.reset()
@@ -644,14 +678,13 @@ public final class AppModel {
         session = nil
         servers = []
         server = nil
+        router.reset()
         clearAccountState()
-        askForSignIn()
     }
 
     /// Drops everything shown for the current profile, so nothing from it stays visible while
-    /// (or if) another profile fails to load.
+    /// (or if) another profile fails to load. The page the viewer went to meanwhile stays open.
     private func clearAccountState() {
-        router.reset()
         serverLibraries = []
         sidebarPins = nil
         pinChangeInFlight = nil
@@ -701,9 +734,7 @@ public final class AppModel {
                 pin: pin,
                 profileName: user.displayName
             )
-            player.stop()
-            room.reset()
-            clearAccountState()
+            closeAccount()
             adopt(token: switched.token, profileUUID: user.uuid, userName: user.displayName)
             return .success(())
         } catch {
@@ -733,10 +764,6 @@ public final class AppModel {
     private func connect(token: String, persist: Bool) {
         stopReaching()
         reachingAccount = (token, persist)
-        let remembered = Reaching(
-            server: UserDefaults.standard.string(forKey: serverNameDefaultsKey),
-            user: UserDefaults.standard.string(forKey: userNameDefaultsKey)
-        )
         let link = Reconnect<OpenedAccount<HomeLoad>>(
             remembered,
             attempt: { [weak self] tries in
@@ -1665,6 +1692,35 @@ public final class AppModel {
         case let .failure(error):
             Self.log.error("Playlists unavailable: \(error.description, privacy: .public)")
         }
+    }
+
+    // MARK: Search
+
+    private var recentSearches: RecentSearches = UserDefaults.standard.data(forKey: AppModel.recentSearchesDefaultsKey)
+        .flatMap { try? JSONDecoder().decode(RecentSearches.self, from: $0) } ?? RecentSearches()
+
+    /// The profile signed in, also while its server has not answered yet.
+    private var profileUUID: String? { session?.user.uuid ?? UserDefaults.standard.string(forKey: activeProfileDefaultsKey) }
+
+    /// What this profile searched for last on this device, newest first.
+    var recent: [String] { profileUUID.map(recentSearches.of) ?? [] }
+
+    /// Remembers a search that led somewhere, or that the viewer sent off.
+    func remember(search: String) { changeRecent { $0.remember(search, for: $1) } }
+    func forget(search: String) { changeRecent { $0.forget(search, for: $1) } }
+    func forgetSearches() { changeRecent { $0.forgetAll(for: $1) } }
+
+    private func changeRecent(_ change: (inout RecentSearches, String) -> Void) {
+        guard let profileUUID else { return }
+        change(&recentSearches, profileUUID)
+        if let data = try? JSONEncoder().encode(recentSearches) { UserDefaults.standard.set(data, forKey: Self.recentSearchesDefaultsKey) }
+    }
+
+    /// The libraries whose categories the search page shows before anybody types, each as its own page has it;
+    /// `nil` while nobody knows which there are.
+    var librariesToBrowse: [LibraryModel]? {
+        guard let server, let here = serverLibraries.first(where: { $0.id == server.machineIdentifier }), here.load != .loading else { return nil }
+        return here.toBrowse(pins: pinnedSources).map { openLibrary(of: $0) }
     }
 
     /// Searches every connected server.

@@ -43,8 +43,6 @@ public struct MultiplexMobileShell: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        // Opening Search is the wish to type, so the keyboard comes with it.
-        .tabViewSearchActivation(.searchTabSelection)
         .keepsStatusBarRoom()
         .task(id: app.session?.user.thumb) {
             profileIcon = await ProfilePhoto.tabIcon(app.profilePhoto(app.session?.user.thumb))

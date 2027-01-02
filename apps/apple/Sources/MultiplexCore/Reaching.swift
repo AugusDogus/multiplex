@@ -173,9 +173,8 @@ public struct Reaching: Sendable, Equatable {
 
     private var serverName: String { failure?.server?.name ?? server ?? "your Plex server" }
 
+    /// What a screen reader says of the skeleton that stands there meanwhile.
     public var connecting: String { "Connecting to \(serverName)" }
-
-    public var signedIn: String { user.map { "Signed in as \($0)" } ?? "Signed in" }
 
     public var title: String {
         switch failure?.why {

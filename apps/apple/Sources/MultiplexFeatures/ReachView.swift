@@ -4,56 +4,39 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Signed in, but the server has not answered yet: what it waits for, then why and what can be done.
+/// Signed in, but the server does not answer: why, and what can be done.
 struct ReachView: View {
     let state: Reaching
     @State private var isChoosing = false
     @State private var offlineDownloadsVisible = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
             if isChoosing {
                 ServerChoices(servers: state.failure?.servers ?? []) { isChoosing = false }
-            } else if state.hasCard {
+            } else {
                 ReachPage {
                     words
                     ReachButtons { buttons }
                 }
-            } else {
-                connecting
             }
+        }
+        // It would be open again over the page that comes next.
+        .onAppear {
+            app.router.sheet = nil
+            #if os(tvOS)
+            app.router.awaitFocus()
+            #endif
         }
         // Nothing may move away under someone choosing a server or using a download.
         .onChange(of: isChoosing || offlineDownloadsVisible, initial: true) { _, isBusy in app.holdReaching(isBusy) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { app.tryAgain() }
-        }
         .fullScreenCover(isPresented: $offlineDownloadsVisible) {
             OfflineDownloadsCover(dismiss: { offlineDownloadsVisible = false })
                 .environment(app)
                 .environment(\.multiplexTheme, theme)
         }
-    }
-
-    private var connecting: some View {
-        VStack(spacing: theme.gap) {
-            ProgressView()
-                .accessibilityHidden(true)
-            VStack(spacing: theme.gap / 3) {
-                Text(state.connecting)
-                    .font(theme.font(.body))
-                    .foregroundStyle(theme.palette.textPrimary.color)
-                Text(state.signedIn)
-                    .font(theme.font(.caption))
-                    .foregroundStyle(theme.palette.textSecondary.color)
-            }
-            .multilineTextAlignment(.center)
-        }
-        .padding(theme.edgeInset)
-        .accessibilityElement(children: .combine)
     }
 
     private var words: some View {

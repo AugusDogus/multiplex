@@ -57,9 +57,9 @@ struct CuratedListView: View {
                 }
                 switch items {
                 case .loading:
-                    SkeletonGrid()
+                    skeleton
                 case let .failed(problem):
-                    LoadFailure(problem: problem) { Task { await load() } } shapes: { SkeletonGrid() }
+                    LoadFailure(problem: problem) { Task { await load() } } shapes: { skeleton }
                 case let .loaded(items):
                     content(items)
                 }
@@ -78,9 +78,9 @@ struct CuratedListView: View {
                 header.padding(.bottom, theme.gap)
                 switch items {
                 case .loading:
-                    SkeletonRows(height: theme.gap * 4)
+                    filmRows
                 case let .failed(problem):
-                    LoadFailure(problem: problem) { Task { await load() } } shapes: { SkeletonRows(height: theme.gap * 4) }
+                    LoadFailure(problem: problem) { Task { await load() } } shapes: { filmRows }
                 case let .loaded(items) where items.isEmpty:
                     content(items)
                 case let .loaded(items):
@@ -102,6 +102,17 @@ struct CuratedListView: View {
         .scrollContentBackground(.hidden)
         // Shows the handles.
         .environment(\.editMode, .constant(canChange ? .active : .inactive))
+    }
+
+    /// The rows of a playlist of films and episodes.
+    private var filmRows: some View {
+        let width = theme.gap * 2.6
+        return SkeletonRows(picture: CGSize(width: width, height: width / CGFloat(MultiplexTile.Shape.poster.aspect.ratio)), spacing: theme.gap * 0.67)
+    }
+
+    /// Songs are a list, and anything else here a grid.
+    @ViewBuilder private var skeleton: some View {
+        if case .playlist = list { SkeletonRows.songs(theme) } else { SkeletonGrid() }
     }
 
     private func move(from index: Int, toGap gap: Int, in playlist: PlexPlaylist) {

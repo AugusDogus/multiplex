@@ -190,24 +190,54 @@ struct RoomCard: View {
     }
 }
 
-/// A shelf that is still loading.
-struct SkeletonShelf: View {
+/// A tile that is still loading, as tall as the real one with its `lines` of words.
+private struct SkeletonTile: View {
+    let shape: MultiplexTile.Shape
+    let width: CGFloat
+    let lines: Int
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let isCompact = CardLayout.isCompact(sizeClass)
-        let width = MultiplexTile.width(for: .poster, theme: theme, isCompact: isCompact)
-        VStack(alignment: .leading, spacing: theme.gap / 2) {
-            SkeletonBlock(width: width * 1.2, height: theme.size(.body))
-            HStack(spacing: isCompact ? theme.compactGap : theme.gap) {
-                ForEach(0..<(isCompact ? 3 : 8), id: \.self) { _ in
-                    SkeletonBlock(width: width, height: width / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+        VStack(alignment: .leading, spacing: isCompact ? theme.gap / 6 : theme.gap / 3) {
+            SkeletonBlock(height: width / CGFloat(shape.aspect.ratio))
+                .padding(.bottom, isCompact ? theme.gap / 6 : 0)
+            SkeletonLine(font: isCompact ? theme.font(.overline).weight(.medium) : theme.font(.caption))
+            if lines > 1 { SkeletonLine(font: isCompact ? theme.fineFont : theme.font(.overline), width: width * 0.45) }
+        }
+        .frame(width: width)
+    }
+}
+
+/// Shelves that are still loading, as many as reach past the bottom edge.
+struct SkeletonShelves: View {
+    var shape: MultiplexTile.Shape = .poster
+    /// Where something else of the page goes on below them.
+    var count: Int?
+    @Environment(\.multiplexTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let isCompact = CardLayout.isCompact(sizeClass)
+        let width = MultiplexTile.width(for: shape, theme: theme, isCompact: isCompact)
+        let gap = isCompact ? theme.compactGap : theme.gap
+        let rows = count ?? Skeletons.rows(filling: theme.viewportHeight, rowHeight: width / shape.aspect.ratio + theme.gap * 1.6)
+        VStack(alignment: .leading, spacing: theme.gap * 1.6) {
+            ForEach(0..<rows, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: isCompact ? theme.gap / 3 : theme.gap / 2) {
+                    SkeletonLine(font: isCompact ? theme.font(.body).weight(.bold) : theme.font(.title), width: width * 1.2)
+                    HStack(spacing: gap) {
+                        ForEach(0..<max(1, Int((theme.viewportWidth / (width + gap)).rounded(.up))), id: \.self) { _ in
+                            SkeletonTile(shape: shape, width: width, lines: 2)
+                        }
+                    }
+                    .padding(.vertical, isCompact ? theme.gap / 4 : CGFloat(MultiplexTokens.Focus.glowRadiusPx))
                 }
             }
         }
-        .padding(.horizontal, theme.edgeInset)
-        // Its row is wider than a phone, and would push the whole page aside.
+        .padding(.leading, theme.edgeInset)
+        // Its rows are wider than the page, and would push all of it aside.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .modifier(SkeletonLabel())
@@ -215,16 +245,22 @@ struct SkeletonShelf: View {
     }
 }
 
-/// A grid that is still loading.
+/// A grid that is still loading, whose last row the bottom edge cuts.
 struct SkeletonGrid: View {
+    var shape: MultiplexTile.Shape = .poster
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        let grid = CardLayout.grid(for: .poster, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
+        let isCompact = CardLayout.isCompact(sizeClass)
+        let grid = CardLayout.grid(for: shape, theme: theme, isCompact: isCompact)
+        let width = grid.width ?? theme.posterWidth
+        let across = max(1, Int((theme.viewportWidth - theme.edgeInset * 2 + (isCompact ? theme.compactGap : theme.gap)) / (width + (isCompact ? theme.compactGap : theme.gap))))
+        let rows = Skeletons.rows(filling: theme.viewportHeight, rowHeight: width / shape.aspect.ratio + theme.gap)
         LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
-            ForEach(0..<6, id: \.self) { _ in
-                SkeletonBlock(height: (grid.width ?? theme.posterWidth) / CGFloat(MultiplexTile.Shape.poster.aspect.ratio))
+            ForEach(0..<across * rows, id: \.self) { _ in
+                // A photo has no line under its name.
+                SkeletonTile(shape: shape, width: width, lines: shape == .photo ? 1 : 2)
             }
         }
         .padding(.horizontal, theme.edgeInset)
@@ -233,18 +269,35 @@ struct SkeletonGrid: View {
     }
 }
 
-/// Rows of a list that are still loading.
+/// Rows of a list that are still loading: a picture of the size of the real ones, and words beside it.
 struct SkeletonRows: View {
-    var height: CGFloat?
+    let picture: CGSize
+    var lines = 2
+    /// Between two pictures.
+    let spacing: CGFloat
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(spacing: theme.gap / 2) {
-            ForEach(0..<6, id: \.self) { _ in SkeletonBlock(height: height ?? theme.gap * 2.4) }
+        VStack(spacing: spacing) {
+            ForEach(0..<Skeletons.rows(filling: theme.viewportHeight, rowHeight: picture.height + spacing), id: \.self) { _ in
+                HStack(spacing: theme.gap * 0.7) {
+                    SkeletonBlock(width: picture.width, height: picture.height)
+                    VStack(alignment: .leading, spacing: theme.gap / 5) {
+                        SkeletonLine(font: theme.font(.overline), width: theme.posterWidth * 1.2)
+                        ForEach(1..<lines, id: \.self) { _ in SkeletonLine(font: theme.fineFont, width: theme.posterWidth * 0.7) }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
         }
         .padding(.horizontal, theme.edgeInset)
         .modifier(SkeletonLabel())
         .gap()
+    }
+
+    /// Numbers, names and lengths.
+    static func songs(_ theme: MultiplexTheme) -> SkeletonRows {
+        SkeletonRows(picture: CGSize(width: theme.gap, height: theme.gap), lines: 1, spacing: 44 + theme.gap / 4 - theme.gap)
     }
 }
 #endif

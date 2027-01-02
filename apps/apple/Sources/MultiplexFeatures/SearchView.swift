@@ -4,7 +4,8 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// Search across every connected server. Each result names its server and type.
+/// Search across every connected server. Each result names its server and type. Before anybody types, the page has
+/// what was searched for last and the categories of a few libraries.
 struct SearchView: View {
     @State private var query = ""
     @State private var state = SearchState.idle
@@ -42,19 +43,18 @@ struct SearchView: View {
             LazyVStack(alignment: .leading, spacing: theme.gap) {
                 switch state {
                 case .idle:
-                    message("Search every library on \(serverNames).")
+                    if !app.recent.isEmpty { recent }
+                    browse
                 case .searching:
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(theme.gap * 2)
-                        .accessibilityLabel("Searching media")
+                    let art = FoundRow<EmptyView>.artSize(theme)
+                    SkeletonRows(picture: CGSize(width: art, height: art), spacing: theme.gap)
                 case let .failed(problem):
                     PageFailure(problem: problem.after("The search did not work.")) { Task { await search() } }
                 case let .found(results):
                     if results.isEmpty { message("No results for \"\(trimmed)\".") }
                     ForEach(results.sectionsAbovePeople) { section(of: $0) }
                     if !results.people.isEmpty {
-                        group("People") { ForEach(results.people) { PersonRow(person: $0) } }
+                        group("People") { ForEach(results.people) { PersonRow(person: $0) { app.remember(search: query) } } }
                     }
                     ForEach(results.sectionsBelowPeople) { section(of: $0) }
                     let unexplained = results.unreachable.filter { app.watch.away == nil || $0 != app.server?.name }
@@ -73,19 +73,22 @@ struct SearchView: View {
         .searchFocused($isTyping)
         // Else an iPad's tab bar is gone while typing, and with it the way to another page.
         .searchPresentationToolbarBehavior(isCompact ? .automatic : .avoidHidingContent)
-        .onChange(of: app.router.tab, initial: true) { _, tab in
-            // On iPhone the tab bar turns into the field and does this by itself.
-            if tab == .search, app.router.search.isEmpty, !isCompact { isTyping = true }
-        }
-        // Clearing the field there closes the keyboard.
-        .onChange(of: query) { if query.isEmpty, !isCompact { isTyping = true } }
+        .onChange(of: app.router.searchPresses) { isTyping = true }
+        .onSubmit(of: .search) { app.remember(search: query) }
         .task(id: SearchKey(query: trimmed, servers: app.servers.map(\.machineIdentifier))) {
             guard !trimmed.isEmpty else { return state = .idle }
             // Never show the previous query's results for this one.
             state = .searching
             try? await Task.sleep(for: Self.settle)
-            guard !Task.isCancelled else { return }
+            // The servers are part of what starts this, so it runs again once they are known.
+            guard !Task.isCancelled, !app.isWaiting else { return }
             await search()
+        }
+        .task(id: BrowseKey(server: app.server?.machineIdentifier, libraries: app.librariesToBrowse?.map(\.section.key), returns: app.serverReturns)) {
+            let libraries = app.librariesToBrowse ?? []
+            await withTaskGroup { group in
+                for library in libraries { group.addTask { await library.load(.categories) } }
+            }
         }
         .onChange(of: app.serverReturns) {
             let isMissing = switch state {
@@ -98,7 +101,106 @@ struct SearchView: View {
     }
 
     private func section(of section: SearchResults.Section) -> some View {
-        group(section.group.label) { ForEach(section.results) { SearchRow(result: $0) } }
+        group(section.group.label) { ForEach(section.results) { SearchRow(result: $0) { app.remember(search: query) } } }
+    }
+
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                heading(AppleScreenCopy.recent)
+                Spacer(minLength: theme.gap)
+                Button(AppleScreenCopy.clear) { withAnimation(MultiplexMotion.transition) { app.forgetSearches() } }
+                    .font(theme.font(.overline))
+                    .foregroundStyle(theme.palette.textSecondary.color)
+                    .frame(minHeight: 44)
+                    .multiplexPressStyle()
+                    .accessibilityLabel("Clear recent searches")
+            }
+            ForEach(app.recent, id: \.self) { words in
+                HStack(spacing: 0) {
+                    Button { query = words } label: {
+                        HStack(spacing: theme.gap * 0.7) {
+                            Image(systemName: "clock")
+                                .font(theme.font(.caption))
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                                .accessibilityHidden(true)
+                            Text(words)
+                                .font(theme.font(.caption))
+                                .foregroundStyle(theme.palette.textPrimary.color)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .multiplexPressStyle()
+                    .accessibilityHint("Searches for it again")
+                    Button { withAnimation(MultiplexMotion.transition) { app.forget(search: words) } } label: {
+                        Image(systemName: "xmark")
+                            .font(theme.font(.overline))
+                            .foregroundStyle(theme.palette.textSecondary.color)
+                            // Its cross stands on the margin, and can be pressed from around it.
+                            .frame(width: 44, height: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .multiplexPressStyle()
+                    .accessibilityLabel("Remove \(words)")
+                }
+            }
+        }
+        .padding(.horizontal, theme.edgeInset)
+    }
+
+    /// A few libraries' categories. One that has none, or could not be read, is left out.
+    @ViewBuilder private var browse: some View {
+        let libraries = app.librariesToBrowse
+        let shown = libraries?.filter { $0.categories.isLoading || $0.categories.value?.isEmpty == false }
+        if shown?.isEmpty != true {
+            VStack(alignment: .leading, spacing: theme.gap * 0.7) {
+                heading(AppleScreenCopy.browse).padding(.horizontal, theme.edgeInset)
+                if let shown {
+                    ForEach(shown, id: \.section.key) { library in
+                        VStack(alignment: .leading, spacing: theme.gap / 2) {
+                            Text(library.section.title)
+                                .font(theme.font(.overline).weight(.medium))
+                                .foregroundStyle(theme.palette.textSecondary.color)
+                                .padding(.horizontal, theme.edgeInset)
+                                .accessibilityAddTraits(.isHeader)
+                            CategoryGrid(categories: library.categories.value?.toBrowse(), look: .foot, columns: columns, expected: Self.tiles) { category in
+                                guard let server = app.server else { return }
+                                library.open(category)
+                                app.openLibrary(.section(server: server.machineIdentifier, key: library.section.key))
+                            }
+                        }
+                        .padding(.bottom, theme.gap / 2)
+                    }
+                } else {
+                    CategoryGrid(categories: nil, columns: columns) { _ in }
+                }
+            }
+        }
+    }
+
+    private struct BrowseKey: Equatable {
+        let server: String?
+        let libraries: [String]?
+        let returns: Int
+    }
+
+    private static let tiles = 6
+
+    /// Two across on a phone, and as many as keep that size elsewhere.
+    private var columns: [GridItem] {
+        isCompact
+            ? Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: 2)
+            : [GridItem(.adaptive(minimum: theme.posterWidth * 1.3), spacing: theme.compactGap)]
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(theme.font(.body).weight(.bold))
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func group(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
@@ -123,10 +225,6 @@ struct SearchView: View {
         }
     }
 
-    private var serverNames: String {
-        app.servers.isEmpty ? "your Plex servers" : app.servers.map(\.name).formatted(.list(type: .and))
-    }
-
     private func message(_ text: String) -> some View {
         Text(text)
             .font(theme.font(.overline))
@@ -139,6 +237,7 @@ struct SearchView: View {
 
 private struct SearchRow: View {
     let result: SearchResult
+    let onOpen: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
@@ -146,6 +245,7 @@ private struct SearchRow: View {
     var body: some View {
         let size = FoundRow<EmptyView>.artSize(theme)
         FoundRow(title: result.item.title, detail: result.detail, server: result.server.name) {
+            onOpen()
             app.open(result.item, on: result.server)
         } art: {
             theme.palette.surface3.color
@@ -169,6 +269,7 @@ private struct SearchRow: View {
 
 private struct PersonRow: View {
     let person: PersonResult
+    let onOpen: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.displayScale) private var displayScale
@@ -176,6 +277,7 @@ private struct PersonRow: View {
     var body: some View {
         let size = FoundRow<EmptyView>.artSize(theme)
         FoundRow(title: person.name, detail: person.libraries.joined(separator: " · "), server: person.server.name) {
+            onOpen()
             app.open(person)
         } art: {
             PersonAvatar(

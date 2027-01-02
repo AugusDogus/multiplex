@@ -346,8 +346,8 @@ struct ReachingTests {
 
     @Test func itSaysWhatItWaitsForAndWhy() {
         var state = Reaching(server: "Haus", user: "Augie")
-        #expect(state.connecting == "Connecting to Haus" && state.signedIn == "Signed in as Augie" && !state.hasCard)
-        #expect(Reaching().connecting == "Connecting to your Plex server" && Reaching().signedIn == "Signed in")
+        #expect(state.connecting == "Connecting to Haus" && !state.hasCard)
+        #expect(Reaching().connecting == "Connecting to your Plex server")
         for why in ReachWhy.allCases {
             state.failure = Unreached(why, server: cabin)
             let title = switch why {

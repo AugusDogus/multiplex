@@ -137,6 +137,12 @@ public enum AppleScreenCopy {
     public static let signInWaiting = "Waiting for Plex sign-in"
     public static let signInRequesting = "Connecting to Plex"
     public static let searchPrompt = "Search"
+    public static let recent = "Recent"
+    public static let clear = "Clear"
+    public static let browse = "Browse"
+    public static let settings = "Settings"
+    public static let switchProfile = "Switch Profile"
+    public static let server = "Server"
     public static let offline = "Offline, waiting to reconnect"
     public static let homePinPrompt = "4-digit PIN"
     public static let homePinHint = "Enter the profile's 4-digit PIN."
@@ -197,9 +203,9 @@ public enum AppleScreenCopy {
                 WatchTogetherCopy.leave, WatchTogetherCopy.inviteFriends,
             ]
         case .search:
-            [searchPrompt, "Searching"]
+            [searchPrompt, recent, clear, browse]
         case .settings:
-            ["Servers", "Profiles", "Account", "Billing", "Sign Out", homePinPrompt, homePinHint, "Switch Profile", "Plex Home PIN"]
+            [settings, playback, about, "Plex Pass", "Plex Account", "Plex Billing", "Sign Out", homePinPrompt, homePinHint, switchProfile, server]
         }
     }
 }

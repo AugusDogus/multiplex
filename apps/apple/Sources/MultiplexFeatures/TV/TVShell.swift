@@ -215,14 +215,14 @@ private struct TVLibraryRoot: View {
 
     var body: some View {
         if ref.server != app.server?.machineIdentifier {
-            TVShelfPage { TVSkeletonShelf() }
+            TVShelfPage(isLoading: true) { TVSkeletonShelves() }
                 .task { app.useServer(of: ref) }
         } else if case .liveTV = ref {
             TVGuideView()
         } else if let section = app.section(for: ref) {
             TVLibraryView(ref: ref, section: section, app: app).id(ref)
         } else {
-            TVShelfPage { TVSkeletonShelf() }
+            TVShelfPage(isLoading: true) { TVSkeletonShelves() }
         }
     }
 }

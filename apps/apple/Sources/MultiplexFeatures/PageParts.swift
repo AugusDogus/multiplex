@@ -43,14 +43,15 @@ struct SkeletonLabel: ViewModifier {
     func body(content: Content) -> some View {
         content
             .accessibilityElement()
-            .accessibilityLabel(app.watch.away == nil ? "Loading" : "Not here yet")
+            .accessibilityLabel(app.skeletonLabel)
     }
 }
 
 /// Grey shapes the size of what is loading. They stand still while the server is away.
 struct SkeletonBlock: View {
     var width: CGFloat? = nil
-    let height: CGFloat
+    /// `nil` fills the height it is given.
+    var height: CGFloat? = nil
     @State private var isDim = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -65,6 +66,22 @@ struct SkeletonBlock: View {
                 withAnimation(isStill ? .default : .easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { isDim = !isStill }
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// A line of words that is still loading, as tall as one in `font`.
+struct SkeletonLine: View {
+    let font: Font
+    /// `nil` fills the width it is given.
+    var width: CGFloat? = nil
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Text(verbatim: " ")
+            .font(font)
+            .frame(maxWidth: width ?? .infinity)
+            .hidden()
+            .overlay { SkeletonBlock().padding(.vertical, theme.gap / 6) }
     }
 }
 

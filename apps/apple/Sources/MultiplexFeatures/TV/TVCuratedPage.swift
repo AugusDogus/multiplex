@@ -51,9 +51,9 @@ struct TVCuratedPage: View {
     @ViewBuilder private var contents: some View {
         switch items {
         case .loading:
-            TVSkeletonShelf()
+            skeleton
         case let .failed(problem):
-            LoadFailure(problem: problem) { Task { await load() } } shapes: { TVSkeletonShelf() }
+            LoadFailure(problem: problem) { Task { await load() } } shapes: { skeleton }
         case let .loaded(items) where items.isEmpty:
             // Focusable so that focus stays on the page and Back still works from it.
             Text("\(list.title) is empty.")
@@ -76,6 +76,18 @@ struct TVCuratedPage: View {
             }
             .padding(.horizontal, TVFrame.inset)
             .focusSection()
+        }
+    }
+
+    /// A playlist is a list, and a collection a grid.
+    @ViewBuilder private var skeleton: some View {
+        if case let .playlist(playlist) = list {
+            TVSkeletonRows(hasPictures: playlist.kind != .audio)
+        } else {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: TVFrame.gap, alignment: .top), count: TVFrame.gridColumns), alignment: .leading, spacing: theme.gap * 1.25) {
+                TVSkeletonCells()
+            }
+            .padding(.horizontal, TVFrame.inset)
         }
     }
 
