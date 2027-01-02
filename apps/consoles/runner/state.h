@@ -137,6 +137,8 @@ enum {
   MPX_CONSOLE_NETWORK_MS = 15000,
   /* A segment later than this gets the spinner. */
   MPX_CONSOLE_LATE_MS = 500,
+  /* How long nobody has pressed anything before Home is stored on a card. */
+  MPX_CONSOLE_CARD_REST_MS = 10000,
   MPX_CONSOLE_QUEUED_PRESSES = 8,
   MPX_CONSOLE_CA_PEM_MAX = 16384
 };
