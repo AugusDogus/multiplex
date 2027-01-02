@@ -1849,6 +1849,13 @@ static void journey_away(void) {
   eventually(all_told, "and the server knows where the title stopped");
 }
 
+static bool stored(const char *key) {
+  uint8_t text[MPX_KV_VALUE_MAX];
+  size_t len = 0u;
+  return g_hal.storage.read_blob(g_hal.storage.ctx, key, text, sizeof(text), &len) ==
+         MPX_OK;
+}
+
 static void journey_revoked(void) {
   puts("The sign-in is revoked");
   sign_in();
@@ -1858,8 +1865,10 @@ static void journey_revoked(void) {
   press(MPX_BTN_ACCEPT);
   g_mark_ms = 1500u;
   eventually(played_on, "a title plays");
+  CHECK(stored(MPX_KV_MENU_KEY), "its libraries are remembered");
   server("{\"revoke\":true}");
   eventually(has_code, "a new code");
+  CHECK(!stored(MPX_KV_MENU_KEY), "nothing of that server is");
   CHECK(until(settled) <= PATIENCE_MS && says("no longer accepts"),
         "and it says why");
   approve();

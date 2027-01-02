@@ -43,7 +43,12 @@ static inline void mpx_console_set_link(MpxConsoleAppState *s,
   s->app.reach.waiting = link == MPX_CONSOLE_LINK_WAITING;
 }
 
+/* Nobody is signed in any more, or yet: what the menu listed was theirs. */
 static inline MpxStatus mpx_console_request_pin(MpxConsoleAppState *s) {
+  s->app.menu_changed = false;
+  if (s->hal->storage.delete_blob != NULL) {
+    (void)s->hal->storage.delete_blob(s->hal->storage.ctx, MPX_KV_MENU_KEY);
+  }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_QUEUE);
   MpxStatus st = mpx_plex_pin_request(&s->plex);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);

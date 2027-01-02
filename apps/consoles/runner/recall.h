@@ -71,15 +71,14 @@ static inline void mpx_console_remember_viewer(MpxConsoleAppState *s) {
   }
 }
 
-/* They signed out. */
+/* They signed out. The menu goes with the code that is asked for next. */
 static inline void mpx_console_forget_viewer(MpxConsoleAppState *s) {
   const MpxStorageHal *storage = &s->hal->storage;
   s->app.recent_count = 0u;
   s->app.library_count = 0u;
-  s->app.recents_changed = s->app.menu_changed = false;
+  s->app.recents_changed = false;
   if (storage->delete_blob != NULL) {
     (void)storage->delete_blob(storage->ctx, MPX_KV_RECENTS_KEY);
-    (void)storage->delete_blob(storage->ctx, MPX_KV_MENU_KEY);
   }
 }
 
