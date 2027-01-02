@@ -498,6 +498,10 @@ public final class AppModel {
         await applyRows(home, load: load, scope: scope, from: .lastTime)
         serverLibraries = servers.map { ServerLibraries(server: $0) }
         PictureStore.shared.drawAtOnce(for: .seconds(1))
+        #if os(tvOS)
+        // The system opens the sidebar for want of anything else with focus.
+        router.awaitFocus()
+        #endif
         phase = .ready
         watchServer()
         lookUpAccount(token: token)
