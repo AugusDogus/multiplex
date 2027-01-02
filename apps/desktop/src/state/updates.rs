@@ -10,6 +10,7 @@ use crate::{
     live::{Command, Flow, Installed, Update},
     net::{Account, Error},
     playback::PlaybackBackend,
+    reach::Reaching,
     servers::{Libraries, Server},
 };
 use mpx_protocol::MediaKind;
@@ -356,6 +357,12 @@ impl DesktopState {
                     self.forget_account();
                     self.sign_in = Some(SignIn::Welcome);
                 }
+                Update::Switched => {
+                    self.leave_account();
+                    self.holds_reaching = false;
+                    let first = Reaching::first(None, None);
+                    self.sign_in = Some(SignIn::Reaching(Box::new(first)));
+                }
                 Update::SignedOut(client) => {
                     // The next step is almost always another sign-in, so have its page ready. The
                     // emulator approves its own PINs, which would undo the sign-out.
@@ -499,7 +506,9 @@ impl DesktopState {
     /// not wanted any more.
     fn place(&mut self) -> Place {
         let panel = match std::mem::take(&mut self.panel) {
-            Panel::Servers | Panel::Downloads => Panel::Closed,
+            Panel::Servers | Panel::Profiles | Panel::ProfilePin { .. } | Panel::Downloads => {
+                Panel::Closed
+            }
             panel => panel,
         };
         Place {
@@ -525,6 +534,14 @@ impl DesktopState {
 
     /// Forgets whose library it was, and all of it.
     fn forget_account(&mut self) {
+        self.leave_account();
+        if !self.prefs.searches.is_empty() {
+            self.change_prefs(|prefs| prefs.searches.clear());
+        }
+    }
+
+    /// Takes the library of a profile off the screen.
+    fn leave_account(&mut self) {
         self.downloads = Downloads::default();
         self.gone = None;
         self.status.clear();
@@ -563,9 +580,6 @@ impl DesktopState {
         self.room = WatchTogetherState::empty("", &[]);
         self.art = Default::default();
         self.active_title = "Multiplex".into();
-        if !self.prefs.searches.is_empty() {
-            self.change_prefs(|prefs| prefs.searches.clear());
-        }
     }
 
     /// Closes a dialog whose answer is not coming.

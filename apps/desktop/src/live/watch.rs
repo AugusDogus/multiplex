@@ -80,7 +80,7 @@ impl Watch {
                     None
                 }
                 // Only the viewer does any of these.
-                Reached::SignedOut | Reached::Closed => None,
+                Reached::SignedOut | Reached::Switched(_) | Reached::Closed => None,
             };
         }
         if let Some(probe) = &self.probe {

@@ -1036,11 +1036,7 @@ impl Client {
         token: &str,
         wanted: Option<&str>,
     ) -> Result<(Session, LateServers)> {
-        let user = self.get(
-            self.base("https://clients.plex.tv"),
-            "/api/v2/user",
-            Some(token),
-        )?;
+        let user = self.account(token)?;
         let Resources(mut resources) = self.get(
             self.base("https://plex.tv"),
             "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
@@ -1147,6 +1143,106 @@ impl Client {
         session.places = session.open_places();
         session.kept = session.cache_folder();
         Ok((session, late))
+    }
+
+    fn account(&self, token: &str) -> Result<Account> {
+        self.get(
+            self.base("https://clients.plex.tv"),
+            "/api/v2/user",
+            Some(token),
+        )
+    }
+
+    /// Who is signed in, and the Plex Home profiles there are.
+    pub(crate) fn home(&self, token: &str) -> Result<(Account, Vec<Profile>)> {
+        Ok((self.account(token)?, self.home_users(token)?))
+    }
+
+    fn home_users<T: DeserializeOwned>(&self, token: &str) -> Result<Vec<T>> {
+        #[derive(Deserialize)]
+        #[serde(untagged, bound = "T: DeserializeOwned")]
+        enum Profiles<T> {
+            Home {
+                #[serde(deserialize_with = "lenient::rows")]
+                users: Vec<T>,
+            },
+            #[serde(deserialize_with = "lenient::rows")]
+            List(Vec<T>),
+        }
+        let (Profiles::Home { users } | Profiles::List(users)) = self.get(
+            self.base("https://plex.tv"),
+            "/api/v2/home/users",
+            Some(token),
+        )?;
+        Ok(users)
+    }
+
+    /// Signs in to another Plex Home profile, and gives its sign-in.
+    pub(crate) fn profile_token(
+        &self,
+        token: &str,
+        uuid: &str,
+        pin: Option<&str>,
+    ) -> Result<String> {
+        if uuid.is_empty()
+            || !uuid
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return Err(Error::Invalid("profile identifier".into()));
+        }
+        let mut path = format!("/api/v2/home/users/{uuid}/switch");
+        if let Some(pin) = pin {
+            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::ProfilePin);
+            }
+            path.push_str("?pin=");
+            path.push_str(pin);
+        }
+        #[derive(Deserialize)]
+        struct Login {
+            #[serde(rename = "authToken", alias = "authenticationToken")]
+            token: String,
+        }
+        let login = self
+            .request(
+                "POST",
+                self.base("https://plex.tv"),
+                &path,
+                Some(token),
+                None,
+            )?
+            .read_json::<Login>()
+            .map_err(|_| Error::Invalid("profile switch".into()))?;
+        if login.token.is_empty() {
+            return Err(Error::Invalid("profile token".into()));
+        }
+        Ok(login.token)
+    }
+
+    /// Carries no Plex token or client identifier.
+    pub(crate) fn public_image(&self, thumb: &str) -> Result<Vec<u8>> {
+        let url = match self.emulator.as_deref() {
+            Some(origin) => {
+                let base = Url::parse(origin).map_err(|_| Error::Media)?;
+                base.join(thumb)
+                    .ok()
+                    .filter(|url| url.origin() == base.origin())
+            }
+            None => Url::parse(thumb).ok().filter(|url| url.scheme() == "https"),
+        }
+        .ok_or(Error::Media)?;
+        let failed = || Error::Transport("artwork".into());
+        let response = self.agent.get(url.as_str()).call().map_err(|_| failed())?;
+        if !response.status().is_success() {
+            return Err(failed());
+        }
+        response
+            .into_body()
+            .with_config()
+            .limit(8 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| Error::Invalid("artwork".into()))
     }
 
     /// Probes a server's addresses at once and settles on one whose machine ID matches. Probes left
@@ -1540,84 +1636,18 @@ impl Session {
     }
 
     pub fn profiles(&self) -> Result<Vec<Profile>> {
-        self.home_users()
-    }
-
-    fn home_users<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
-        #[derive(Deserialize)]
-        #[serde(untagged, bound = "T: DeserializeOwned")]
-        enum Profiles<T> {
-            Home {
-                #[serde(deserialize_with = "lenient::rows")]
-                users: Vec<T>,
-            },
-            #[serde(deserialize_with = "lenient::rows")]
-            List(Vec<T>),
-        }
-        let (Profiles::Home { users } | Profiles::List(users)) = self.client.get(
-            self.client.base("https://plex.tv"),
-            "/api/v2/home/users",
-            Some(&self.account_token),
-        )?;
-        Ok(users)
+        self.client.home_users(&self.account_token)
     }
 
     pub fn switch_profile(&self, uuid: &str, pin: Option<&str>) -> Result<Self> {
-        self.client
-            .connect_with_token(&self.profile_token(uuid, pin)?)
-    }
-
-    /// Signs in to another Plex Home profile without waiting for every server.
-    pub(crate) fn connect_profile(
-        &self,
-        uuid: &str,
-        pin: Option<&str>,
-    ) -> Result<(Self, LateServers)> {
-        self.client.connect(&self.profile_token(uuid, pin)?, None)
-    }
-
-    fn profile_token(&self, uuid: &str, pin: Option<&str>) -> Result<String> {
-        if uuid.is_empty()
-            || !uuid
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-        {
-            return Err(Error::Invalid("profile identifier".into()));
-        }
-        let mut path = format!("/api/v2/home/users/{uuid}/switch");
-        if let Some(pin) = pin {
-            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(Error::ProfilePin);
-            }
-            path.push_str("?pin=");
-            path.push_str(pin);
-        }
-        #[derive(Deserialize)]
-        struct Login {
-            #[serde(rename = "authToken", alias = "authenticationToken")]
-            token: String,
-        }
-        let login = self
-            .client
-            .request(
-                "POST",
-                self.client.base("https://plex.tv"),
-                &path,
-                Some(&self.account_token),
-                None,
-            )?
-            .read_json::<Login>()
-            .map_err(|_| Error::Invalid("profile switch".into()))?;
-        if login.token.is_empty() {
-            return Err(Error::Invalid("profile token".into()));
-        }
-        Ok(login.token)
+        let token = self.client.profile_token(&self.account_token, uuid, pin)?;
+        self.client.connect_with_token(&token)
     }
 
     pub fn friends(&self) -> Result<Vec<User>> {
         std::thread::scope(|scope| {
             let community = scope.spawn(|| self.community_friends());
-            let home = scope.spawn(|| self.home_users::<HomeIdentity>());
+            let home = scope.spawn(|| self.client.home_users::<HomeIdentity>(&self.account_token));
             let xml = self.plex_friends();
             merge_friends(
                 xml,
@@ -2179,37 +2209,8 @@ impl Session {
     /// carries no Plex token or client identifier.
     pub(crate) fn fetch_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
         self.picture(&format!("public:{thumb}"), || {
-            self.request_public_image(thumb)
+            self.client.public_image(thumb)
         })
-    }
-
-    fn request_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
-        let url = match self.client.emulator.as_deref() {
-            Some(origin) => {
-                let base = Url::parse(origin).map_err(|_| Error::Media)?;
-                base.join(thumb)
-                    .ok()
-                    .filter(|url| url.origin() == base.origin())
-            }
-            None => Url::parse(thumb).ok().filter(|url| url.scheme() == "https"),
-        }
-        .ok_or(Error::Media)?;
-        let failed = || Error::Transport("artwork".into());
-        let response = self
-            .client
-            .agent
-            .get(url.as_str())
-            .call()
-            .map_err(|_| failed())?;
-        if !response.status().is_success() {
-            return Err(failed());
-        }
-        response
-            .into_body()
-            .with_config()
-            .limit(8 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|_| Error::Invalid("artwork".into()))
     }
 
     /// An item's raw Plex XML, saved to a private file that goes away with the handle. A link to

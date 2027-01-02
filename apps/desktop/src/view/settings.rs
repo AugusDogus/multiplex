@@ -359,9 +359,8 @@ fn tile(key: String, name: &str, active: bool, lead: El, detail: Option<&str>) -
         .children(active.then(|| icon(&ICON_CHECK, space::LG).color(c(p().text_primary))))
 }
 
-fn profile_tile(s: &DesktopState, profile: &crate::net::Profile) -> El {
-    let uuid = s.account.as_ref().and_then(|account| account.uuid.as_ref());
-    let active = uuid == Some(&profile.uuid);
+pub(super) fn profile_tile(s: &DesktopState, profile: &crate::net::Profile) -> El {
+    let active = s.current_profile() == Some(profile.uuid.as_str());
     let chosen = profile.clone();
     let face = face(s, &profile.title, profile.thumb.as_deref(), space::XL);
     tile(
@@ -372,7 +371,9 @@ fn profile_tile(s: &DesktopState, profile: &crate::net::Profile) -> El {
         profile.protected.then_some("PIN"),
     )
     .on_press(move |s: &mut DesktopState| {
-        if !active {
+        if active {
+            s.panel = Panel::Closed;
+        } else {
             s.switch_profile(chosen.clone())
         }
     })

@@ -187,6 +187,8 @@ pub(crate) enum Panel {
     Downloads,
     /// The account's servers, while the wanted one does not answer.
     Servers,
+    /// The account's Plex Home profiles, while its server does not answer.
+    Profiles,
     /// A protected Plex Home profile, waiting for its PIN.
     ProfilePin {
         profile: Profile,

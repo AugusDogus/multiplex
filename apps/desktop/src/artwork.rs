@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
-use crate::{catalog::Catalog, net::Session};
+use crate::{
+    catalog::Catalog,
+    net::{Client, Session},
+};
 use mpx_protocol::{ArtworkRef, LibraryShelf, MediaItem, MediaKind};
 use mpx_tokens::{Aspect, DARK, Rgba8, primitive};
 use rune::Pixels;
@@ -938,27 +941,35 @@ pub(crate) fn from_server(
 
 /// Loads a few images at a time. Failures keep their icon until they are asked for again.
 pub(crate) fn fetch(session: &Session, requests: &[ArtRequest]) -> ArtworkCache {
+    let server = |session: &Session, r: &ArtRequest| from_server(session, r.kind, r.slot, &r.path);
+    fetch_from(requests, |r| match &r.source {
+        ArtSource::Server => server(session, r),
+        ArtSource::Machine(machine) => {
+            let index = session.server_index(machine);
+            server(
+                &session.switched(index.ok_or(crate::net::Error::Discovery)?)?,
+                r,
+            )
+        }
+        ArtSource::Public => session.fetch_public_image(&r.path),
+    })
+}
+
+/// [`fetch`] while there is no server: what is on public image hosts.
+pub(crate) fn fetch_public(client: &Client, requests: &[ArtRequest]) -> ArtworkCache {
+    fetch_from(requests, |r| client.public_image(&r.path))
+}
+
+fn fetch_from(
+    requests: &[ArtRequest],
+    image: impl Fn(&ArtRequest) -> crate::net::Result<Vec<u8>> + Sync,
+) -> ArtworkCache {
+    let image = &image;
     let mut failed = HashMap::new();
     std::thread::scope(|scope| {
         let downloads: Vec<_> = requests
             .iter()
-            .map(|r| {
-                let download = scope.spawn(move || {
-                    let server = |session: &Session| from_server(session, r.kind, r.slot, &r.path);
-                    match &r.source {
-                        ArtSource::Server => server(session),
-                        ArtSource::Machine(machine) => server(
-                            &session.switched(
-                                session
-                                    .server_index(machine)
-                                    .ok_or(crate::net::Error::Discovery)?,
-                            )?,
-                        ),
-                        ArtSource::Public => session.fetch_public_image(&r.path),
-                    }
-                });
-                (r, download)
-            })
+            .map(|r| (r, scope.spawn(move || image(r))))
             .collect();
         for (request, download) in downloads {
             let stored = matches!(

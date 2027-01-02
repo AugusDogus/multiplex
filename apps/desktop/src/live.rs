@@ -3,7 +3,7 @@
 use crate::{
     artwork::take_staged,
     catalog::{Catalog, PlaybackDetails, PlaylistType},
-    downloads::{Control, DownloadError, Partial, Scope, posters},
+    downloads::{Control, DownloadError, Login, Partial, Scope, posters},
     in_window::{LivePlayer, Setting},
     net::{
         Client, Error, LateServers, PinnedSource, Result, Session, Tuned, VerifiedServerCandidate,
@@ -125,6 +125,27 @@ fn downloads(session: &Session, send: &Notify) {
     }
 }
 
+/// Where `token` was signed in last, with the downloads from there, which need no server.
+fn last_login(client: &Client, token: &str, send: &Notify) -> Option<Login> {
+    match Scope::cached(client.origin(), token) {
+        Ok(login) => {
+            let login = login?;
+            match login.scope.list() {
+                Ok(rows) => {
+                    let posters = posters(&rows);
+                    send(Update::Downloads(login.scope.clone(), rows, posters))
+                }
+                Err(e) => send(Update::Status(e.to_string())),
+            }
+            Some(login)
+        }
+        Err(e) => {
+            send(Update::Status(e.to_string()));
+            None
+        }
+    }
+}
+
 fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Notify) -> Result<()> {
     let persist_profile = token.is_none();
     let cached = if token.is_none() {
@@ -142,20 +163,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
     if client.credentials.is_some()
         && let Some(t) = &token
     {
-        match Scope::cached(client.origin(), t) {
-            Ok(Some(login)) => {
-                match login.scope.list() {
-                    Ok(rows) => {
-                        let posters = posters(&rows);
-                        send(Update::Downloads(login.scope.clone(), rows, posters))
-                    }
-                    Err(e) => send(Update::Status(e.to_string())),
-                }
-                remembered = Some(login);
-            }
-            Ok(None) => {}
-            Err(e) => send(Update::Status(e.to_string())),
-        }
+        remembered = last_login(&client, t, &send);
     }
     if let Some(cache) = client.cache().cloned() {
         thread::spawn(move || cache.tidy());
@@ -202,6 +210,7 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                     client.forget()?;
                     Ended::SignedOut
                 }
+                Reached::Switched(profile) => Ended::Switched(profile),
                 // Nothing was open before.
                 Reached::Same | Reached::Closed => Ended::Closed,
             }
@@ -218,6 +227,17 @@ fn run(client: Client, token: Option<String>, rx: &Receiver<Command>, send: Noti
                 send(Update::Refused);
                 token = None;
             }
+            Ended::Switched(profile) => {
+                if persist_profile {
+                    client.persist(&profile)?;
+                }
+                send(Update::Switched);
+                // It opens on the first server that answers, as from the account menu.
+                if client.credentials.is_some() {
+                    last_login(&client, &profile, &send);
+                }
+                token = Some(profile);
+            }
             Ended::Refused => return Err(Error::Status("the sign-in".into(), 401)),
         }
     }
@@ -230,6 +250,8 @@ enum Ended {
     SignedOut,
     /// plex.tv takes the sign-in no more.
     Refused,
+    /// Another Plex Home profile is signed in, with this, and no server of it opened.
+    Switched(String),
 }
 
 /// Does what the viewer asks of the library that is open.
@@ -300,6 +322,11 @@ fn serve(worker: &mut Worker, rx: &Receiver<Command>, send: &Notify) -> Ended {
                     rooms = Some((request.clone(), Instant::now()));
                 }
                 worker.obey(cmd);
+                if let Some(profile) = worker.switched.take() {
+                    worker.stop();
+                    worker.pause_download();
+                    return Ended::Switched(profile);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -412,6 +439,8 @@ struct Worker {
     /// then does a report from the end count a view.
     underway: bool,
     persist_profile: bool,
+    /// The sign-in of a profile that was chosen and has no server to open.
+    switched: Option<String>,
     syncing: Option<thread::JoinHandle<()>>,
     /// Tells the server the places it has not heard of, and answers whether any of them is settled.
     sending: Option<thread::JoinHandle<bool>>,
@@ -502,6 +531,7 @@ impl Worker {
             played: false,
             send,
             persist_profile,
+            switched: None,
             details: PlaybackDetails::default(),
             pending_switch: None,
             direct: None,
@@ -955,9 +985,17 @@ impl Worker {
                 });
             }
             Command::Profile(id, pin) => {
-                let (session, late) = self.session.connect_profile(&id, pin.as_deref())?;
-                self.install(session, true, None)?;
-                self.late = late;
+                let (client, token) = self.session.sign_in();
+                let token = client.profile_token(token, &id, pin.as_deref())?;
+                match client.connect(&token, None) {
+                    Ok((session, late)) => {
+                        self.install(session, true, None)?;
+                        self.late = late;
+                    }
+                    // The card says why, and leads back.
+                    Err(Error::Unreached(_)) => self.switched = Some(token),
+                    Err(error) => return Err(error),
+                }
             }
             // Home refreshes rooms on every visit, so a slow reply must not hold up playback.
             Command::Rooms(request) => {

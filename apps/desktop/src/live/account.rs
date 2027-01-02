@@ -1,14 +1,18 @@
 //! Opening the account: its server is waited for with the sign-in kept.
 use super::{Command, Update};
 use crate::{
+    artwork::{ArtSource, ArtworkCache},
     catalog::Catalog,
     downloads::Login,
-    net::{Client, Error, LateServers, Result, Session},
+    net::{Account, Client, Error, LateServers, Result, Session},
     reach::{Choice, Next, PATIENCE, Picked, Reaching, Unreached, Why, delay, identity_limit},
     state::SignIn,
 };
 use std::{
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Weak,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +27,8 @@ pub(super) enum Reached {
     /// A 401 from plex.tv. Nothing else gives the sign-in up, not even one from the server.
     Refused,
     SignedOut,
+    /// The viewer chose another Plex Home profile, whose sign-in this is.
+    Switched(String),
     /// The app is closing.
     Closed,
 }
@@ -291,6 +297,12 @@ impl Reacher {
         None
     }
 
+    /// Notes who plex.tv says is signed in.
+    fn signed_in(&mut self, account: Account) {
+        self.state.user.get_or_insert(account.name().to_owned());
+        self.state.profile = account.uuid;
+    }
+
     /// How it stands, if that is not what was said last.
     pub(super) fn news(&mut self) -> Option<Box<Reaching>> {
         (self.shown.as_ref() != Some(&self.state)).then(|| {
@@ -300,7 +312,16 @@ impl Reacher {
     }
 }
 
-/// Tries to open the account until it does.
+/// Asks on a thread of its own.
+fn aside<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(ask());
+    });
+    answer
+}
+
+/// Tries to open the account until it does, or the viewer goes to another profile.
 pub(super) fn reach(
     client: &Client,
     token: &str,
@@ -310,6 +331,10 @@ pub(super) fn reach(
 ) -> Reached {
     let mut reacher = Reacher::start(client, token, login);
     let mut held = false;
+    let mut pictures: Vec<(Weak<()>, Receiver<ArtworkCache>)> = vec![];
+    let mut switching: Option<Receiver<Result<String>>> = None;
+    // The profiles that the card offers, asked for once after each try until plex.tv lists them.
+    let (mut home, mut is_listed, mut asked) = (None, false, None);
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return Reached::Closed,
@@ -320,10 +345,57 @@ pub(super) fn reach(
                 reacher.drop_pick();
             }
             Ok(Command::OpenServer(id)) => reacher.pick(id),
+            Ok(Command::Profile(id, pin)) => {
+                send(Update::Status(String::new()));
+                let (client, token) = (client.clone(), token.to_owned());
+                let switch = move || client.profile_token(&token, &id, pin.as_deref());
+                switching = Some(aside(switch));
+            }
+            Ok(Command::Art(request, mut wanted)) => {
+                wanted.retain(|image| image.source == ArtSource::Public);
+                if !wanted.is_empty() {
+                    let client = client.clone();
+                    let fetch = move || crate::artwork::fetch_public(&client, &wanted);
+                    pictures.push((request, aside(fetch)));
+                }
+            }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
         }
+        pictures.retain(|(request, answer)| match answer.try_recv() {
+            Ok(art) => {
+                send(Update::Artwork(request.clone(), art));
+                false
+            }
+            Err(error) => error == TryRecvError::Empty,
+        });
+        match switching.as_ref().map(Receiver::try_recv) {
+            Some(Ok(Ok(token))) => return Reached::Switched(token),
+            Some(Ok(Err(error))) => {
+                switching = None;
+                send(Update::Failed(error));
+            }
+            Some(Err(_)) | None => {}
+        }
+        let held = held || switching.is_some();
         if let Some(reached) = reacher.poll(held, false, Instant::now()) {
             return reached;
+        }
+        if switching.is_some() {
+            reacher.state.next = Next::Trying;
+        }
+        if let Some(answer) = home.as_ref().and_then(|home| Receiver::try_recv(home).ok()) {
+            home = None;
+            if let Ok((account, profiles)) = answer {
+                is_listed = true;
+                reacher.signed_in(account);
+                send(Update::Profiles(profiles));
+            }
+        }
+        let is_due = reacher.state.has_card() && !reacher.state.is_plex_away();
+        if is_due && !is_listed && home.is_none() && asked != Some(reacher.tries) {
+            asked = Some(reacher.tries);
+            let (client, token) = (client.clone(), token.to_owned());
+            home = Some(aside(move || client.home(&token)));
         }
         if let Some(state) = reacher.news() {
             send(Update::SignIn(SignIn::Reaching(state)));
@@ -607,6 +679,74 @@ mod tests {
         assert!(!start.updates.try_iter().any(opened));
         start.commands.send(Command::HoldReaching(false))?;
         start.opens()?;
+        start.end()
+    }
+
+    /// A Plex Home of Augie, and of Guest, who has no server. Maya's PIN is wrong every time.
+    fn home(mut is_guest: bool) -> std::io::Result<String> {
+        use serde_json::json;
+        plex(move |method, path| {
+            let user = |id: &str, title: &str, protected: bool| json!({"id":title.len(),"uuid":id,"title":title,"protected":protected});
+            match (method, path) {
+                ("POST", "/api/v2/home/users/maya/switch") => return Some((401, json!({}))),
+                ("POST", "/api/v2/home/users/guest/switch") => is_guest = true,
+                ("POST", "/api/v2/home/users/augie/switch") => is_guest = false,
+                (_, "/api/v2/user") if is_guest => {
+                    return Some((200, user("guest", "Guest", false)));
+                }
+                (_, "/api/v2/resources") if is_guest => return Some((200, json!([]))),
+                (_, "/api/v2/home/users") => {
+                    let users = [
+                        user("augie", "Augie", false),
+                        user("guest", "Guest", false),
+                        user("maya", "Maya", true),
+                    ];
+                    return Some((200, json!({ "users": users })));
+                }
+                _ => return None,
+            }
+            Some((200, json!({"authToken":"switched"})))
+        })
+    }
+
+    #[test]
+    fn a_profile_without_a_server_leads_back_to_another_one() -> TestResult {
+        let start = Start::on(&home(true)?)?;
+        let card = start.until(|state| state.profile.is_some())?;
+        assert_eq!(card.failure.map(|f| f.why), Some(Why::NoServers));
+        assert_eq!(card.profile.as_deref(), Some("guest"));
+        assert_eq!(card.user.as_deref(), Some("Guest"));
+        // A wrong PIN is said, and neither signs out nor stops the tries.
+        let maya = Command::Profile("maya".into(), Some("9999".into()));
+        start.commands.send(maya)?;
+        loop {
+            match start.updates.recv_timeout(Duration::from_secs(9))? {
+                Update::Failed(Error::Status(_, 401)) => break,
+                Update::SignIn(SignIn::Reaching(_)) | Update::Status(_) => {}
+                Update::Profiles(profiles) => assert_eq!(profiles.len(), 3),
+                _ => return Err("the card was left".into()),
+            }
+        }
+        start.until(is_waiting)?;
+        let augie = Command::Profile("augie".into(), None);
+        start.commands.send(augie)?;
+        start.opens()?;
+        start.end()
+    }
+
+    #[test]
+    fn a_profile_without_a_server_is_not_passed_over_in_silence() -> TestResult {
+        let start = Start::on(&home(false)?)?;
+        start.opens()?;
+        let guest = Command::Profile("guest".into(), None);
+        start.commands.send(guest)?;
+        while !matches!(
+            start.updates.recv_timeout(Duration::from_secs(9))?,
+            Update::Switched
+        ) {}
+        let card = start.until(|state| state.profile.is_some())?;
+        assert_eq!(card.failure.map(|f| f.why), Some(Why::NoServers));
+        assert_eq!(card.profile.as_deref(), Some("guest"));
         start.end()
     }
 
