@@ -251,6 +251,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - iPhone, iPad and Apple TV: a show whose seasons could not be read says so, instead of looking like a show without any.
 - iPhone, iPad and Apple TV: a library that opens on a server that is slow to answer no longer says "This was stopped before it finished."
 - Apple TV: the page of offline downloads is no longer see-through, and its buttons can be read.
+- Apple TV: the selected button can be read when the app asks whether to sign out, to delete a playlist, or how to call a new one. It was white on white.
 - iPhone, iPad and Apple TV: the app opens with Home as it was last time, without waiting for Plex or your server, and reads it again behind that. Libraries, titles, seasons, collections and playlists you opened before are there too, also while the server is away. They are kept for each profile apart, and signing out removes them.
 - iPhone, iPad and Apple TV: pictures stay on the device, so they show at once and also without the server, and those that did not come are asked for again. On Apple TV, posters used to turn grey and stay so.
 - iPhone, iPad and Apple TV: when the server of a Watch Together room is stopped, everybody goes on together from where the picture stopped once it is back, without pressing anything. If somebody could watch on, or is there with one of Plex's own apps, the others join where the room is. A short stop is played through from what is loaded, and Apple TV no longer says "In sync" next to a picture that failed.
