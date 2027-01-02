@@ -1,7 +1,14 @@
 package gg.multiplex.android.ui.screens
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -12,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -54,6 +60,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,10 +68,16 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -84,12 +97,14 @@ import gg.multiplex.android.ui.ACCOUNT
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.primitives.TABLET_WIDTH
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.playback.PlaybackSetting
+import gg.multiplex.tokens.MultiplexTokens
 
 /** "Owned · Local", "Shared · Remote", "Shared · Relay". */
 fun connectionLabel(server: VerifiedServer): String = listOf(
@@ -167,15 +182,34 @@ internal sealed interface Drawer {
     }
 }
 
-/** The drawer's share of the window, and the least it takes of a low one: whatever it shows, it stays as tall. */
+/** The most the drawer takes: this share of the window, or this much of a low one. */
 private const val DRAWER_FRACTION = 0.5f
-private val LeastDrawer = 420.dp
+private val TallestDrawer = 420.dp
 
-/** The sheet of the drawer, always of one size. A keyboard moves it up. */
+/** The sheet of the drawer. A keyboard moves it up. */
 @Composable
-private fun DrawerSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    val height = maxOf(Multiplex.viewport.height * DRAWER_FRACTION, LeastDrawer)
-    MultiplexSheet(onDismiss) { Box(Modifier.imePadding().height(height)) { content() } }
+private fun DrawerSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) =
+    MultiplexSheet(onDismiss) { DrawerFrame(Modifier.imePadding(), content) }
+
+/**
+ * Opens as tall as the page in it needs. A page that needs more makes it grow, as far as it can, and
+ * it stays like that: nothing that opens or goes back in it makes it smaller while it is there.
+ */
+@Composable
+internal fun DrawerFrame(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val most = with(LocalDensity.current) { maxOf(Multiplex.viewport.height * DRAWER_FRACTION, TallestDrawer).roundToPx() }
+    var tallest by remember(most) { mutableIntStateOf(0) }
+    val height = remember(most) { Animatable(0, Int.VectorConverter) }
+    val grow: FiniteAnimationSpec<Int> = if (Multiplex.env.reducedMotion) snap() else tween(MultiplexTokens.Motion.SheetMs, easing = MultiplexTokens.Motion.Easing)
+    LaunchedEffect(tallest) { if (height.value == 0) height.snapTo(tallest) else height.animateTo(tallest, grow) }
+    Box(
+        modifier.clipToBounds().layout { page, room ->
+            val placed = page.measure(room.copy(minHeight = 0, maxHeight = minOf(most, room.maxHeight)))
+            // The first page is there at its full height at once.
+            val shown = if (height.value == 0) placed.height else minOf(height.value, room.maxHeight)
+            layout(placed.width, shown) { placed.place(0, 0) }
+        }.onSizeChanged { tallest = maxOf(tallest, it.height) },
+    ) { content() }
 }
 
 /**
@@ -193,7 +227,8 @@ internal fun YouSheet(open: Drawer, user: PlexUser?, home: Home?, viewModel: App
     DrawerSheet(onDismiss) {
         val back = { nav.drawer = open.up }
         BackHandler(enabled = open.up != null, onBack = back)
-        AnimatedContent(open, transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) }, label = "drawer") { shown ->
+        // The frame has the size, so the pages only fade.
+        AnimatedContent(open, transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)).using(null) }, label = "drawer") { shown ->
             when (shown) {
                 Drawer.Account -> AccountDrawer(
                     user,
@@ -232,43 +267,46 @@ internal fun ProfileSheet(current: String?, viewModel: AppViewModel, profiles: L
 internal fun SignOutSheet(profile: String?, viewModel: AppViewModel, onDismiss: () -> Unit) =
     DrawerSheet(onDismiss) { SignOutQuestion(profile, viewModel, onDismiss, viewModel::signOut) }
 
-internal const val SIGN_OUT_GOES = "Your recent searches, and the pages and pictures Multiplex remembers."
-internal const val SIGN_OUT_STAYS = "Everything on Plex and on your servers, and the settings of this device."
-
-/** What becomes of [downloads] titles, finished or not. They belong to the profile that wanted them, and nobody else sees them. */
-internal fun downloadsStay(downloads: Int): String? = when (downloads) {
+/** What becomes of [downloads] titles, finished or not, on this [device]. They belong to the profile that wanted them, and nobody else sees them. */
+internal fun downloadsStay(downloads: Int, device: String): String? = when (downloads) {
     0 -> null
-    1 -> "Your download. It is hidden until you sign back in."
-    else -> "Your $downloads downloads. They are hidden until you sign back in."
+    1 -> "Your download stays on this $device, hidden until you sign back in."
+    else -> "Your $downloads downloads stay on this $device, hidden until you sign back in."
 }
 
-/** Asks before signing out, and says what goes from this device and what does not. */
+/** What the viewer calls what they hold. Its whole screen tells: a tablet's window can be as narrow as a phone's. */
+@Composable
+private fun deviceWord(): String {
+    val context = LocalContext.current
+    val window = LocalConfiguration.current.smallestScreenWidthDp
+    val least = remember(context, window) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@remember window.toFloat()
+        val screen = context.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        minOf(screen.width(), screen.height()) / context.resources.displayMetrics.density
+    }
+    return if (least < TABLET_WIDTH.value) "phone" else "tablet"
+}
+
+/** Asks before signing out of [profile]. */
 @Composable
 private fun SignOutQuestion(profile: String?, viewModel: AppViewModel, onBack: () -> Unit, onSignOut: () -> Unit) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
-    val downloads = states.keys.count { it.profileUuid == profile }
-    SignOutQuestion(downloads, onBack, onSignOut)
+    SignOutQuestion(states.keys.count { it.profileUuid == profile }, onBack, onSignOut)
 }
 
+/** The buttons follow the title, away from the row at the bottom that led here, so that a second press there does not sign out. */
 @Composable
 internal fun SignOutQuestion(downloads: Int, onBack: () -> Unit, onSignOut: () -> Unit) {
     val spacing = Multiplex.spacing
     DrawerPage("$SIGN_OUT?", onBack) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = spacing.gutter, vertical = spacing.half), Arrangement.spacedBy(spacing.gutter)) {
-            SignOutNote("What Goes", listOf(SIGN_OUT_GOES))
-            SignOutNote("What Stays", listOfNotNull(downloadsStay(downloads), SIGN_OUT_STAYS))
-        }
-        Row(Modifier.padding(spacing.gutter), Arrangement.spacedBy(spacing.half)) {
-            OutlinedButton(onClick = onBack, Modifier.weight(1f)) { Text("Cancel") }
-            Button(onClick = onSignOut, Modifier.weight(1f)) { Text(SIGN_OUT) }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = spacing.gutter).padding(top = spacing.half, bottom = spacing.gutter), Arrangement.spacedBy(spacing.gutter)) {
+            downloadsStay(downloads, deviceWord())?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary) }
+            Row(horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+                OutlinedButton(onClick = onBack, Modifier.weight(1f)) { Text("Cancel") }
+                Button(onClick = onSignOut, Modifier.weight(1f)) { Text(SIGN_OUT) }
+            }
         }
     }
-}
-
-@Composable
-private fun SignOutNote(title: String, lines: List<String>) = Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
-    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary)
-    lines.forEach { Text(it, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary) }
 }
 
 /** The drawer itself. [server] is the open one, when there is another to choose. */
@@ -277,9 +315,8 @@ internal fun AccountDrawer(user: PlexUser?, profiles: Int, server: String?, onOp
     val spacing = Multiplex.spacing
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
-    // Sign Out stands at the bottom, apart from what is pressed more often.
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter), Arrangement.SpaceBetween) {
-        Column(Modifier.padding(bottom = spacing.half + spacing.quarter), Arrangement.spacedBy(spacing.gutter)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter), Arrangement.spacedBy(spacing.half + spacing.quarter)) {
+        Column(verticalArrangement = Arrangement.spacedBy(spacing.gutter)) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(spacing.half + spacing.quarter), Alignment.CenterVertically) {
                 Avatar(user?.title.orEmpty(), user?.thumb, AccountPhoto)
                 Column(Modifier.weight(1f)) {
@@ -322,7 +359,7 @@ private fun GroupRow(label: String, icon: ImageVector, value: String?, onClick: 
     if (!isLast) HorizontalDivider(color = palette.surface4)
 }
 
-/** One of the drawer's lists, under its name and the way back. What is longer than the drawer scrolls. */
+/** One of the drawer's lists, under its name and the way back. What is longer than the drawer can be scrolls. */
 @Composable
 internal fun DrawerList(title: String, onBack: () -> Unit, rows: @Composable () -> Unit) = DrawerPage(title, onBack) {
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = Multiplex.spacing.half)) { rows() }
@@ -331,7 +368,7 @@ internal fun DrawerList(title: String, onBack: () -> Unit, rows: @Composable () 
 @Composable
 private fun DrawerPage(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val spacing = Multiplex.spacing
-    Column(Modifier.fillMaxSize()) {
+    Column {
         Row(Modifier.padding(start = (spacing.gutter - (MenuTarget - BackGlyph) / 2).coerceAtLeast(0.dp), end = spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", Modifier.size(BackGlyph)) }
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
