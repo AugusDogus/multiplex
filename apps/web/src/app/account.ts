@@ -4,7 +4,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
 import type { ListedServer, VerifiedServer } from "../client/discovery";
-import { PinExpired } from "../client/errors";
+import { HomePinRejected, PinExpired } from "../client/errors";
+import type { HomeUser } from "../client/home";
 import type { WebClient } from "../client/index";
 import { Problem } from "../client/problem";
 import { currentRoute, write } from "./addressBar";
@@ -111,8 +112,7 @@ export function useAccount(page: Page, notices: Notices) {
       },
       reopen: async (id, tries, signal) => {
         const opened = openedServer(id);
-        if (opened === undefined)
-          return { kind: "Failed", failure: { why: "Server", servers: [] } };
+        if (opened === undefined) return { kind: "Failed", failure: { why: "Server" } };
         const { client, session } = opened.ready;
         const { token } = session;
         const outcome = await reopenServer(client, token, opened.server, { tries, signal });
@@ -436,6 +436,36 @@ export function useAccount(page: Page, notices: Notices) {
     void comeBack(pending);
   }, []);
 
+  /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
+  function openProfile(client: WebClient, token: string) {
+    leave();
+    Storage.saveServer(null);
+    Storage.saveRemembered(null);
+    Storage.clearCachedCatalog();
+    write(Route.home, "replace");
+    notices.clear();
+    setMissing(null);
+    connect(client, token, "Fresh");
+  }
+
+  /** Opens another profile, or resolves to why Plex refused, unless that `isOver` by then. */
+  async function switchProfile(
+    client: WebClient,
+    token: string,
+    user: HomeUser,
+    pin?: string,
+    isOver: () => boolean = () => false,
+  ) {
+    const result = await runResult(client.home.switchUser({ token }, user, pin));
+    if (isOver()) return undefined;
+    if (Result.isFailure(result))
+      return result.failure instanceof HomePinRejected
+        ? Problem.of(result.failure)
+        : Problem.of(result.failure, { before: "The profile did not change." });
+    openProfile(client, result.success);
+    return undefined;
+  }
+
   /** The tries to get to Home's server, whoever makes them. */
   const tries = () => {
     const home = latest.current?.catalog.server.machineIdentifier;
@@ -491,17 +521,8 @@ export function useAccount(page: Page, notices: Notices) {
       if (now !== wanted.current) connect(client, token, "Fresh");
     },
 
-    /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
-    openProfile: (client: WebClient, token: string) => {
-      leave();
-      Storage.saveServer(null);
-      Storage.saveRemembered(null);
-      Storage.clearCachedCatalog();
-      write(Route.home, "replace");
-      notices.clear();
-      setMissing(null);
-      connect(client, token, "Fresh");
-    },
+    openProfile,
+    switchProfile,
 
     /** Changes what is known of the owner's server, whether it is Home's or was visited. */
     changeCatalog: (owner: Owner, update: (catalog: Catalog) => Catalog) =>
@@ -531,7 +552,7 @@ export function useAccount(page: Page, notices: Notices) {
     reachActions: (client: WebClient, token: string): ReachActions => ({
       onTryAgain: () => tries()?.again(),
       onChoosing: (choosing) => {
-        // Whoever closes the list no longer waits for the server they picked from it.
+        // Whoever closes the list no longer waits for what they picked from it.
         if (!choosing) page.begin();
         tries()?.hold(choosing);
       },
@@ -549,6 +570,12 @@ export function useAccount(page: Page, notices: Notices) {
         if (outcome.kind === "Rejected") reject();
         else show(token, outcome.value);
         return true;
+      },
+      onSwitchProfile: (user, pin) => {
+        const turn = page.begin();
+        // The viewer has left the list, or signed out.
+        const isOver = () => turn.isOver() || Storage.session()?.token !== token;
+        return switchProfile(client, token, user, pin, isOver);
       },
     }),
   };

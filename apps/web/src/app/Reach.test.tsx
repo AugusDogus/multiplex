@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Unreached } from "./openAccount";
 import { otherServer, ReachBanner, ReachPage, ReachWords } from "./Reach";
@@ -9,6 +10,7 @@ const actions = {
   onTryAgain: () => {},
   onOpenServer: () => Promise.resolve(true),
   onChoosing: () => {},
+  onSwitchProfile: () => Promise.resolve(undefined),
 };
 const waiting = { user: "Augie", server: "Haus" };
 const servers = [
@@ -23,6 +25,8 @@ const failed = (why: Unreached["why"], waitMs?: number): Reaching<Unreached> => 
 const page = (state: Reaching<Unreached>) =>
   renderToStaticMarkup(
     <ReachPage
+      client={fromPartial({})}
+      token=""
       state={state}
       waiting={waiting}
       shell={<p>The app</p>}
@@ -61,6 +65,15 @@ describe("the page of a server that does not answer", () => {
     expect(page(failed("Server"))).toContain("Open Cabin");
     const alone = { ...failed("Server"), failure: { why: "Server" as const, servers: [] } };
     expect(otherServer(alone)).toBeUndefined();
+  });
+
+  test("Choose Server is there until plex.tv has said that there is no server", () => {
+    const none = { ...failed("NoServers"), failure: { why: "NoServers" as const, servers: [] } };
+    expect(page(none)).not.toContain("Choose Server");
+    expect(banner(none)).not.toContain("Choose Server");
+    const unsaid = { ...failed("Plex"), failure: { why: "Plex" as const } };
+    expect(page(unsaid)).toContain("Choose Server");
+    expect(banner(unsaid)).toContain("Choose Server");
   });
 
   test("every reason has words", () => {

@@ -1,6 +1,9 @@
-import { Command, LogOut, RotateCw, Server } from "lucide-react";
+import { Result } from "effect";
+import { Command, LogOut, RotateCw, Server, Users } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { ServerChoice } from "../client/errors";
+import type { HomeUser } from "../client/home";
+import type { WebClient } from "../client/index";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -15,7 +18,9 @@ import { cn } from "../lib/utils";
 import { Spinner } from "./Loading";
 import { PageTitle } from "./PageTitle";
 import type { Unreached } from "./openAccount";
+import { ProfileRows, type SwitchProfile } from "./Profiles";
 import type { Reaching } from "./reconnect";
+import { runResult } from "./run";
 import type { Lack } from "./serverWatch";
 
 /** Whose sign-in is waiting and for which server, as far as this browser remembers. */
@@ -65,7 +70,7 @@ export const ReachWords = {
 
 /** Another of the viewer's servers that answers, to offer in place of the one that does not. */
 export const otherServer = (state: Reaching<Unreached>): ServerChoice | undefined =>
-  state.failure?.servers.find(
+  state.failure?.servers?.find(
     (s) => s.reachable && s.machineIdentifier !== state.failure?.server?.machineIdentifier,
   );
 
@@ -96,6 +101,7 @@ export type ReachActions = {
   readonly onTryAgain: () => void;
   /** Opens another server; false when that one does not answer either. */
   readonly onOpenServer: (server: ServerChoice) => Promise<boolean>;
+  readonly onSwitchProfile: SwitchProfile;
   /** While the viewer chooses, nothing may move away under them. */
   readonly onChoosing: (choosing: boolean) => void;
 };
@@ -104,6 +110,9 @@ type Choosing =
   | { readonly kind: "Closed" }
   | { readonly kind: "Open"; readonly failed?: string | undefined }
   | { readonly kind: "Opening"; readonly server: ServerChoice };
+
+const rowClass =
+  "bg-card/60 hover:bg-accent/20 focus-visible:ring-ring flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm outline-none focus-visible:ring-2 disabled:pointer-events-none";
 
 /** What a banner offers: a page of a server that was only visited does not choose Home's. */
 type BannerActions =
@@ -153,7 +162,7 @@ function useServerChoice(state: Reaching<Unreached>, actions: ReachActions) {
                     type="button"
                     disabled={choosing.kind === "Opening"}
                     onClick={() => void open(server)}
-                    className="bg-card/60 hover:bg-accent/20 focus-visible:ring-ring flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-sm outline-none focus-visible:ring-2 disabled:pointer-events-none"
+                    className={rowClass}
                   >
                     <Server aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
                     <span className="min-w-0 flex-1">
@@ -177,6 +186,76 @@ function useServerChoice(state: Reaching<Unreached>, actions: ReachActions) {
     </Dialog>
   );
   return { dialog, open, choose: () => show({ kind: "Open" }) };
+}
+
+type Profiles = { readonly users: readonly HomeUser[]; readonly currentId: number };
+
+/**
+ * The profiles to switch to, and which one is signed in. plex.tv is asked once the card shows, and
+ * again with each failed try until it has said.
+ */
+function useProfiles(client: WebClient, token: string, state: Reaching<Unreached>) {
+  const [profiles, setProfiles] = useState<Profiles>();
+  const { failure } = state;
+  // A failure without the account's servers is plex.tv's own.
+  const isPlexThere = failure === undefined ? state.slow : failure.servers !== undefined;
+  const asks = isPlexThere && profiles === undefined;
+  useEffect(() => {
+    if (!asks) return;
+    let cancelled = false;
+    void Promise.all([
+      runResult(client.home.users({ token })),
+      runResult(client.signIn(token)),
+    ]).then(([home, session]) => {
+      if (cancelled || Result.isFailure(home) || Result.isFailure(session)) return;
+      setProfiles({
+        users: home.success.kind === "Home" ? home.success.users : [],
+        currentId: session.success.user.id,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, token, asks, failure]);
+  return {
+    profiles,
+    canSwitch: isPlexThere && profiles !== undefined && profiles.users.length > 1,
+  };
+}
+
+/** Switch Profile, with the list that the account menu has. */
+function useProfileChoice(
+  client: WebClient,
+  token: string,
+  state: Reaching<Unreached>,
+  actions: ReachActions,
+) {
+  const [isOpen, setIsOpen] = useState(false);
+  const { profiles, canSwitch } = useProfiles(client, token, state);
+  function show(open: boolean) {
+    setIsOpen(open);
+    actions.onChoosing(open);
+  }
+  const dialog = (
+    <Dialog open={isOpen} onOpenChange={show}>
+      <DialogPopup className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Switch Profile</DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <ul className="flex flex-col gap-2">
+            <ProfileRows
+              users={profiles?.users ?? []}
+              currentId={profiles?.currentId}
+              className={rowClass}
+              onSwitch={actions.onSwitchProfile}
+            />
+          </ul>
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+  return { dialog, choose: canSwitch ? () => show(true) : undefined };
 }
 
 function TryAgain(props: { readonly state: Reaching<Unreached>; readonly onTryAgain: () => void }) {
@@ -207,10 +286,13 @@ function Ways(props: {
           <span className="truncate">Open {offer.name}</span>
         </Button>
       )}
-      <Button type="button" variant="outline" onClick={props.onChoose}>
-        <Server aria-hidden="true" className="size-4" />
-        Choose Server
-      </Button>
+      {/* plex.tv has said that there is none. */}
+      {props.state.failure?.servers?.length === 0 ? null : (
+        <Button type="button" variant="outline" onClick={props.onChoose}>
+          <Server aria-hidden="true" className="size-4" />
+          Choose Server
+        </Button>
+      )}
       {props.children}
     </>
   );
@@ -219,6 +301,8 @@ function Ways(props: {
 /** Signed in, but nothing to show yet: the page as a skeleton, then why it does not come. */
 export function ReachPage(
   props: ReachActions & {
+    readonly client: WebClient;
+    readonly token: string;
     readonly state: Reaching<Unreached>;
     readonly waiting: Waiting;
     /** The app around a skeleton, for as long as there is nothing to say. */
@@ -228,6 +312,7 @@ export function ReachPage(
 ) {
   const { state, waiting } = props;
   const { dialog, open, choose } = useServerChoice(state, props);
+  const profiles = useProfileChoice(props.client, props.token, state, props);
   if (state.failure === undefined && !state.slow) return props.shell;
   const offer = otherServer(state);
   return (
@@ -262,6 +347,12 @@ export function ReachPage(
             onChoose={choose}
             onTryAgain={props.onTryAgain}
           >
+            {profiles.choose === undefined ? null : (
+              <Button type="button" variant="outline" onClick={profiles.choose}>
+                <Users aria-hidden="true" className="size-4" />
+                Switch Profile
+              </Button>
+            )}
             <Button type="button" variant="ghost" onClick={props.onSignOut}>
               <LogOut aria-hidden="true" className="size-4" />
               Sign Out
@@ -270,13 +361,14 @@ export function ReachPage(
         </div>
       </section>
       {dialog}
+      {profiles.dialog}
     </main>
   );
 }
 
 /**
  * Over whatever page is open, or in the middle of it when the page has nothing to show. Signing out
- * is in the account menu.
+ * and other profiles are in the account menu.
  */
 export function ReachBanner(props: {
   readonly state: Reaching<Unreached>;

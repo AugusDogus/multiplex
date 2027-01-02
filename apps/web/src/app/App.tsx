@@ -43,6 +43,10 @@ export function App() {
     const waiting = waitingFor(remembered);
     return (
       <ReachPage
+        // Another profile starts with nothing open.
+        key={token}
+        client={client}
+        token={token}
         state={screen.state}
         waiting={waiting}
         shell={
