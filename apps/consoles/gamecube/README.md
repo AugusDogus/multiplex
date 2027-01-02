@@ -26,7 +26,7 @@ A confirms, B goes back, Y opens the options, Start plays and pauses, and L and 
 | --------- | -------------------------------------------------------------------------------------------- |
 | Picture   | 640x480, 480i or 480p, with 7.5% kept free at each edge                                      |
 | Memory    | 24 MiB (MEM1)                                                                                |
-| Toolchain | devkitPPC and libogc2, with Mbed TLS 3.6.3 and FFmpeg 7.1.1                                  |
+| Toolchain | devkitPPC and libogc 3.1.0, with Mbed TLS 3.6.3 and FFmpeg 7.1.1                             |
 | Network   | `libbba`, with DHCP                                                                          |
 | Sign-in   | Memory card in Slot A. Without one it lasts until power-off                                  |
 | Emulator  | Dolphin 2609, with its built-in adapter or a TAP interface (`scripts/launch-dolphin-tap.sh`) |
