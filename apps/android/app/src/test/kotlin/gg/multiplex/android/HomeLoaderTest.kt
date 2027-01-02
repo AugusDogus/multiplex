@@ -116,6 +116,18 @@ class HomeLoaderTest {
     }
 
     @Test
+    fun `a watch change during a slow load is not undone by the older answer`() {
+        waiting[PINS] = setOf("the rest")
+        var changes = 0
+        val parts = parts(load { changes++ })
+        assertNull("it is from before the change", parts.continueWatching)
+        requests += "the rest"
+        val rest = runBlocking { withTimeout(5_000) { parts.rest?.await() } }
+        assertEquals(listOf("7"), rest?.continueWatching?.valueOrNull()?.map { it.ratingKey })
+        assertEquals("asked again", 2, requests.count { it == RESUME })
+    }
+
+    @Test
     fun `Home waits for its first row, however long that takes`() {
         bodies[RESUME] = """{"MediaContainer":{}}"""
         waiting[HUBS] = setOf("the rest")

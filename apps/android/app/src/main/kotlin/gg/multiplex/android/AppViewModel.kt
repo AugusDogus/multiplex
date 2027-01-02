@@ -1022,7 +1022,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         unreachable = missing
         parts.rooms?.valueOrNull()?.let { showRooms(it) }
-        if (before == null) catalog.clear()
+        if (before == null) {
+            catalog.clear()
+            // Another profile may not have the channels of this one.
+            guides.clear()
+        }
         if (before == null || _watchlist.value !is Remote.Loaded) loadWatchlist(session)
         if (before == null) _pinnedLibraries.value = PinnedLibraries.None
         // The titles of the Watchlist are looked up apart, and stay until they are again.
@@ -2104,7 +2108,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val step = progress.step(sample)
         progress = step.tracker
         if (step.reports.isEmpty()) return
-        val server = playbackServer
+        // With the sign-in of whoever watched, which is gone from [Servers] once they leave.
+        val server = playbackServer?.let(graph.servers::current)
         // Reports outlive the activity. Preserve order across seeks, stops and profile changes.
         graph.appScope.launch(Dispatchers.Main.immediate) {
             reporting.withLock {

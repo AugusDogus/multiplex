@@ -11,6 +11,13 @@ import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.reach.ServerLoss
 import gg.multiplex.core.reach.Servers
 import java.io.File
+import gg.multiplex.core.media.TimelineState
+import gg.multiplex.core.net.PlexResult
+import gg.multiplex.core.offline.DownloadKey
+import gg.multiplex.core.playback.ProgressReport
+import gg.multiplex.core.playback.ViewingReporter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -132,6 +139,29 @@ class KeptAnswersTest {
             // Of an account that does not have it any more.
             servers.open("ben", emptyList())
             assertTrue(client.metadata(moved, "7").errorOrNull() is PlexError.Network)
+        }
+    }
+
+    @Test
+    fun `nothing that one profile asked for goes out with the sign-in of the next`() = runTest {
+        MockWebServer().use { pms ->
+            pms.start()
+            val servers = Servers()
+            val client = LibraryClient(PlexHttp(OkHttpClient(), ClientIdentity("device")), servers, answers())
+            servers.open("anna", listOf(pms.haus(token = "")))
+            val waits = async { client.scrobble(pms.haus(token = ""), "7") }
+            runCurrent()
+            servers.open("ben", listOf(pms.haus(token = "t2")))
+            assertTrue("$waits", waits.await().errorOrNull() is PlexError.Network)
+            assertEquals(0, pms.requestCount)
+
+            val report = ProgressReport("7", TimelineState.Stopped, 60_000, 600_000)
+            val key = DownloadKey("anna", "haus", "7")
+            pms.enqueue(MockResponse.Builder().code(200).build())
+            assertTrue(ViewingReporter(client).send(pms.haus(), key, report) is PlexResult.Ok)
+            assertEquals("t1", pms.takeRequest().headers["X-Plex-Token"])
+            assertTrue("it stays on this device", ViewingReporter(client).send(pms.haus(token = ""), key, report) is PlexResult.Err)
+            assertEquals(1, pms.requestCount)
         }
     }
 }

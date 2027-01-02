@@ -24,6 +24,8 @@ class ViewingReporter(private val library: LibraryClient) {
     fun owes(key: DownloadKey, report: ProgressReport): Boolean = report.watched && heard != Heard.Counted(key)
 
     suspend fun send(server: VerifiedServer, key: DownloadKey, report: ProgressReport): PlexResult<Unit> {
+        // It can have waited until after a change of profile.
+        val library = library.of(key.profileUuid)
         val place = report.placeMs
         if (report.watched && heard != Heard.Underway(key) && heard != Heard.Counted(key) && place != null) {
             val before = library.timeline(server, key.ratingKey, TimelineState.Playing, place, report.durationMs)

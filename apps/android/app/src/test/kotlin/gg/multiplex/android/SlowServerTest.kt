@@ -29,6 +29,7 @@ import com.sun.net.httpserver.HttpServer
 import gg.multiplex.android.playback.PlaybackService
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.theme.MultiplexTheme
+import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discovery.VerifiedServer
@@ -42,6 +43,8 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -53,6 +56,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 private const val WAIT_MS = 10_000L
+private const val BEN = """{"id":2,"uuid":"ben","username":"ben","title":"Ben"}"""
 
 /** The app opens on the last Home while its server keeps it waiting. What is said of that lies over the page, which does not move. */
 @OptIn(ExperimentalTestApi::class)
@@ -64,6 +68,9 @@ class SlowServerTest {
 
     /** Everything waits for this. */
     private val answers = CountDownLatch(1)
+
+    /** Ben's own question about Live TV, as opposed to what Anna was told. */
+    private val bensTuner = CountDownLatch(1)
     private val threads = Executors.newCachedThreadPool()
     private val rows = (1..9).joinToString(",") { row ->
         val films = (1..3).joinToString(",") { """{"ratingKey":"$row$it","key":"/library/metadata/$row$it","type":"movie","title":"Film $row-$it"}""" }
@@ -75,9 +82,16 @@ class SlowServerTest {
         executor = threads
         createContext("/") { exchange ->
             answers.await()
-            val body = when (exchange.requestURI.path) {
-                "/api/v2/user" -> """{"id":1,"uuid":"anna","username":"anna","title":"Anna"}"""
-                "/api/v2/resources" -> """[{"name":"Den","product":"Plex Media Server","provides":"server","clientIdentifier":"den","owned":true,"accessToken":"den-token","connections":[{"protocol":"http","address":"127.0.0.1","port":${address.port},"uri":"$origin","local":true,"relay":false}]}]"""
+            val path = exchange.requestURI.path
+            val isBen = exchange.requestHeaders.getFirst("X-Plex-Token").orEmpty().startsWith("ben")
+            if (isBen && path == "/livetv/dvrs") bensTuner.countDown()
+            val body = when (path) {
+                "/api/v2/user" -> if (isBen) BEN else """{"id":1,"uuid":"anna","username":"anna","title":"Anna"}"""
+                "/api/v2/home/users/ben/switch" -> BEN.replace("{", """{"authToken":"ben-token",""")
+                // Ben may not use the tuner.
+                "/livetv/dvrs" -> """{"MediaContainer":{"Dvr":[{"key":"1","lineup":"l","epgIdentifier":"epg"}]}}""".takeUnless { isBen }
+                "/livetv/epg/channels" -> """{"MediaContainer":{"Channel":[{"key":"c1","title":"One"}]}}"""
+                "/api/v2/resources" -> """[{"name":"Den","product":"Plex Media Server","provides":"server","clientIdentifier":"den","owned":true,"accessToken":"${if (isBen) "ben" else "anna"}-den","connections":[{"protocol":"http","address":"127.0.0.1","port":${address.port},"uri":"$origin","local":true,"relay":false}]}]"""
                 "/identity" -> """{"MediaContainer":{"machineIdentifier":"den"}}"""
                 "/library/sections" -> sections
                 "/hubs" -> hubs
@@ -164,6 +178,22 @@ class SlowServerTest {
         answers.countDown()
         await { !isShown(TITLE) }
         assertEquals("as it goes, even from the very end", last, boundsOf("Film 9-1"))
+    }
+
+    @Test
+    fun `a profile that may not watch Live TV gets none from the one before it`() {
+        open()
+        answers.countDown()
+        val model = checkNotNull(model)
+        fun home() = (model.phase.value as? Phase.Ready)?.home
+        await { home()?.liveTv != null }
+        assertTrue(model.hasLiveTv.value)
+        model.switchProfile(HomeUser(2, "ben", "Ben"), null)
+        await { home()?.session?.user?.uuid == "ben" }
+        await { bensTuner.count == 0L }
+        compose.waitForIdle()
+        assertNull(home()?.liveTv)
+        assertFalse(model.hasLiveTv.value)
     }
 
     @Test
