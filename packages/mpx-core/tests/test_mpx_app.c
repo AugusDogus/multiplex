@@ -3771,7 +3771,7 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
                                      : "Between");
       len += (size_t)snprintf(
           text + len, cap - len,
-          "%s{\"key\":\"/library/sections/%c/all?genre=%u\",\"type\":\"genre\","
+          "%s{\"key\":\"/library/sections/%c/all?genre=%u\",\"type\":\"directory\","
           "\"title\":\"%s\",\"thumb\":\"/c/%u\"}",
           i > begin ? "," : "", path[18], i + 1u, name, i);
     }

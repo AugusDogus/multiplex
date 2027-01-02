@@ -129,6 +129,9 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
   char type[16];
   read_text(xml, obj, "type", type, sizeof(type));
   MpxCatalogItem item = {.type = type[0] ? type_of(type) : assume};
+  /* A server calls its categories directories, and the values of a filter genres. */
+  if (assume == MPX_ITEM_CATEGORY && !strcmp(type, "directory"))
+    item.type = MPX_ITEM_CATEGORY;
   if (is_photo(item.type)) {
     /* A server may call an album a photo too, but only an album has children.
      * There is nowhere to show either among anything else. */

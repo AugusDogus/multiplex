@@ -414,6 +414,10 @@ static void tour(Tour *t) {
     shoot(t, "season");
   }
   expect(t, menu_to(t, MPX_SCREEN_SEARCH, 0u), "the menu opens Search");
+  settle(t);
+  expect(t, s->app.browse_count > 0u && s->app.browse[0].list.total > 0u,
+         "Search has categories before anything is typed");
+  shoot(t, "search-before-typing");
   /* "o" then "r", typed on the drawn keyboard. */
   press(t, MPX_BTN_RIGHT);
   press(t, MPX_BTN_RIGHT);

@@ -258,7 +258,7 @@ export function browseValues(sectionKey: string, name: string, entries: readonly
       return used.map(({ id, tag, first }) => ({
         key: `${all}?genre=${id}`,
         title: tag,
-        type: "genre",
+        type: "directory",
         thumb: `/library/metadata/${first.ratingKey}/thumb/1700000000`,
       }));
     case "year":
