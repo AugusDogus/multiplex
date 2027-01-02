@@ -27,10 +27,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -69,10 +71,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.times
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -395,8 +401,21 @@ private fun CategoryTiles(source: LibrarySource.OnServer, categories: List<Libra
 internal const val FADE_FROM = 0.3f
 internal const val FADE_ALPHA = 0.8f
 
+/** [size], or as much smaller as it takes for no word to go on in the next line. */
+private data class WholeWords(val size: TextUnit) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        fun breaksWord(scale: Float): Boolean {
+            val lines = performLayout(constraints, text, scale * size)
+            return (1 until lines.lineCount).any { line -> lines.getLineStart(line).let { text[it - 1].isLetter() && text[it].isLetter() } }
+        }
+        return (WHOLE_WORD_SCALES.firstOrNull { !breaksWord(it) } ?: WHOLE_WORD_SCALES.last()) * size
+    }
+}
+
+private val WHOLE_WORD_SCALES = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f)
+
 @Composable
-private fun BrowseTile(category: LibraryCategory, modifier: Modifier, onClick: () -> Unit) {
+internal fun BrowseTile(category: LibraryCategory, modifier: Modifier, onClick: () -> Unit) {
     val dark = Multiplex.darkPalette
     val aspect = MultiplexTokens.Primitive.TileStill
     val width = Multiplex.viewport.width / categoryColumns()
@@ -404,7 +423,7 @@ private fun BrowseTile(category: LibraryCategory, modifier: Modifier, onClick: (
     Box(modifier.clip(Multiplex.tileShape).background(Multiplex.palette.surface3).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.BottomStart) {
         MultiplexArtwork(url, aspect, contentDescription = null, modifier = Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(FADE_FROM to dark.canvas.copy(alpha = 0f), 1f to dark.canvas.copy(alpha = FADE_ALPHA))))
-        Text(category.title, Modifier.padding(Multiplex.spacing.half), style = MaterialTheme.typography.titleMedium, color = dark.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(category.title, Modifier.padding(Multiplex.spacing.half), style = MaterialTheme.typography.titleMedium, color = dark.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis, autoSize = WholeWords(MaterialTheme.typography.titleMedium.fontSize))
     }
 }
 
