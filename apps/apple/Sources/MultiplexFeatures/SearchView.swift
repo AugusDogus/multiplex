@@ -9,6 +9,8 @@ import SwiftUI
 struct SearchView: View {
     @State private var query = ""
     @State private var state = SearchState.idle
+    /// An iPad's sidebar takes some of the screen.
+    @State private var pageWidth: CGFloat = 0
     @FocusState private var isTyping: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -65,6 +67,7 @@ struct SearchView: View {
                 }
             }
             .padding(.vertical, theme.gap / 2)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         }
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Search")
@@ -175,7 +178,15 @@ struct SearchView: View {
                         .padding(.bottom, theme.gap / 2)
                     }
                 } else {
-                    CategoryGrid(categories: nil, columns: columns) { _ in }
+                    // As many libraries as there can be.
+                    ForEach(0..<3, id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: theme.gap / 2) {
+                            SkeletonLine(font: theme.font(.overline).weight(.medium), width: theme.posterWidth * 0.6)
+                                .padding(.horizontal, theme.edgeInset)
+                            CategoryGrid(categories: nil, columns: columns, expected: Self.tiles) { _ in }
+                        }
+                        .padding(.bottom, theme.gap / 2)
+                    }
                 }
             }
         }
@@ -189,11 +200,12 @@ struct SearchView: View {
 
     private static let tiles = 6
 
-    /// Two across on a phone, one with very large text, and as many as keep that size elsewhere.
+    /// Two across on a phone, or one with very large text. A wide page has one row of them, and others of an iPad two.
     private var columns: [GridItem] {
-        isCompact
-            ? Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: theme.dynamicTypeSize.isAccessibilitySize ? 1 : 2)
-            : [GridItem(.adaptive(minimum: theme.posterWidth * 1.3), spacing: theme.compactGap)]
+        let count = isCompact
+            ? (theme.dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+            : (pageWidth / CGFloat(Self.tiles) >= theme.posterWidth * 1.1 ? Self.tiles : Self.tiles / 2)
+        return Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: count)
     }
 
     private func heading(_ title: String) -> some View {
