@@ -169,6 +169,23 @@ static void test_storage(const char *dir) {
   assert(n == 3 && !memcmp(data, out, n));
   OK(storage.delete_blob(&kv, "blob_1-X"));
   assert(storage.read_blob(&kv, "blob_1-X", out, 3, &n) == MPX_ERR_NOT_FOUND);
+  if (dir) {
+    /* The power went while a new value took the place of this one. */
+    char path[300], old[300];
+    snprintf(path, sizeof(path), "%s/blob", dir);
+    snprintf(old, sizeof(old), "%s/blob.old", dir);
+    OK(storage.write_blob(&kv, "blob", data, 3));
+    assert(rename(path, old) == 0);
+    OK(storage.read_blob(&kv, "blob", out, 3, &n));
+    assert(n == 3 && !memcmp(data, out, n));
+    OK(storage.write_blob(&kv, "blob", data, 1));
+    OK(storage.read_blob(&kv, "blob", out, 3, &n));
+    assert(n == 1);
+    /* Forgetting it forgets both. */
+    OK(storage.delete_blob(&kv, "blob"));
+    assert(storage.read_blob(&kv, "blob", out, 3, &n) == MPX_ERR_NOT_FOUND);
+    assert(storage.delete_blob(&kv, "blob") == MPX_ERR_NOT_FOUND);
+  }
 }
 
 /* Hardware that is a little fast or slow, for a long film, at the rate the
