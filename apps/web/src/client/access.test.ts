@@ -17,12 +17,3 @@ test("what is asked of a server waits until plex.tv has given its token", async 
   const open = { ...haus, accessToken: "" };
   expect(await Effect.runPromise(withAccess({ access }, open))).toBe(open);
 });
-
-test("another profile never gets the token of the one before", async () => {
-  const access = makeServerAccess();
-  access.tell([{ machineIdentifier: "haus", accessToken: "annas" }]);
-  access.forget();
-  const asked = Effect.runPromise(withAccess({ access }, haus));
-  access.tell([{ machineIdentifier: "haus", accessToken: "bens" }]);
-  expect((await asked).accessToken).toBe("bens");
-});

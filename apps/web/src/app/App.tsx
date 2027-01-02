@@ -89,6 +89,8 @@ export function App() {
   return (
     <KeptImages client={screen.ready.client}>
       <SignedIn
+        // Another profile starts with nothing of this one.
+        key={screen.ready.session.token}
         ready={screen.ready}
         freshness={screen.freshness}
         account={account}

@@ -15,9 +15,10 @@ export const awaitedToken = "(awaited)";
 export const isAwaited = ({ accessToken }: Pick<VerifiedServer, "accessToken">) =>
   accessToken === awaitedToken;
 
+/** Of one account or profile. For another, the same servers have other tokens. */
 export function makeServerAccess() {
-  let tokens = new Map<string, string>();
-  let waiting = new Map<string, Set<(token: string) => void>>();
+  const tokens = new Map<string, string>();
+  const waiting = new Map<string, Set<(token: string) => void>>();
   return {
     /** plex.tv has named the servers of the account. */
     tell: (servers: readonly ListedServer[]) => {
@@ -26,11 +27,6 @@ export function makeServerAccess() {
         for (const give of waiting.get(id) ?? []) give(accessToken);
         waiting.delete(id);
       }
-    },
-    /** Another account or profile signs in, for which the same servers have other tokens. */
-    forget: () => {
-      tokens = new Map();
-      waiting = new Map();
     },
     known: (id: string) => tokens.get(id),
     /** The token of a server, once it is known. */

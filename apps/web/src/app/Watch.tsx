@@ -330,10 +330,13 @@ export function useProgress(
   /** The last place that the server took from here, by the title it was in. */
   const reported = useRef<{ readonly ratingKey: string; readonly timeMs: number }>(undefined);
   const ended = useRef(() => {});
+  /** Whose player it is, also once another profile is there. */
+  const viewer = useRef<string>(undefined);
   /** While it plays, the server hears of it from here and nowhere else. */
   const begin = useCallback(() => {
     ended.current();
     ended.current = UnsentPlaces.playing();
+    viewer.current = UnsentPlaces.viewer();
   }, []);
   useEffect(() => {
     begin();
@@ -341,12 +344,13 @@ export function useProgress(
   }, [begin]);
   const keep = useCallback((of: typeof latest.current, report: ProgressReport, nowMs: number) => {
     const { current: last } = reported;
-    UnsentPlaces.keep(of.server, of.item, {
+    const at = {
       timeMs: report.timeMs,
       durationMs: report.durationMs,
       watchedAtMs: nowMs,
       reportedMs: last?.ratingKey === of.item.ratingKey ? last.timeMs : undefined,
-    });
+    };
+    UnsentPlaces.keep(of.server, of.item, at, viewer.current);
   }, []);
 
   const dispatch = useCallback(
@@ -369,7 +373,7 @@ export function useProgress(
           if (Result.isSuccess(result)) {
             const { ratingKey } = current.item;
             reported.current = { ratingKey, timeMs: report.timeMs };
-            UnsentPlaces.arrived(current.server, ratingKey, event.nowMs);
+            UnsentPlaces.arrived(current.server, ratingKey, event.nowMs, viewer.current);
             current.notices.settle("Progress");
           } else {
             if (!isLast) keep(current, report, event.nowMs);
