@@ -41,6 +41,8 @@ public struct MultiplexRootView<Ready: View>: View {
                 FinishSignInView(page: page)
             case let .reaching(state):
                 ReachView(state: state)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .bottom) { NoticeBanner() }
             case let .linking(code, link):
                 LinkCodeView(code: code, link: link)
             case let .failed(error):

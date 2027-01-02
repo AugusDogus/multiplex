@@ -7,19 +7,24 @@ import SwiftUI
 /// Signed in, but the server does not answer: why, and what can be done.
 struct ReachView: View {
     let state: Reaching
-    @State private var isChoosing = false
+    private enum Choice { case server, profile }
+    @State private var choosing: Choice?
     @State private var offlineDownloadsVisible = false
+    #if os(tvOS)
+    @FocusState private var isOnTryAgain: Bool
+    #endif
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         Group {
-            if isChoosing {
-                ServerChoices(servers: state.failure?.servers ?? []) { isChoosing = false }
-            } else {
+            switch choosing {
+            case .server: ServerChoices(servers: state.failure?.servers ?? app.foundServers) { choosing = nil }
+            case .profile: ProfileChoices { choosing = nil }
+            case nil:
                 ReachPage {
                     words
-                    ReachButtons { buttons }
+                    buttons
                 }
             }
         }
@@ -30,8 +35,10 @@ struct ReachView: View {
             app.router.awaitFocus()
             #endif
         }
-        // Nothing may move away under someone choosing a server or using a download.
-        .onChange(of: isChoosing || offlineDownloadsVisible, initial: true) { _, isBusy in app.holdReaching(isBusy) }
+        // Nothing is left to choose.
+        .onChange(of: state.offersServers) { _, offers in if !offers, choosing == .server { choosing = nil } }
+        // Nothing may move away under someone choosing a server or a profile, or using a download.
+        .onChange(of: choosing != nil || offlineDownloadsVisible, initial: true) { _, isBusy in app.holdReaching(isBusy) }
         .fullScreenCover(isPresented: $offlineDownloadsVisible) {
             OfflineDownloadsCover(dismiss: { offlineDownloadsVisible = false })
                 .environment(app)
@@ -57,18 +64,63 @@ struct ReachView: View {
         .multilineTextAlignment(.center)
     }
 
-    @ViewBuilder
-    private var buttons: some View {
+    @ViewBuilder private var buttons: some View {
+        #if os(tvOS)
+        // All of them can be more than the screen is wide.
+        if app.hasOfflineDownloads {
+            VStack(spacing: theme.gap) {
+                row { ways }
+                row { leaving }
+            }
+            // By itself it would begin on whatever is furthest left.
+            .defaultFocus($isOnTryAgain, true)
+        } else {
+            row {
+                ways
+                leaving
+            }
+        }
+        #else
+        VStack(spacing: theme.gap / 2) {
+            ways
+            leaving
+        }
+        #endif
+    }
+
+    #if os(tvOS)
+    private func row(@ViewBuilder _ buttons: () -> some View) -> some View {
+        // Wider than the words above it, which wrap.
+        // Room for the lift of the focused one, which made the gap beside it look smaller.
+        HStack(spacing: theme.gap, content: buttons)
+            .fixedSize()
+            .focusSection()
+    }
+    #endif
+
+    @ViewBuilder private var ways: some View {
         Button { app.tryAgain() } label: { ReachLabel(ReachCopy.tryAgain) }
             .multiplexButton(prominent: true)
+            #if os(tvOS)
+            .focused($isOnTryAgain)
+            #endif
         if let other = state.failure?.other {
             Button { app.pickServer(other) } label: {
                 ReachLabel(ReachCopy.open(other), isBusy: app.serverPick == .opening(other.id))
             }
             .multiplexButton()
         }
-        Button { isChoosing = true } label: { ReachLabel(ReachCopy.chooseServer) }
-            .multiplexButton()
+        if state.offersServers {
+            Button { choosing = .server } label: { ReachLabel(ReachCopy.chooseServer) }
+                .multiplexButton()
+        }
+        if state.offersProfiles(app.homeUsers) {
+            Button { choosing = .profile } label: { ReachLabel(AppleScreenCopy.switchProfile) }
+                .multiplexButton()
+        }
+    }
+
+    @ViewBuilder private var leaving: some View {
         if app.hasOfflineDownloads {
             Button { offlineDownloadsVisible = true } label: { ReachLabel(ReachCopy.offlineDownloads) }
                 .multiplexButton()
@@ -132,6 +184,42 @@ private struct ServerChoices: View {
     }
 }
 
+/// Every profile of the Plex Home, to open one instead of the one without a server.
+private struct ProfileChoices: View {
+    let close: () -> Void
+    @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @State private var pinTarget: HomeUser?
+    #endif
+
+    var body: some View {
+        ReachPage {
+            #if os(iOS)
+            if let user = pinTarget { HomePinForm(user: user) { pinTarget = nil } } else { list }
+            #else
+            list
+            #endif
+        }
+        #if os(tvOS)
+        .onExitCommand(perform: close)
+        #endif
+    }
+
+    @ViewBuilder private var list: some View {
+        Text(AppleScreenCopy.switchProfile)
+            .font(theme.font(.title))
+            .foregroundStyle(theme.palette.textPrimary.color)
+            .accessibilityAddTraits(.isHeader)
+        #if os(iOS)
+        SettingsCard(fill: theme.palette.surface3.color) { HomeProfileRows { pinTarget = $0 } }
+        #else
+        TVHomeProfiles()
+        #endif
+        Button("Back", action: close)
+            .multiplexButton()
+    }
+}
+
 /// Opens one of the account's servers, and says how that goes.
 struct ServerChoiceButton: View {
     let server: ServerChoice
@@ -171,26 +259,10 @@ private struct ReachPage<Content: View>: View {
             .frame(maxWidth: TVFrame.copyWidth)
             .padding(theme.edgeInset)
         #else
-        ViewThatFits(in: .vertical) {
-            SignInCard(content: content)
-            ScrollView { SignInCard(content: content) }
-        }
-        #endif
-    }
-}
-
-private struct ReachButtons<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    @Environment(\.multiplexTheme) private var theme
-
-    var body: some View {
-        #if os(tvOS)
-        // Wider than the words above it, which wrap.
-        // Room for the lift of the focused one, which made the gap beside it look smaller.
-        HStack(spacing: theme.gap, content: content)
-            .fixedSize()
-        #else
-        VStack(spacing: theme.gap / 2, content: content)
+        // Always the same view: a keyboard that leaves less room must not start what it types into over.
+        ScrollView { SignInCard(content: content).frame(maxWidth: .infinity) }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .scrollBounceBehavior(.basedOnSize)
         #endif
     }
 }

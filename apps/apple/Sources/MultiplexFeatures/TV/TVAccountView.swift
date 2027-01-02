@@ -6,7 +6,6 @@ import SwiftUI
 
 /// Who is watching: the account, its Plex Home profiles, the way to another server, and signing out.
 struct TVAccountView: View {
-    @State private var pinTarget: HomeUser?
     @State private var confirmingSignOut = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -20,7 +19,7 @@ struct TVAccountView: View {
                         TVTitleBlock(spotlight: spotlight)
                     }
                 }
-                if app.homeUsers.count > 1 { row("Profiles") { ForEach(app.homeUsers) { profile($0) } } }
+                if app.homeUsers.count > 1 { profiles }
                 HStack(spacing: TVFrame.gap) {
                     if app.servers.count > 1 {
                         Button(app.server?.name ?? AppleScreenCopy.server, systemImage: "server.rack") { app.router.sheet = .switchServer }
@@ -42,11 +41,6 @@ struct TVAccountView: View {
         } message: {
             Text("Your Plex account and libraries stay as they are. Signing in again takes a code from plex.tv/link.")
         }
-        .tvPanel(item: $pinTarget) { user in
-            TVPanel(title: user.displayName) {
-                HomePinForm(user: user) { pinTarget = nil }.padding(theme.gap * 0.75)
-            }
-        }
     }
 
     private var account: TVSpotlight {
@@ -54,19 +48,35 @@ struct TVAccountView: View {
         return TVSpotlight(title: user?.title ?? "Profile", facts: [user?.email, app.server?.name].compactMap { $0 })
     }
 
-    private func row(_ title: String, @ViewBuilder tiles: () -> some View) -> some View {
+    private var profiles: some View {
         VStack(alignment: .leading, spacing: theme.gap * 0.75) {
-            Text(title)
+            Text("Profiles")
                 .font(theme.font(.body).weight(.bold))
                 .foregroundStyle(theme.palette.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: TVFrame.gap) { tiles() }
+            TVHomeProfiles()
         }
         .focusSection()
     }
+}
+
+/// The Plex Home profiles, to open another. A protected one asks for its PIN in a panel.
+struct TVHomeProfiles: View {
+    @State private var pinTarget: HomeUser?
+    @Environment(AppModel.self) private var app
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .top, spacing: TVFrame.gap) { ForEach(app.homeUsers) { profile($0) } }
+            .tvPanel(item: $pinTarget) { user in
+                TVPanel(title: user.displayName) {
+                    HomePinForm(user: user) { pinTarget = nil }.padding(theme.gap * 0.75)
+                }
+            }
+    }
 
     private func profile(_ user: HomeUser) -> some View {
-        let isCurrent = user.uuid == app.session?.user.uuid
+        let isCurrent = user.uuid == app.signedIn?.user.uuid
         return Button {
             guard !isCurrent else { return }
             if user.isProtected { pinTarget = user } else { Task { await app.switchHomeUser(user, pin: nil) } }
