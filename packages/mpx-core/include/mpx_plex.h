@@ -49,6 +49,7 @@ typedef struct MpxPlexClient {
   char account_name[MPX_APP_NAME_MAX], server_name[MPX_APP_NAME_MAX];
   /* Discovery takes only this server when set. */
   char wanted_machine[128];
+  bool no_servers; /* The last discovery was told that the account has none. */
   bool server_local; /* server_base_url is an address on this network. */
   bool logos; /* Ask for title logos, which make every list longer. */
   uint16_t last_status; /* Of the last answer, to explain a refusal, */

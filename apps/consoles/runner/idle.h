@@ -142,7 +142,8 @@ static inline MpxStatus mpx_console_idle(void *ctx) {
     s->idle_draw_ms = done_ms + rest_ms;
   }
   const bool left =
-      (s->wait == MPX_CONSOLE_WAIT_REACH && mpx_console_reach_left(s)) ||
+      (s->wait == MPX_CONSOLE_WAIT_REACH &&
+       (mpx_console_reach_left(s) || s->app.reach.again)) ||
       (s->wait == MPX_CONSOLE_WAIT_PAGE &&
        mpx_app_page_key(&s->app) != s->wait_page) ||
       (s->wait == MPX_CONSOLE_WAIT_MEDIA &&

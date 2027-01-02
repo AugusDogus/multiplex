@@ -2719,9 +2719,10 @@ static void test_waiting_start(void) {
 /* Signed in, and the server does not answer: the card. */
 static void test_reach_page(void) {
   static const MpxReachWhy whys[] = {MPX_REACH_FIRST, MPX_REACH_NETWORK,
-                                     MPX_REACH_SERVER, MPX_REACH_ERROR};
-  static const char *const says_why[] = {"long time", "nor plex.tv",
-                                         "may be off", "with an error"};
+                                     MPX_REACH_SERVER, MPX_REACH_ERROR,
+                                     MPX_REACH_NO_SERVERS};
+  static const char *const says_why[] = {"long time", "nor plex.tv", "may be off",
+                                         "with an error", "has no server yet"};
   for (size_t t = 0u; t < TIERS; ++t) {
     start_live(tiers[t]);
     (void)mpx_app_set_screen(&app, MPX_SCREEN_REACH);
@@ -2733,17 +2734,32 @@ static void test_reach_page(void) {
            "a server that takes long gets the card too");
 
     for (size_t i = 0u; i < sizeof(whys) / sizeof(whys[0]); ++i)
-      for (unsigned longest = 0u; longest < 2u; ++longest) {
-        if (longest != 0u) {
+      for (unsigned longest = 0u; longest < 4u; ++longest) {
+        const bool profiles = longest % 2u != 0u;
+        if (longest > 1u) {
           memset(app.server_name, 'W', sizeof(app.server_name) - 1u);
           memset(app.profile_name, 'M', sizeof(app.profile_name) - 1u);
         }
-        app.reach = (MpxReach){.why = whys[i], .next_ms = app.now_ms + 11500u};
+        app.reach = (MpxReach){.why = whys[i],
+                               .next_ms = app.now_ms + 11500u,
+                               .profiles = profiles};
         render("reach card");
         if (whys[i] != MPX_REACH_FIRST)
-          EXPECT(says_part(says_why[i]) && says("Trying again in 12 s") && says("Try Again") &&
-                     says("Choose Server") && says("Sign Out"),
+          EXPECT(says_part(says_why[i]) && says("Trying again in 12 s") &&
+                     says("Try Again") && says("Sign Out"),
                  "the card says why, when and what to do (%u)", (unsigned)i);
+        EXPECT(says("Choose Server") == (whys[i] != MPX_REACH_NO_SERVERS),
+               "there are servers to choose from unless plex.tv lists none (%u)",
+               (unsigned)i);
+        EXPECT(says("Switch Profile") == profiles,
+               "profiles only when there is another (%u)", (unsigned)i);
+        /* The widest the last button gets. */
+        app.prompt_col = 3u;
+        press(MPX_BTN_ACCEPT);
+        render("asks once more");
+        EXPECT(says("Press Again"), "in full, next to all the others");
+        app.prompt_col = 0u;
+        app.panel_sure = false;
       }
     app.reach = (MpxReach){.why = MPX_REACH_SERVER, .next_ms = app.now_ms + 99999u};
     render("reach card");
@@ -2773,6 +2789,67 @@ static void test_reach_page(void) {
     tap_text("Press Again");
     EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "a second tap signs out");
   }
+}
+
+/* Somebody else in the Plex Home may have a server that answers. */
+static void test_reach_profiles(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    (void)mpx_app_set_screen(&app, MPX_SCREEN_REACH);
+    app.reach = (MpxReach){.why = MPX_REACH_SERVER, .next_ms = app.now_ms + 99999u};
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    render("before the profiles are known");
+    EXPECT(says("Press Again"), "on Sign Out");
+    app.reach.profiles = true;
+    wait_ms(50u);
+    render("once they are");
+    EXPECT(says("Switch Profile") && says("Press Again"),
+           "the button appears, and focus stays where it was");
+
+    press(MPX_BTN_LEFT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 1u && mpx_panel_top(&app) == MPX_PANEL_PROFILES &&
+               app.request.kind == MPX_REQUEST_PROFILES,
+           "Switch Profile lists them");
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_REACH && app.panel_depth == 0u &&
+               app.request.kind == MPX_REQUEST_NONE,
+           "Back returns to the card");
+
+    render("the card");
+    tap_text("Choose Server");
+    EXPECT(mpx_panel_top(&app) == MPX_PANEL_SERVERS, "a tap opens what it is on");
+    press(MPX_BTN_BACK);
+    app.reach.why = MPX_REACH_NO_SERVERS;
+    wait_ms(50u);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.panel_depth == 0u && app.reach.again,
+           "when its button goes, focus is on Try Again");
+    app.reach.again = false;
+    press(MPX_BTN_RIGHT);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(mpx_panel_top(&app) == MPX_PANEL_PROFILES, "and Switch Profile is next");
+    press(MPX_BTN_BACK);
+  }
+
+  /* Two rows of two on a 4:3 picture. */
+  start_live(MPX_TIER_4);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_REACH);
+  app.reach = (MpxReach){
+      .why = MPX_REACH_SERVER, .next_ms = app.now_ms + 99999u, .profiles = true};
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(mpx_panel_top(&app) == MPX_PANEL_PROFILES, "Down goes to the button below");
+  press(MPX_BTN_BACK);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_UP);
+  press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  EXPECT(mpx_panel_top(&app) == MPX_PANEL_SERVERS,
+         "Up to the one above, and a row ends at its last");
 }
 
 /* ---- Search before typing -------------------------------------------------- */
@@ -5941,7 +6018,9 @@ static void test_loader_switch(void) {
                client.account_id == 7u &&
                !strcmp(client.account_name, "Parent"),
            "a switch that fails halfway leaves the old profile signed in");
-    EXPECT(app.message[0] != '\0' && app.home_count > 0u, "and says so");
+    EXPECT(app.home_count > 0u &&
+               (strstr(app.message, "That profile has no server.") != NULL) == (i == 1),
+           "and says so: %s", app.message);
     server.resources_down = false; /* Now it has no server at all. */
   }
 }
@@ -6501,6 +6580,7 @@ int main(void) {
   test_live_pages();
   test_offline_label();
   test_reach_page();
+  test_reach_profiles();
   test_perf_line();
   test_hints();
   test_sign_out();

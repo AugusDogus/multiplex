@@ -87,6 +87,19 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   }
 }
 
+/* Whether plex.tv lists somebody else to go on as. Asked once the card says all it
+ * has to, so that nothing waits for it. */
+static inline void mpx_console_find_profiles(MpxConsoleAppState *s) {
+  MpxPerson people[2];
+  size_t count = 0u;
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_REACH);
+  const MpxStatus st = mpx_plex_load_profiles(&s->plex, people, 2u, &count);
+  mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
+  if (st != MPX_ERR_CANCELLED) {
+    s->app.reach.profiles = st == MPX_OK && count > 1u;
+  }
+}
+
 /* One try at the server the saved sign-in is for: where it was, then where
  * plex.tv says it is. Only a 401 from either gives the sign-in up. */
 static inline void mpx_console_reach(MpxConsoleAppState *s) {
@@ -102,6 +115,7 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
   reach->trying = true;
   mpx_console_timeout(s, patience);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_REACH);
+  bool plex_tv = true; /* Nothing says yet that it is away. */
   MpxStatus st = mpx_plex_confirm_server(&s->plex);
   MpxReachWhy why = s->plex.last_status != 0u && st != MPX_ERR_NOT_FOUND
                         ? MPX_REACH_ERROR
@@ -118,8 +132,11 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
     }
     if (found == MPX_OK || found == MPX_ERR_UNAUTHORIZED) {
       st = found;
-    } else if (why == MPX_REACH_SERVER && s->plex.last_status == 0u) {
-      why = MPX_REACH_NETWORK;
+    } else if (s->plex.no_servers) {
+      why = MPX_REACH_NO_SERVERS;
+    } else if (s->plex.last_status == 0u) {
+      plex_tv = false;
+      why = why == MPX_REACH_SERVER ? MPX_REACH_NETWORK : why;
     }
     mpx_console_timeout(s, patience);
   }
@@ -153,6 +170,14 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
   reach->next_ms = s->now_ms + rest_ms;
   printf("MPX_PLEX waiting=%d why=%d tries=%u next_ms=%u\n", (int)st, (int)why,
          s->reach_tries, (unsigned)rest_ms);
+  if (mpx_console_reach_left(s)) {
+    return;
+  }
+  if (plex_tv) {
+    mpx_console_find_profiles(s);
+  } else {
+    reach->profiles = false;
+  }
 }
 
 static inline void mpx_console_keep_reaching(MpxConsoleAppState *s) {

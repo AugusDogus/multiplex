@@ -99,7 +99,8 @@ typedef enum MpxReachWhy {
   MPX_REACH_FIRST = 0, /* The first try is still running. */
   MPX_REACH_NETWORK,   /* Neither the server nor plex.tv answers. */
   MPX_REACH_SERVER,    /* The server does not answer. */
-  MPX_REACH_ERROR      /* It answers, with an error. */
+  MPX_REACH_ERROR,     /* It answers, with an error. */
+  MPX_REACH_NO_SERVERS /* plex.tv answers that this account has none. */
 } MpxReachWhy;
 
 typedef struct MpxReach {
@@ -107,6 +108,7 @@ typedef struct MpxReach {
   MpxReachWhy why;
   bool trying;
   bool again; /* Asked for. The runner tries and clears this. */
+  bool profiles; /* plex.tv lists more than one to choose from. */
   uint64_t since_ms, next_ms; /* When it began, and the next try. */
 } MpxReach;
 

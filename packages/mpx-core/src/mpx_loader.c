@@ -1273,7 +1273,10 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     memcpy(c->account_name, name, sizeof(name));
     c->account_id = id;
     app->panel_pin[0] = '\0';
-    if (st == MPX_ERR_NOT_FOUND)
+    if (st == MPX_ERR_NOT_FOUND && c->no_servers)
+      mpx_app_say(app, "That profile has no server. You are still signed in as "
+                       "before.");
+    else if (st == MPX_ERR_NOT_FOUND)
       mpx_app_say(app, "None of that profile's servers answers. You are still "
                        "signed in as before.");
     else if (st == MPX_ERR_UNAUTHORIZED)
@@ -1372,8 +1375,11 @@ static MpxStatus run_request(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
                             &app->info_count);
     break;
   case MPX_REQUEST_PROFILES:
-    st = mpx_plex_load_profiles(c, app->people, MPX_APP_PEOPLE,
-                                &app->people_count);
+    /* After a start without the server nobody has asked yet whose mark to show. */
+    st = mpx_plex_know_account(c);
+    if (!unreachable(st) && st != MPX_ERR_CANCELLED)
+      st = mpx_plex_load_profiles(c, app->people, MPX_APP_PEOPLE,
+                                  &app->people_count);
     break;
   case MPX_REQUEST_SERVERS:
     st = mpx_plex_load_servers(c, app->people, MPX_APP_PEOPLE,
