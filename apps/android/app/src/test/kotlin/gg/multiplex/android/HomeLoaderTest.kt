@@ -1,9 +1,11 @@
 package gg.multiplex.android
 
 import gg.multiplex.core.account.PlexSidebarPinsClient
+import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.KeptAnswers
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.Endpoints
@@ -13,9 +15,14 @@ import gg.multiplex.core.net.PlexHttp
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
+import gg.multiplex.core.reach.LastVisit
+import gg.multiplex.core.reach.Servers
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -81,21 +88,75 @@ class HomeLoaderTest {
 
     private fun load(watchChanges: () -> Int = { 0 }) = runBlocking { withTimeout(10_000) { loader.load(session, server, watchChanges) } }
 
+    private fun liveTv() = runBlocking { withTimeout(10_000) { loader.liveTv(server) } }
+
     private fun parts(result: PlexResult<HomeParts>): HomeParts = result.valueOrNull() ?: throw AssertionError("expected Ok, got $result")
 
     @Test
-    fun `every part is asked for before any has answered, and the guide with the channels`() {
-        val first = setOf(PINS, SECTIONS, HUBS, RESUME, DVRS)
+    fun `every part is asked for before any has answered, and Live TV is not`() {
+        val first = setOf(PINS, SECTIONS, HUBS, RESUME)
         first.forEach { waiting[it] = first }
-        setOf(CHANNELS, GUIDE).forEach { waiting[it] = setOf(CHANNELS, GUIDE) }
         val parts = parts(load())
         assertEquals(listOf("1"), parts.libraries.map { it.section.key })
-        assertEquals(listOf("New"), parts.hubs.valueOrNull()?.map { it.title })
-        assertEquals(listOf("7"), parts.continueWatching.valueOrNull()?.map { it.ratingKey })
-        assertEquals(1, parts.liveTv.liveTv?.channels?.size)
-        assertEquals(1, parts.liveTv.liveTv?.guide?.size)
-        assertEquals(bodies.keys, requests.toSet())
-        assertEquals("nothing is asked for twice", bodies.size, requests.size)
+        assertEquals(listOf("New"), parts.hubs?.valueOrNull()?.map { it.title })
+        assertEquals(listOf("7"), parts.continueWatching?.valueOrNull()?.map { it.ratingKey })
+        assertEquals("nothing is asked for twice", first.sorted(), requests.sorted())
+        assertNull(parts.rest)
+    }
+
+    @Test
+    fun `a part that is much slower than the others is left out, and comes along later`() {
+        waiting[HUBS] = setOf("the rest")
+        val parts = parts(load())
+        assertEquals(listOf("7"), parts.continueWatching?.valueOrNull()?.map { it.ratingKey })
+        assertNull(parts.hubs)
+        requests += "the rest"
+        val rest = runBlocking { withTimeout(5_000) { parts.rest?.await() } }
+        assertEquals(listOf("New"), rest?.hubs?.valueOrNull()?.map { it.title })
+    }
+
+    @Test
+    fun `Home waits for its first row, however long that takes`() {
+        bodies[RESUME] = """{"MediaContainer":{}}"""
+        waiting[HUBS] = setOf("the rest")
+        val parts = runBlocking {
+            val load = async(Dispatchers.Default) { loader.load(session, server) { 0 } }
+            delay(2_000)
+            assertTrue("there is nothing to show yet", load.isActive)
+            requests += "the rest"
+            withTimeout(5_000) { parts(load.await()) }
+        }
+        assertEquals(listOf("New"), parts.hubs?.valueOrNull()?.map { it.title })
+    }
+
+    @Test
+    fun `the last Home opens with its first rows, and the others follow without a server`() {
+        val folder = Files.createTempDirectory("answers").toFile()
+        bodies[HUBS] = """{"MediaContainer":{"Hub":[${(1..9).joinToString(",") { """{"hubIdentifier":"h$it","type":"movie","title":"Row $it","Metadata":[${item("$it")}]}""" }}]}}"""
+        runBlocking {
+            val disk = CoroutineScope(Dispatchers.IO)
+            val loader = HomeLoader(LibraryClient(http, Servers(), KeptAnswers(folder, disk)), PlexSidebarPinsClient(context, http))
+            val hubs = parts(loader.load(session, server) { 0 }).hubs?.valueOrNull().orEmpty()
+            withTimeout(5_000) { while (folder.walk().count { it.isFile && it.extension != "tmp" } < 3) delay(5) }
+            requests.clear()
+            val visit = LastVisit(session.user, server.copy(accessToken = ""), listOf(server), SidebarPins.Empty, rows = hubs.take(2))
+            val kept = loader.kept(visit)
+            assertEquals(listOf("Row 1", "Row 2"), kept?.hubs?.valueOrNull()?.map { it.title })
+            assertEquals(listOf("7"), kept?.continueWatching?.valueOrNull()?.map { it.ratingKey })
+            assertEquals(hubs, withTimeout(5_000) { kept?.rest?.await() }?.hubs?.valueOrNull())
+            assertEquals("what an older version saved has no rows of its own", hubs, loader.kept(visit.copy(rows = emptyList()))?.hubs?.valueOrNull())
+            assertEquals(emptyList<String>(), requests)
+            disk.cancel()
+        }
+        folder.deleteRecursively()
+    }
+
+    @Test
+    fun `the guide is asked for along with the channels`() {
+        setOf(CHANNELS, GUIDE).forEach { waiting[it] = setOf(CHANNELS, GUIDE) }
+        val tv = liveTv().liveTv
+        assertEquals(1, tv?.channels?.size)
+        assertEquals(1, tv?.guide?.size)
     }
 
     @Test
@@ -115,7 +176,6 @@ class HomeLoaderTest {
             val parts = parts(load())
             val failed = mapOf(PINS to parts.pins, HUBS to parts.hubs, RESUME to parts.continueWatching).filterValues { it is PlexResult.Err }
             assertEquals(setOf(path), failed.keys)
-            assertNull(parts.liveTv.guideError)
         }
     }
 
@@ -129,28 +189,43 @@ class HomeLoaderTest {
         bodies[CHANNELS] = """{"MediaContainer":{"Channel":[$odd,{"key":"c1","title":"One","vcn":{}}]}}"""
         val parts = parts(load())
         assertEquals(listOf("1"), parts.libraries.map { it.section.key })
-        assertEquals(listOf("5"), parts.hubs.valueOrNull()?.flatMap { it.items }?.map { it.ratingKey })
-        assertEquals(listOf("7"), parts.continueWatching.valueOrNull()?.map { it.ratingKey })
-        assertEquals(listOf("c1"), parts.liveTv.liveTv?.channels?.map { it.id })
+        assertEquals(listOf("5"), parts.hubs?.valueOrNull()?.flatMap { it.items }?.map { it.ratingKey })
+        assertEquals(listOf("7"), parts.continueWatching?.valueOrNull()?.map { it.ratingKey })
+        assertEquals(listOf("c1"), liveTv().liveTv?.channels?.map { it.id })
     }
 
     @Test
     fun `without a DVR there is no Live TV and no error`() {
         failing[DVRS] = 403
-        assertEquals(LiveTvLoad(null), parts(load()).liveTv)
+        assertEquals(LiveTvLoad(null), liveTv())
         assertTrue(CHANNELS !in requests && GUIDE !in requests)
+    }
+
+    @Test
+    fun `only a server that answers has no Live TV, and one that fails once says nothing`() {
+        for (status in listOf(401, 500, 503)) {
+            failing[DVRS] = status
+            assertEquals("$status", LiveTvLoad(null, isAnswered = false), liveTv())
+        }
+        failing.clear()
+        failing[CHANNELS] = 500
+        assertEquals("channels that fail", false, liveTv().isAnswered)
+        failing.clear()
+        assertEquals(true, liveTv().isAnswered)
+        bodies[DVRS] = """{"MediaContainer":{}}"""
+        assertEquals("no tuner", LiveTvLoad(null), liveTv())
     }
 
     @Test
     fun `failed channels stay silent, and a failed guide says so beside its channels`() {
         failing[CHANNELS] = 500
-        val quiet = parts(load()).liveTv
+        val quiet = liveTv()
         assertEquals(emptyList<Any>(), quiet.liveTv?.channels)
         assertEquals(1, quiet.liveTv?.guide?.size)
         assertNull(quiet.guideError)
         failing.clear()
         failing[GUIDE] = 500
-        val loud = parts(load()).liveTv
+        val loud = liveTv()
         assertEquals(1, loud.liveTv?.channels?.size)
         assertEquals(500, (loud.guideError as? PlexError.Http)?.status)
     }
@@ -167,7 +242,7 @@ class HomeLoaderTest {
 
     @Test
     fun `cancelling the load cancels what it asked for`() = runBlocking {
-        val all = setOf(PINS, SECTIONS, HUBS, RESUME, DVRS)
+        val all = setOf(PINS, SECTIONS, HUBS, RESUME)
         all.forEach { waiting[it] = setOf("never") }
         val started = CompletableDeferred<Unit>()
         val load = async(Dispatchers.Default) { started.complete(Unit); loader.load(session, server) { 0 } }

@@ -17,16 +17,13 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.RoomMedia
 import gg.multiplex.android.RoomRequest
 import gg.multiplex.android.TogetherState
-import gg.multiplex.android.Watchlist
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.screens.CONTINUE_WATCHING
-import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
 import gg.multiplex.android.ui.screens.homeRooms
+import gg.multiplex.android.ui.screens.keyed
 import gg.multiplex.android.ui.screens.roomPeople
-import gg.multiplex.android.ui.screens.watchlistShelf
 import gg.multiplex.core.account.Friend
-import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Channel
 import gg.multiplex.core.media.EpgAiring
@@ -54,12 +51,11 @@ internal fun hubShelf(hub: Hub, server: VerifiedServer, key: String): TvShelf {
     val items = hub.items.distinctBy { it.ratingKey }
     val cards = items.map { TvCardModel.Title(server, it, if (hub.isContinueWatching) CardShape.Still else CardShape.of(it.type), siblings = items) }
     val more = hub.fullKey?.let { path -> cards.lastOrNull()?.let { TvCardModel.More(server, hub.title, path, it.shape) } }
-    return TvShelf(key, hub.title, cards + listOfNotNull(more))
+    return TvShelf(key, hub.title, cards + listOfNotNull(more), fromServer = true)
 }
 
-/** Hubs as shelves; a server can send the same identifier twice, and a shelf's key must be its own. */
-internal fun hubShelves(hubs: List<Hub>, server: VerifiedServer, prefix: String = ""): List<TvShelf> =
-    hubs.mapIndexed { index, hub -> hubShelf(hub, server, "$prefix${hub.hubIdentifier ?: hub.title}#$index") }
+/** Hubs as shelves. */
+internal fun hubShelves(hubs: List<Hub>, server: VerifiedServer, prefix: String = ""): List<TvShelf> = keyed(hubs).map { (key, hub) -> hubShelf(hub, server, "$prefix$key") }
 
 /** Home's shelves, top to bottom. One with nothing in it is not there. */
 internal fun homeShelves(
@@ -67,7 +63,6 @@ internal fun homeShelves(
     together: TogetherState,
     media: Map<String, RoomMedia>,
     request: RoomRequest?,
-    watchlist: List<WatchlistItem>,
     nowMs: Long,
     awaiting: String?,
     friends: Remote<List<Friend>> = Remote.Idle,
@@ -83,12 +78,10 @@ internal fun homeShelves(
         )
     }
     val resuming = home.continueWatching.distinctBy { it.ratingKey }.map { TvCardModel.Title(server, it, CardShape.Still) }
-    val listed = watchlist.map { entry -> Watchlist.match(entry, home.libraries)?.let { TvCardModel.Title(server, it) } ?: TvCardModel.Listed(server, entry) }.distinctBy { it.key }
     return (
         listOf(
             TvShelf("rooms", WATCH_TOGETHER, rooms, captioned = true),
             TvShelf("continue", CONTINUE_WATCHING, resuming),
-            TvShelf("watchlist", WATCHLIST, listed),
             TvShelf("on-now", ON_NOW, home.liveTv?.let { onNow(it, server, nowMs, awaiting) }.orEmpty(), captioned = true),
         ) + hubShelves(home.hubs, server)
     ).filter { it.cards.isNotEmpty() }
@@ -120,7 +113,6 @@ internal fun rememberNow(): Long {
 
 @Composable
 internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
-    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
     val request by viewModel.roomRequest.collectAsStateWithLifecycle()
     val media by viewModel.roomMedia.collectAsStateWithLifecycle()
@@ -141,7 +133,7 @@ internal fun TvHomePage(home: Home, viewModel: AppViewModel, nav: TvNavigator, a
     val hasRooms = homeRooms(together).isNotEmpty()
     // Whose faces are on the rooms.
     LaunchedEffect(hasRooms) { if (hasRooms) viewModel.loadFriends() }
-    val shelves = remember(home, together, media, request, watchlist, now, nav.awaiting, friends) { homeShelves(home, together, media, request, watchlistShelf(watchlist), now, nav.awaiting, friends) }
+    val shelves = remember(home, together, media, request, now, nav.awaiting, friends) { homeShelves(home, together, media, request, now, nav.awaiting, friends) }
     val unknown = shelves.isEmpty() && isServerAway()
     TvShelfPage(nav.focus(TvPage.Home), active, shelves.takeUnless { unknown }, nav, viewModel, empty = "Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.", isAway = unknown, label = "Loading ${home.server.name}", lead = CardShape.Still)
 }

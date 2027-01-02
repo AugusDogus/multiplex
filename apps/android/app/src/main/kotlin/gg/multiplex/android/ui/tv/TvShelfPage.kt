@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +32,8 @@ import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.rememberListAhead
+import gg.multiplex.android.ui.primitives.rememberSettled
 import gg.multiplex.android.ui.screens.watchlistMissing
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
@@ -89,7 +92,7 @@ internal fun TvNavigator.openCard(card: TvCardModel, viewModel: AppViewModel) {
     when (card) {
         is TvCardModel.Title -> open(card.server, card.item, card.siblings)
         is TvCardModel.OpenRoom -> if (card.joined) push(TvPage.Lobby) else viewModel.joinRoom(card.room)
-        is TvCardModel.Listed -> viewModel.notify(watchlistMissing(card.entry, card.server.name))
+        is TvCardModel.Listed -> card.owned?.let { open(card.server, it) } ?: viewModel.notify(watchlistMissing(card.entry, card.server.name))
         is TvCardModel.OnAir -> if (awaiting == null) tune(card.server, card.dvr, card.airing, card.channel)
         is TvCardModel.Unfinished -> openPanel(TvPanel.Unfinished(card.ticket.key))
         is TvCardModel.Person -> card.page?.let(::push)
@@ -100,6 +103,7 @@ internal fun TvNavigator.openCard(card: TvCardModel, viewModel: AppViewModel) {
 internal fun TvNavigator.openOptions(card: TvCardModel) {
     when (card) {
         is TvCardModel.Title -> openPanel(TvPanel.Options(card.server, card.item, onPage = false))
+        is TvCardModel.Listed -> card.owned?.let { openPanel(TvPanel.Options(card.server, it, onPage = false)) }
         is TvCardModel.OpenRoom -> openPanel(TvPanel.Room(card.room.id, card.label))
         else -> Unit
     }
@@ -131,7 +135,9 @@ internal fun TvShelfPage(
     /** The shape of the first shelf, where that is known before it loads. */
     lead: CardShape = CardShape.Poster,
 ) {
-    val cards = shelves.orEmpty().filter { it.cards.isNotEmpty() }
+    val list = key(focus, tabs?.selected) { rememberListAhead() }
+    val fresh = remember(shelves) { shelves.orEmpty().filter { it.cards.isNotEmpty() } }
+    val cards = rememberSettled(fresh, list, key = { it.key }, stays = { it.fromServer })
     val waits = cards.isEmpty() && (isAway || isSaid(error))
     val content = when {
         shelves == null || waits -> waitingRows(waits)
@@ -163,7 +169,7 @@ internal fun TvShelfPage(
             when {
                 shelves == null || waits -> TvWaiting(waits) { Box(Modifier.padding(top = if (isMessage) Tv.shelfTop - titleTop(tabs != null) else Dp.Hairline)) { TvShelvesSkeleton(label, lead = lead) } }
                 cards.isEmpty() -> TvMessage(error?.message ?: empty, onRetry)
-                else -> TvColumn(cards.map { it.key }) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
+                else -> TvColumn(cards.map { it.key }, state = list) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
             }
         }
     }

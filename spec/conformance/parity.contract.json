@@ -52,9 +52,9 @@
   "tvNavigation": {
     "description": "Menu and page tabs of every remote- or gamepad-driven client (Apple TV, Android TV, consoles), in order, by label. Pinned libraries go between leading and trailing under their own names. See spec/design/tv.md.",
     "menuLeading": ["Search", "Home"],
-    "menuTrailing": ["Live TV", "All Libraries", "Downloads"],
+    "menuTrailing": ["Live TV", "All Libraries", "Watchlist", "Downloads"],
     "libraryTabs": ["Recommended", "Library", "Collections", "Playlists", "Categories"],
-    "homeShelves": ["Watch Together", "Continue Watching", "Watchlist", "On Now"],
+    "homeShelves": ["Watch Together", "Continue Watching", "On Now"],
     "itemActions": ["Play", "Watch Together", "Mark Watched", "Watchlist", "More"],
     "playerSettings": ["Quality", "Subtitles", "Audio", "Speed"],
     "bannedDestinations": ["Discover", "On Demand", "Trending", "Activity"]

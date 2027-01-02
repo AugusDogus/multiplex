@@ -128,6 +128,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A server's channels, from every DVR it has, and what they air in the window. */
@@ -397,7 +398,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The profiles that have Live TV, or had it when their servers were asked last. */
     private val liveTvProfiles = MutableStateFlow(graph.preferences.liveTv.map { it.profile }.toSet())
 
-    private val homeLoader = HomeLoader(graph.library, graph.sidebarPins)
+    private val homeLoader = HomeLoader(graph.library, graph.sidebarPins, graph.together::list)
     private val opener = AccountOpener(graph.auth, graph.discovery, homeLoader)
 
     /** Watch changes a server confirmed, also while Home is still loading and has nothing to refresh. */
@@ -589,7 +590,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             combine(_phase, _watchlist) { phase, watchlist -> (phase as? Phase.Ready)?.home?.scope to Watchlist.guids(watchlist) }
                 .distinctUntilChanged()
-                .collectLatest { (scope, guids) -> if (scope != null) findWatchlistTitles(guids) }
+                .collectLatest { (scope, guids) ->
+                    if (scope == null) return@collectLatest
+                    // One request for each library. Nothing on Home needs them, so its rows and pictures go first.
+                    delay(WATCHLIST_AFTER_MS)
+                    findWatchlistTitles(guids)
+                }
         }
         // A sign-in the app was stopped in the middle of replaces whatever was saved before it.
         if (browserSignIn?.resume() != true) {
@@ -829,8 +835,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Opens on what was here last time. The server it is of, or null when nothing was kept. */
     private suspend fun openKept(token: String): String? {
         val profile = graph.credentials.profileUuid ?: return null
-        val visit = graph.lastVisits.read(profile, graph.credentials.preferredServer) ?: return null
-        val parts = homeLoader.kept(profile, visit.server, visit.pins) ?: return null
+        // The main thread is busy with the first frame, and each step that came back to it would wait for that.
+        val (visit, parts) = withContext(Dispatchers.Default) {
+            val visit = graph.lastVisits.read(profile, graph.credentials.preferredServer) ?: return@withContext null
+            homeLoader.kept(visit)?.let { visit to it }
+        } ?: return null
         graph.servers.open(profile, visit.servers)
         show(OpenedAccount(Session(visit.user, token), visit.server, visit.servers, emptyList(), parts), isKept = true)
         return visit.server.machineIdentifier
@@ -1010,32 +1019,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!isKept) {
             graph.credentials.saveOpened(server, session.user.title)
             graph.servers.open(session.user.uuid, servers)
-            parts.pins.valueOrNull()?.let { graph.lastVisits.save(LastVisit(session.user, server, servers, it), session.token) }
         }
         unreachable = missing
+        parts.rooms?.valueOrNull()?.let { showRooms(it) }
         if (before == null) catalog.clear()
         if (before == null || _watchlist.value !is Remote.Loaded) loadWatchlist(session)
-        _pinnedLibraries.value = when (val loaded = parts.pins) {
-            is PlexResult.Ok -> PinnedLibraries(loaded.value)
-            is PlexResult.Err -> {
-                notify("Your pinned libraries could not be loaded.", loaded.error)
-                if (before == null) PinnedLibraries.None else _pinnedLibraries.value
-            }
-        }
-        val resume = when (val loaded = parts.continueWatching) {
-            is PlexResult.Ok -> loaded.value
-            is PlexResult.Err -> {
-                notify("Continue Watching could not be loaded.", loaded.error)
-                before?.continueWatching.orEmpty()
-            }
-        }
-        parts.hubs.errorOrNull()?.let { notify("Some of Home could not be loaded.", it) }
+        if (before == null) _pinnedLibraries.value = PinnedLibraries.None
         // The titles of the Watchlist are looked up apart, and stay until they are again.
         val libraries = parts.libraries.map { library -> library.copy(items = before?.libraries?.firstOrNull { it.section.key == library.section.key }?.items.orEmpty()) }
-        _phase.value = Phase.Ready(Home(session, server, servers, libraries, resume, shown(parts.liveTv), parts.hubs.valueOrNull() ?: before?.hubs.orEmpty()))
+        val shown = Home(session, server, servers, libraries, before?.continueWatching.orEmpty(), before?.liveTv, before?.hubs.orEmpty()).updatedBy(parts)
+        _phase.value = Phase.Ready(shown)
+        if (!isKept) saveVisit(opened, parts)
+        parts.rest?.let { rest ->
+            accountLoads.launch {
+                try {
+                    val late = rest.await()
+                    val current = home?.takeIf { it.scope == OfflineScope(session.user.uuid, server.machineIdentifier) } ?: return@launch
+                    if (!isKept) saveVisit(opened, late)
+                    // Only what was missing, and only if nothing newer has come or been changed meanwhile.
+                    val rows = late.hubs.takeIf { current.hubs === shown.hubs }
+                    _phase.value = Phase.Ready(current.updatedBy(late.copy(pins = late.pins.takeIf { parts.pins == null }, hubs = rows, continueWatching = late.continueWatching.takeIf { parts.continueWatching == null })))
+                } finally {
+                    rest.cancel()
+                }
+            }
+        }
         loadPlaylists(server)
         if (!isKept) viewModelScope.launch { resumeDownloads(session.user.uuid) }
         loadShelves()
+        // Nothing on Home waits for Live TV, and a guide is the longest answer of all.
+        if (!isKept) accountLoads.launch { liveTv(server) }
         if (_profiles.value !is Remote.Loaded) loadProfiles()
         roomsJob?.cancel()
         refreshRooms()
@@ -1043,6 +1056,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         openPendingLink()
         // What was typed before there was a server to ask.
         (_search.value as? SearchState.Searching)?.takeIf { searchJob?.isActive != true }?.let { search(it.query) }
+    }
+
+    /** What the next start needs besides the library. */
+    private fun saveVisit(opened: OpenedAccount, parts: HomeParts) {
+        val pins = parts.pins?.valueOrNull() ?: return
+        val visit = LastVisit(opened.session.user, opened.server, opened.servers, pins, parts.hubs?.valueOrNull().orEmpty())
+        val asked = graph.answers.season
+        graph.appScope.launch { graph.lastVisits.save(visit, opened.session.token, asked) }
+    }
+
+    /** This Home with what loaded of [parts]. What failed is said, and stays as it was. */
+    private fun Home.updatedBy(parts: HomeParts): Home {
+        when (val loaded = parts.pins) {
+            is PlexResult.Ok -> _pinnedLibraries.value = PinnedLibraries(loaded.value)
+            is PlexResult.Err -> notify("Your pinned libraries could not be loaded.", loaded.error)
+            null -> Unit
+        }
+        parts.continueWatching?.errorOrNull()?.let { notify("Continue Watching could not be loaded.", it) }
+        parts.hubs?.errorOrNull()?.let { notify("Some of Home could not be loaded.", it) }
+        return copy(continueWatching = parts.continueWatching?.valueOrNull() ?: continueWatching, hubs = parts.hubs?.valueOrNull() ?: hubs)
     }
 
     // Discover Watchlist
@@ -1226,9 +1259,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Lists each server's libraries for the switcher. The current server's are already here; the others load beside Home. */
     private fun loadShelves() {
         val h = home ?: return
-        val current = LibrarySource.of(h.server, h.libraries.map { it.section }, hasLiveTv = h.liveTv?.channels?.isNotEmpty() == true)
         val others = h.servers.filter { it.machineIdentifier != h.server.machineIdentifier }
-        _shelves.value = listOf(ServerShelf(h.server.machineIdentifier, h.server.name, Remote.Loaded(current))) +
+        _shelves.value = listOf(shelfOf(h)) +
             others.map { other -> ServerShelf(other.machineIdentifier, other.name, _shelves.value.firstOrNull { it.id == other.machineIdentifier }?.libraries as? Remote.Loaded ?: Remote.Loading) } +
             unreachable.map { ServerShelf.failed(it.resource.clientIdentifier, it.resource.name, it.error) }
         noteLiveTv()
@@ -1242,9 +1274,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         when (val loaded = homeLoader.load(h.session, h.server) { watchChanges }) {
             // That the server is gone is said already.
             is PlexResult.Err -> if (ServerLoss.of(loaded.error) == null) notify("Home could not be refreshed. It shows what was here before.", loaded.error)
-            is PlexResult.Ok -> home?.takeIf { it.scope == h.scope }?.let { show(OpenedAccount(it.session, it.server, it.servers, unreachable, loaded.value)) }
+            is PlexResult.Ok -> home?.takeIf { it.scope == h.scope }?.let {
+                show(OpenedAccount(it.session, it.server, it.servers, unreachable, loaded.value))
+                loaded.value.rest?.join()
+            }
         }
     }
+
+    /** The libraries of Home's own server, which came with it. Until it says that it has no Live TV, it has it if it had it last time. */
+    private fun shelfOf(home: Home, hasLiveTv: Boolean = home.liveTv?.channels?.isNotEmpty() == true || LiveTvServer(home.session.user.uuid, home.server.machineIdentifier) in graph.preferences.liveTv): ServerShelf =
+        ServerShelf(home.server.machineIdentifier, home.server.name, Remote.Loaded(LibrarySource.of(home.server, home.libraries.map { it.section }, hasLiveTv)))
 
     private fun setShelf(shelf: ServerShelf) {
         _shelves.value = _shelves.value.map { if (it.id == shelf.id) shelf else it }
@@ -1644,15 +1683,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         fun known() = home?.takeIf { it.server.machineIdentifier == server.machineIdentifier }
         val before = guides[server.machineIdentifier] ?: known()?.liveTv
         val now = System.currentTimeMillis()
-        if (!again && before?.isCurrent(now) == true) return before
+        if (!again && before?.isCurrent(now) == true) return before.also { if (known()?.liveTv !== it) setLiveTv(server, it) }
         val loaded = homeLoader.liveTv(server)
         // A guide that cannot be read again is still right about what it lists.
-        if (loaded.guideError != null && before != null && now < before.windowEndMs) return before
+        if ((loaded.guideError != null || !loaded.isAnswered) && before != null && now < before.windowEndMs) return before
+        // Only a server that says so has no Live TV. One that was late or failed once keeps its place.
+        if (loaded.isAnswered && loaded.liveTv?.channels.isNullOrEmpty()) known()?.let { setShelf(shelfOf(it, hasLiveTv = false)) }
         val fresh = shown(loaded) ?: return null
         val guide = if (before == null) fresh else fresh.copy(guide = EpgGrid.refreshed(before.guide, fresh.guide, fresh.windowStartMs, now))
         guides[server.machineIdentifier] = guide
-        known()?.let { _phase.value = Phase.Ready(it.copy(liveTv = guide)) }
+        setLiveTv(server, guide)
         return guide
+    }
+
+    /** Puts [tv] where Home and the list of libraries find it, if [server] is Home's. */
+    private fun setLiveTv(server: VerifiedServer, tv: LiveTv) {
+        val current = home?.takeIf { it.server.machineIdentifier == server.machineIdentifier } ?: return
+        val now = current.copy(liveTv = tv)
+        _phase.value = Phase.Ready(now)
+        setShelf(shelfOf(now))
     }
 
     /** Loads everything [item]'s page shows. */
@@ -2414,9 +2463,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_together.value is TogetherState.InRoom || roomsJob?.isActive == true) return
         roomsJob = viewModelScope.launch {
             val rooms = graph.together.list(h.session).valueOrNull() ?: return@launch
-            if (_together.value is TogetherState.InRoom || home?.scope != h.scope) return@launch
-            _together.value = TogetherState.Lobby(rooms)
-            _roomMedia.value = _roomMedia.value.filterKeys { id -> rooms.any { it.id == id } }
+            if (home?.scope != h.scope) return@launch
+            showRooms(rooms)
             rooms.filterNot { it.id in _roomMedia.value }.forEach { room ->
                 launch {
                     val media = resolveMedia(h, room) ?: return@launch
@@ -2424,6 +2472,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun showRooms(rooms: List<Room>) {
+        if (_together.value is TogetherState.InRoom) return
+        _together.value = TogetherState.Lobby(rooms)
+        _roomMedia.value = _roomMedia.value.filterKeys { id -> rooms.any { it.id == id } }
     }
 
     /** The room may play from any server on the account, not only the selected one. */
@@ -2908,5 +2962,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
         /** How long a server may take to say that it is there. */
         const val LOOK_MS = 5_000L
+
+        /** How long the Watchlist's titles wait to be looked up in the libraries. */
+        const val WATCHLIST_AFTER_MS = 1_000L
     }
 }

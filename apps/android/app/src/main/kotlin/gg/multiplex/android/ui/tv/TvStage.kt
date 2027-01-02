@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +67,7 @@ import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.PictureAddress
 import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -236,7 +238,8 @@ internal fun TvBackdrop(dimmedFrom: Dp?, scrim: Float, picture: (Float, Float) -
     val far = lerp(palette.canvas, color, MultiplexTokens.Primitive.FrameAmbientTint)
     val near = lerp(palette.canvas, color, MultiplexTokens.Primitive.FrameAmbientTint / 3)
     Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(near, far)))) {
-        Crossfade(shown, Modifier.align(Alignment.TopEnd).size(width, height), Multiplex.fadeSpec(), label = "backdrop") { url ->
+        // The address of a picture changes with its server, and the picture stays the same.
+        updateTransition(shown, "backdrop").Crossfade(Modifier.align(Alignment.TopEnd).size(width, height), Multiplex.fadeSpec(), contentKey = { url -> url?.let { PictureAddress.parse(it)?.key ?: it } }) { url ->
             if (url != null) {
                 ServerPicture(
                     url,

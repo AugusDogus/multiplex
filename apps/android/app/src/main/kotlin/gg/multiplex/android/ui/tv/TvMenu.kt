@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
@@ -37,6 +38,7 @@ import androidx.compose.ui.semantics.selected
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.PinnedSource
 import gg.multiplex.core.auth.PlexUser
@@ -57,7 +59,7 @@ internal fun libraryPage(source: LibrarySource.OnServer): TvPage = if (source.ki
 
 /**
  * The menu under the profile: Search, Home, every pinned library by name, then Live TV when there
- * is any, All Libraries and Downloads. With nothing pinned it lists every library on [server], so
+ * is any, All Libraries, Watchlist and Downloads. With nothing pinned it lists every library on [server], so
  * a library is always one press away. Without a server yet only the fixed ones are there.
  */
 internal fun menuItems(server: VerifiedServer?, shelves: List<ServerShelf>, pins: List<PinnedSource>): List<MenuItem> {
@@ -68,7 +70,7 @@ internal fun menuItems(server: VerifiedServer?, shelves: List<ServerShelf>, pins
     return listOf(MenuItem(TvPage.Search, "Search"), MenuItem(TvPage.Home, "Home")) +
         listed.map { MenuItem(libraryPage(it), it.title, it.place.takeIf { several }) } +
         listOfNotNull(live?.let { MenuItem(libraryPage(it), it.title) }) +
-        listOf(MenuItem(TvPage.AllLibraries, "All Libraries"), MenuItem(TvPage.Downloads, "Downloads"))
+        listOf(MenuItem(TvPage.AllLibraries, "All Libraries"), MenuItem(TvPage.Watchlist, WATCHLIST), MenuItem(TvPage.Downloads, "Downloads"))
 }
 
 internal fun libraryIcon(kind: MediaKind): ImageVector = when (kind) {
@@ -84,6 +86,7 @@ private fun icon(page: TvPage): ImageVector = when (page) {
     is TvPage.Library -> libraryIcon(page.source.kind)
     is TvPage.LiveTv -> Icons.Default.LiveTv
     TvPage.AllLibraries -> Icons.Default.VideoLibrary
+    TvPage.Watchlist -> Icons.Default.Bookmark
     TvPage.Downloads -> Icons.Default.Download
     else -> Icons.Default.Home
 }

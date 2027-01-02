@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -73,6 +72,8 @@ import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.StayAtStart
+import gg.multiplex.android.ui.primitives.rememberListAhead
+import gg.multiplex.android.ui.primitives.rememberSettled
 import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
@@ -235,11 +236,12 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
         is Remote.Loaded -> if (h.value.isEmpty()) {
             Message("Nothing to recommend in ${browser.section.title} yet.")
         } else {
-            val list = rememberLazyListState()
+            val list = rememberListAhead()
             TitleFollows(list)
-            StayAtStart(list, h.value.first().run { hubIdentifier ?: title })
+            val rows = rememberSettled(remember(h.value) { keyed(h.value) }, list, key = { (key, _) -> key })
+            StayAtStart(list, rows.first().first)
             LazyColumn(Modifier.fillMaxSize(), list, contentPadding = screenPadding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(shelfGap)) {
-                hubShelves(h.value) { HubShelf(it, viewModel) }
+                hubShelves(rows) { HubShelf(it, viewModel) }
             }
         }
     }

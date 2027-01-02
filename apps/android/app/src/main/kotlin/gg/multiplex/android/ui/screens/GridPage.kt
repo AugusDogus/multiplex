@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -32,10 +31,12 @@ import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.FastScroll
 import gg.multiplex.android.ui.primitives.ListStop
 import gg.multiplex.android.ui.primitives.LongGrid
+import gg.multiplex.android.ui.primitives.StartWith
 import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.portraitColumns
 import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.primitives.rememberGridAhead
 import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.LetterIndex
@@ -74,7 +75,7 @@ internal fun PosterSkeletons() {
 internal fun PosterGrid(
     isWaiting: Boolean = false,
     first: Any? = null,
-    state: LazyGridState = rememberLazyGridState(),
+    state: LazyGridState = rememberGridAhead(),
     list: LongGrid = remember(state) { LongGrid(state, headers = 0) },
     stops: List<ListStop> = emptyList(),
     bubble: () -> String? = { null },
@@ -129,7 +130,8 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
     val waits = isSaid(state.error, lacks = !state.done)
     val tiles = gridSkeletonTiles()
     val isLoading = state.loading || (waits && !state.done)
-    val scroll = rememberLazyGridState()
+    val scroll = rememberGridAhead()
+    StartWith(paged, scroll)
     val headers = if (header == null) 0 else 1
     val list = remember(scroll, headers) { LongGrid(scroll, headers) }
     val currentSlots by rememberUpdatedState(slots)

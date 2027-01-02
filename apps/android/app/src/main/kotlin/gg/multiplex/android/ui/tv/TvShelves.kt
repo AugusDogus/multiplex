@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.SkeletonLine
 import gg.multiplex.android.ui.primitives.StayAtStart
+import gg.multiplex.android.ui.primitives.rememberListAhead
 import gg.multiplex.android.ui.primitives.rowsPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 
@@ -53,6 +54,8 @@ internal data class TvShelf(
     val cards: List<TvCardModel>,
     /** Whether cards carry their own captions; otherwise the title block speaks for the focused one. */
     val captioned: Boolean = false,
+    /** Whether the server sent it, rather than the app making it of what there is now. */
+    val fromServer: Boolean = false,
 ) {
     val row: FocusRow get() = FocusRow(key, cards.map { it.key }, start = true)
 }
@@ -71,7 +74,7 @@ internal fun TvGridColumn(lines: List<String>, content: LazyListScope.() -> Unit
  * down brings the next shelf into the same place.
  */
 @Composable
-internal fun TvColumn(rows: List<String>, modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), rest: Dp = shelfHeader, gap: Dp = Tv.gap, top: Dp = Tv.px(0), content: LazyListScope.() -> Unit) {
+internal fun TvColumn(rows: List<String>, modifier: Modifier = Modifier, state: LazyListState = rememberListAhead(), rest: Dp = shelfHeader, gap: Dp = Tv.gap, top: Dp = Tv.px(0), content: LazyListScope.() -> Unit) {
     val pinned = with(LocalDensity.current) { rest.toPx() }
     RevealRows(rows, state)
     CompositionLocalProvider(LocalBringIntoViewSpec provides remember(pinned) { PinnedScroll(pinned) }) {
@@ -129,7 +132,7 @@ internal fun TvTrackColumn(rows: List<String>, row: Dp, height: Dp, content: Laz
 /** One row that scrolls sideways under a fixed focus: the focused card stays at the content edge. */
 @Composable
 internal fun <T> TvRow(row: String, items: List<T>, key: (T) -> String, modifier: Modifier = Modifier, inset: Dp = Tv.inset, gap: Dp = Tv.gap, card: @Composable (T) -> Unit) {
-    val state = rememberLazyListState()
+    val state = rememberListAhead()
     val keys = remember(items) { items.map(key) }
     val start = with(LocalDensity.current) { inset.toPx() }
     val edge = with(LocalDensity.current) { gap.toPx() }

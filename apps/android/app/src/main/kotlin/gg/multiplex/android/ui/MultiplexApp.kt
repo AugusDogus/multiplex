@@ -66,11 +66,15 @@ import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SignOutSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.reach.Reaching
+import kotlinx.coroutines.delay
 
 /** What the bottom chrome on screen covers, in px and with system insets, so a notice floats right above it. */
 internal class BottomChrome {
     /** The navigation bar and mini-player. */
     var shellPx by mutableIntStateOf(0)
+
+    /** The notice above those that the page's server is gone. */
+    var noticePx by mutableIntStateOf(0)
 
     /** The player's controls; null while no video is on screen. */
     var playerPx by mutableStateOf<Int?>(null)
@@ -96,9 +100,10 @@ fun MultiplexApp(viewModel: AppViewModel) {
             if (!pip) {
                 val system = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
                 val covered = with(LocalDensity.current) { (chrome.playerPx ?: chrome.shellPx).toDp() }
+                val notices = with(LocalDensity.current) { (if (chrome.playerPx == null) chrome.noticePx else 0).toDp() }
                 val gap = Multiplex.spacing.half
                 Column(
-                    Modifier.align(Alignment.BottomCenter).displayCutoutPadding().padding(start = gap, end = gap, bottom = maxOf(system, covered) + gap),
+                    Modifier.align(Alignment.BottomCenter).displayCutoutPadding().padding(start = gap, end = gap, bottom = maxOf(system, covered) + notices + gap),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(gap),
                 ) {
@@ -146,7 +151,7 @@ private fun Screens(viewModel: AppViewModel) {
     // Where the viewer gets while the server has not answered.
     val waiting = rememberNavigator(viewModel)
     when (val p = phase) {
-        Phase.Starting -> WaitingShell(viewModel, waiting, "Starting Multiplex")
+        Phase.Starting -> if (isStartSlow()) WaitingShell(viewModel, waiting, "Starting Multiplex")
         is Phase.SignIn -> SignInScreen(
             p.step,
             onStart = viewModel::startLink,
@@ -158,6 +163,17 @@ private fun Screens(viewModel: AppViewModel) {
         // Everything under the shell belongs to one profile and one selected server.
         is Phase.Ready -> key(p.home.scope) { ServerScope(viewModel, p.home.server) { Shell(viewModel, p.home, waiting) } }
     }
+}
+
+/** Whether Android's launch screen has gone before anything was there. Until then a skeleton would not be seen, and drawing it only holds up what was kept. */
+@Composable
+internal fun isStartSlow(): Boolean {
+    var isSlow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(MainActivity.LAUNCH_MS)
+        isSlow = true
+    }
+    return isSlow
 }
 
 /** Nothing moves away under a viewer who is [busy] with a list of servers or with a download. */

@@ -91,14 +91,14 @@ internal sealed interface TvCardModel {
             get() = (media?.let { TvStage.of(it.server, it.item) } ?: TvStage(null, label)).copy(subtitle = names)
     }
 
-    /** A Watchlist title that is not on this server. */
-    data class Listed(override val server: VerifiedServer, val entry: WatchlistItem) : TvCardModel {
+    /** A Watchlist title, by the picture Discover has of it. [owned] is what this server has of it, once that is known. */
+    data class Listed(override val server: VerifiedServer, val entry: WatchlistItem, val owned: MediaItem? = null) : TvCardModel {
         override val key: String get() = "listed:${entry.ratingKey}"
         override val shape: CardShape get() = CardShape.Poster
         override val label: String get() = entry.title
         override val lines: List<String> get() = listOfNotNull(entry.year?.toString())
         override val image: String? get() = entry.thumb
-        override val stage: TvStage get() = TvStage(server, entry.title, facts = listOfNotNull(entry.year?.toString(), "Not on ${server.name}"), art = entry.art)
+        override val stage: TvStage get() = TvStage(server, entry.title, facts = listOfNotNull(entry.year?.toString()), art = entry.art)
     }
 
     /** What a channel is showing now. */
@@ -158,6 +158,7 @@ internal fun TvModelCard(spot: FocusSpot, card: TvCardModel, captioned: Boolean,
     val resuming = item?.progress?.takeIf { it > 0f }
     val hasOptions = when (card) {
         is TvCardModel.Title -> canMark(card.item)
+        is TvCardModel.Listed -> card.owned != null
         is TvCardModel.OpenRoom -> !card.joined
         else -> false
     }
