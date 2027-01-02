@@ -118,17 +118,19 @@ class PlexAuth(
     /**
      * Poll until the strong [pin] is linked or no longer can be, and at once whenever [checkNow]
      * has something. A check that fails for now says nothing about the PIN: the phone changes
-     * networks, or its owner is in another app for a code, while Plex's page is open. Null once
-     * the page [isClosed] and Plex says that nobody signed in on it.
+     * networks, or its owner is in another app for a code, while Plex's page is open. Once they
+     * are back ([isBack]) and Plex says that nobody signed in on it, [givesUp] decides whether to
+     * end with null.
      */
-    suspend fun waitForStrongToken(pin: Pin, intervalMs: Long, checkNow: ReceiveChannel<Unit>, isClosed: () -> Boolean): PlexResult<String>? {
+    suspend fun waitForStrongToken(pin: Pin, intervalMs: Long, checkNow: ReceiveChannel<Unit>, isBack: () -> Boolean, givesUp: () -> Boolean): PlexResult<String>? {
         while (true) {
-            val closed = isClosed()
+            // Asked before Plex is: whoever comes back while it answers gets a check of their own.
+            val back = isBack()
             when (val checked = checkStrongPin(pin)) {
                 is PlexResult.Ok -> when (val status = checked.value.status(clock())) {
                     is PinStatus.Linked -> return PlexResult.ok(status.token)
                     PinStatus.Expired -> return expired(pin)
-                    is PinStatus.Pending -> if (closed) return null
+                    is PinStatus.Pending -> if (back && givesUp()) return null
                 }
                 is PlexResult.Err -> when (val error = checked.error) {
                     is PlexError.Network -> if (pin.status(clock()) is PinStatus.Expired) return expired(pin)

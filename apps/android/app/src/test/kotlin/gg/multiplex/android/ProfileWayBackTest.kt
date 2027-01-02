@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,6 +24,8 @@ import androidx.lifecycle.viewModelScope
 import com.sun.net.httpserver.HttpServer
 import gg.multiplex.android.playback.PlaybackService
 import gg.multiplex.android.ui.MultiplexApp
+import gg.multiplex.android.ui.screens.SIGN_OUT
+import gg.multiplex.android.ui.screens.SIGN_OUT_GOES
 import gg.multiplex.android.ui.screens.SWITCH_PROFILE
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
@@ -30,6 +33,12 @@ import gg.multiplex.android.ui.tv.TvTheme
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.reach.NextTry
 import gg.multiplex.core.reach.Reconnect
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,12 +50,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.time.Duration
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 /** The app on a plex.tv of its own, which lists no server for anybody. */
 class LonelyApplication : MultiplexApplication() {
@@ -167,6 +170,25 @@ class ProfileWayBackTest {
         await { (model.phase.value as? Phase.Reaching)?.let { it.offlineProfile == "sam" && it.state.hasCard } == true }
         compose.waitForIdle()
         assertEquals("the list has closed", false, isShown("Guest"))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `signing out on the phone's card asks first`() {
+        val model = onPhone()
+        awaitText("No server to connect to")
+        compose.onNodeWithText(SIGN_OUT).performClick()
+        awaitText(SIGN_OUT_GOES)
+        assertEquals("guest-token", app.graph.credentials.token)
+        compose.onNodeWithText("Cancel").performClick()
+        await { !isShown(SIGN_OUT_GOES) }
+        assertEquals("guest-token", app.graph.credentials.token)
+
+        compose.onNodeWithText(SIGN_OUT).performClick()
+        awaitText(SIGN_OUT_GOES)
+        compose.onAllNodesWithText(SIGN_OUT).onLast().performClick()
+        await { model.phase.value is Phase.SignIn }
+        assertEquals(null, app.graph.credentials.token)
     }
 
     @Test

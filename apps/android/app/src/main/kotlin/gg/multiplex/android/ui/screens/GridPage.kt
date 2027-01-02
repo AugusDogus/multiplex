@@ -26,17 +26,11 @@ import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.StayAtStart
 import gg.multiplex.android.ui.primitives.TileSkeleton
+import gg.multiplex.android.ui.primitives.portraitColumns
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.flow.distinctUntilChanged
-
-/** The least a grid shows across. */
-private const val MIN_COLUMNS = 3
-
-/** Columns in portrait: three on phones, and as many posters as fit on a tablet held upright. */
-@Composable
-private fun portraitColumns(): Int = maxOf(MIN_COLUMNS, (Multiplex.viewport.width / (posterWidth() + Multiplex.spacing.gutter)).toInt())
 
 /** How many tiles from the end the next page starts loading. */
 private const val LOAD_AHEAD = 20
@@ -50,12 +44,16 @@ internal fun gridSkeletonTiles(): Int {
     return tilesPastEdge(columns, width)
 }
 
-/** The width of one tile in [PosterGrid]. */
+/** The width of one tile in [PosterGrid], which is that of a poster anywhere else. */
 @Composable
-internal fun gridTileWidth(): Dp {
-    val spacing = Multiplex.spacing
-    val columns = portraitColumns()
-    return if (Multiplex.viewport.isExpanded) posterWidth() else (Multiplex.viewport.width - spacing.gutter * 2 - spacing.half * (columns - 1)) / columns
+internal fun gridTileWidth(): Dp = posterWidth()
+
+/** A grid of what is not here yet. */
+@Composable
+internal fun PosterSkeletons() {
+    val width = gridTileWidth()
+    val tiles = gridSkeletonTiles()
+    PosterGrid(isWaiting = true) { items(tiles) { TileSkeleton(width) } }
 }
 
 /** A vertical grid of cards: three across on phones, as many as fit on larger screens. With only a skeleton in it, it [isWaiting] and stays where it is. [first] is the key of its first title, for a grid that can get newer ones in front. */

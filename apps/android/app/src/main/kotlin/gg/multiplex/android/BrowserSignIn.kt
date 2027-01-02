@@ -38,6 +38,9 @@ class BrowserSignIn(
     private var opened: Prepared? = null
     private var isClosed = false
 
+    /** Set when the person came back from the page, until Plex said whether they signed in on it. */
+    private var isBack = false
+
     /** One PIN is asked for at a time: a press while one is on its way waits for that one. */
     private val asking = Mutex()
     private var preparing: Job? = null
@@ -57,6 +60,12 @@ class BrowserSignIn(
     }
 
     fun start() {
+        // Back from the page without having signed in: the same page opens again.
+        saved.get()?.takeIf { isWaiting }?.let(auth::signInPage)?.let { page ->
+            isBack = false
+            onStep(SignInStep.Browser(page))
+            return onOpen(page)
+        }
         waiting?.cancel()
         val pin = prepared?.takeIf(::isFresh)?.pin
         if (pin != null) return open(pin)
@@ -76,12 +85,18 @@ class BrowserSignIn(
             saved.set(null)
             return false
         }
-        return wait(pin) != null
+        return wait(pin, isBack = true) != null
     }
 
-    /** The person is back: ask Plex now. Nothing happens unless a sign-in is under way. */
+    /**
+     * The person is back: ask Plex now. If they have not signed in they can open the page again, and
+     * it is still waited for, since the page may be open in a browser of its own. Nothing happens
+     * unless a sign-in is under way.
+     */
     fun checkNow() {
-        if (isWaiting) checks.trySend(Unit)
+        if (!isWaiting) return
+        isBack = true
+        checks.trySend(Unit)
     }
 
     /** The person closed the page. They may have signed in first, so Plex has the last word. */
@@ -109,12 +124,19 @@ class BrowserSignIn(
     }
 
     /** The page [pin] is linked on, once waiting for that has started. */
-    private fun wait(pin: Pin): String? {
+    private fun wait(pin: Pin, isBack: Boolean = false): String? {
         val page = auth.signInPage(pin) ?: return null
         isClosed = false
+        this.isBack = isBack
         onStep(SignInStep.Browser(page))
         waiting = scope.launch {
-            val token = auth.waitForStrongToken(pin, pollMs, checks) { isClosed }
+            val token = auth.waitForStrongToken(pin, pollMs, checks, isBack = ::isBack) {
+                if (!isClosed) {
+                    this@BrowserSignIn.isBack = false
+                    onStep(SignInStep.Browser(page, isOpen = false))
+                }
+                isClosed
+            }
             if (token != null) {
                 onEnd(token)
             } else {

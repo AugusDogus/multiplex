@@ -2,8 +2,6 @@ package gg.multiplex.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -14,7 +12,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -55,7 +56,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -80,8 +80,8 @@ import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
 import gg.multiplex.android.Remote
+import gg.multiplex.android.ui.ACCOUNT
 import gg.multiplex.android.ui.LocalNavigator
-import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.MultiplexSheet
 import gg.multiplex.android.ui.primitives.SkeletonLine
 import gg.multiplex.android.ui.theme.Multiplex
@@ -89,6 +89,7 @@ import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.playback.PlaybackSetting
 
 /** "Owned · Local", "Shared · Remote", "Shared · Relay". */
 fun connectionLabel(server: VerifiedServer): String = listOf(
@@ -118,47 +119,101 @@ private val ProfilePhotoSize = 32.dp
 const val SWITCH_PROFILE = "Switch Profile"
 const val SERVER = "Server"
 
-/** What the drawer shows: itself, or one of its lists. */
-private enum class Drawer { Account, Profiles, Servers }
+const val SIGN_OUT = "Sign Out"
+
+/** What the account drawer shows: itself, or something opened from it. [up] is where its way back leads. */
+internal sealed interface Drawer {
+    val title: String
+    val up: Drawer?
+
+    data object Account : Drawer {
+        override val title = ACCOUNT
+        override val up = null
+    }
+
+    data object Profiles : Drawer {
+        override val title = SWITCH_PROFILE
+        override val up = Account
+    }
+
+    data object Servers : Drawer {
+        override val title = SERVER
+        override val up = Account
+    }
+
+    data object Settings : Drawer {
+        override val title = SETTINGS
+        override val up = Account
+    }
+
+    data object Playback : Drawer {
+        override val title = PLAYBACK
+        override val up = Settings
+    }
+
+    data class Choices(val setting: PlaybackSetting) : Drawer {
+        override val title = setting.label
+        override val up = Playback
+    }
+
+    data object About : Drawer {
+        override val title = ABOUT
+        override val up = Settings
+    }
+
+    data object SignOut : Drawer {
+        override val title = "$SIGN_OUT?"
+        override val up = Account
+    }
+}
+
+/** The drawer's share of the window, and the least it takes of a low one: whatever it shows, it stays as tall. */
+private const val DRAWER_FRACTION = 0.5f
+private val LeastDrawer = 420.dp
+
+/** The sheet of the drawer, always of one size. A keyboard moves it up. */
+@Composable
+private fun DrawerSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val height = maxOf(Multiplex.viewport.height * DRAWER_FRACTION, LeastDrawer)
+    MultiplexSheet(onDismiss) { Box(Modifier.imePadding().height(height)) { content() } }
+}
 
 /**
  * The account drawer, over whatever is on screen: who is signed in and their plan, the way to the
- * other profiles and servers when there are any, Settings and Sign Out. The lists open inside it.
+ * other profiles and servers when there are any, Settings and Sign Out. All of them open inside it.
  * Without [home] no server has answered yet, and [user] may not be known.
  */
 @Composable
-internal fun YouSheet(user: PlexUser?, home: Home?, viewModel: AppViewModel, onDismiss: () -> Unit) {
+internal fun YouSheet(open: Drawer, user: PlexUser?, home: Home?, viewModel: AppViewModel, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
     val loaded by viewModel.profiles.collectAsStateWithLifecycle()
     val profiles = (loaded as? Remote.Loaded)?.value.orEmpty()
-    var drawer by rememberSaveable { mutableStateOf(Drawer.Account) }
     DisposableEffect(viewModel) { onDispose { viewModel.clearProfilePinError() } }
-    val still = Multiplex.env.reducedMotion
     val fade = Multiplex.fadeSpec()
-    MultiplexSheet(onDismiss) {
-        val back = { drawer = Drawer.Account }
-        BackHandler(enabled = drawer != Drawer.Account, onBack = back)
-        AnimatedContent(
-            if (home == null) Drawer.Account else drawer,
-            transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)).using(if (still) SizeTransform { _, _ -> snap() } else SizeTransform()) },
-            label = "drawer",
-        ) { shown ->
-            when {
-                home == null || shown == Drawer.Account -> AccountDrawer(
+    DrawerSheet(onDismiss) {
+        val back = { nav.drawer = open.up }
+        BackHandler(enabled = open.up != null, onBack = back)
+        AnimatedContent(open, transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) }, label = "drawer") { shown ->
+            when (shown) {
+                Drawer.Account -> AccountDrawer(
                     user,
-                    profiles = profiles.size,
+                    profiles = if (home == null) 0 else profiles.size,
                     server = home?.server?.name?.takeIf { home.servers.size > 1 },
-                    onProfiles = { drawer = Drawer.Profiles },
-                    onServers = { drawer = Drawer.Servers },
-                    onSettings = { onDismiss(); nav.push(Page.Settings) },
-                    onSignOut = { onDismiss(); viewModel.signOut() },
-                )
-                shown == Drawer.Profiles -> DrawerList(SWITCH_PROFILE, back) { ProfileRows(home.session.user.uuid, viewModel, profiles) }
-                else -> DrawerList(SERVER, back) {
-                    ServerRows(home.servers, home.server) { server ->
+                ) { nav.drawer = it }
+                Drawer.Profiles -> DrawerList(shown.title, back) { ProfileRows(user?.uuid, viewModel, profiles) }
+                Drawer.Servers -> DrawerList(shown.title, back) {
+                    if (home != null) ServerRows(home.servers, home.server) { server ->
                         onDismiss()
                         viewModel.switchServer(server)
                     }
+                }
+                Drawer.Settings -> DrawerList(shown.title, back) { SettingsRows(user) { nav.drawer = it } }
+                Drawer.Playback -> DrawerList(shown.title, back) { PlaybackRows(viewModel) { nav.drawer = Drawer.Choices(it) } }
+                is Drawer.Choices -> DrawerPage(shown.title, back) { ChoiceRows(shown.setting, viewModel, onChosen = back) }
+                Drawer.About -> DrawerList(shown.title, back) { AboutRows() }
+                Drawer.SignOut -> SignOutQuestion(user?.uuid, viewModel, back) {
+                    onDismiss()
+                    viewModel.signOut()
                 }
             }
         }
@@ -169,30 +224,77 @@ internal fun YouSheet(user: PlexUser?, home: Home?, viewModel: AppViewModel, onD
 @Composable
 internal fun ProfileSheet(current: String?, viewModel: AppViewModel, profiles: List<HomeUser>, onDismiss: () -> Unit) {
     DisposableEffect(viewModel) { onDispose { viewModel.clearProfilePinError() } }
-    MultiplexSheet(onDismiss) { DrawerList(SWITCH_PROFILE, onDismiss) { ProfileRows(current, viewModel, profiles) } }
+    DrawerSheet(onDismiss) { DrawerList(SWITCH_PROFILE, onDismiss) { ProfileRows(current, viewModel, profiles) } }
+}
+
+/** The drawer's question before signing out alone, for the same viewer. */
+@Composable
+internal fun SignOutSheet(profile: String?, viewModel: AppViewModel, onDismiss: () -> Unit) =
+    DrawerSheet(onDismiss) { SignOutQuestion(profile, viewModel, onDismiss, viewModel::signOut) }
+
+internal const val SIGN_OUT_GOES = "Your recent searches, and the pages and pictures Multiplex remembers."
+internal const val SIGN_OUT_STAYS = "Everything on Plex and on your servers, and the settings of this device."
+
+/** What becomes of [downloads] titles, finished or not. They belong to the profile that wanted them, and nobody else sees them. */
+internal fun downloadsStay(downloads: Int): String? = when (downloads) {
+    0 -> null
+    1 -> "Your download. It is hidden until you sign back in."
+    else -> "Your $downloads downloads. They are hidden until you sign back in."
+}
+
+/** Asks before signing out, and says what goes from this device and what does not. */
+@Composable
+private fun SignOutQuestion(profile: String?, viewModel: AppViewModel, onBack: () -> Unit, onSignOut: () -> Unit) {
+    val states by viewModel.downloads.collectAsStateWithLifecycle()
+    val downloads = states.keys.count { it.profileUuid == profile }
+    SignOutQuestion(downloads, onBack, onSignOut)
+}
+
+@Composable
+internal fun SignOutQuestion(downloads: Int, onBack: () -> Unit, onSignOut: () -> Unit) {
+    val spacing = Multiplex.spacing
+    DrawerPage("$SIGN_OUT?", onBack) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = spacing.gutter, vertical = spacing.half), Arrangement.spacedBy(spacing.gutter)) {
+            SignOutNote("What Goes", listOf(SIGN_OUT_GOES))
+            SignOutNote("What Stays", listOfNotNull(downloadsStay(downloads), SIGN_OUT_STAYS))
+        }
+        Row(Modifier.padding(spacing.gutter), Arrangement.spacedBy(spacing.half)) {
+            OutlinedButton(onClick = onBack, Modifier.weight(1f)) { Text("Cancel") }
+            Button(onClick = onSignOut, Modifier.weight(1f)) { Text(SIGN_OUT) }
+        }
+    }
+}
+
+@Composable
+private fun SignOutNote(title: String, lines: List<String>) = Column(verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.quarter)) {
+    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = Multiplex.palette.textSecondary)
+    lines.forEach { Text(it, style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textPrimary) }
 }
 
 /** The drawer itself. [server] is the open one, when there is another to choose. */
 @Composable
-internal fun AccountDrawer(user: PlexUser?, profiles: Int, server: String?, onProfiles: () -> Unit, onServers: () -> Unit, onSettings: () -> Unit, onSignOut: () -> Unit) {
+internal fun AccountDrawer(user: PlexUser?, profiles: Int, server: String?, onOpen: (Drawer) -> Unit) {
     val spacing = Multiplex.spacing
     val palette = Multiplex.palette
     val type = MaterialTheme.typography
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter), Arrangement.spacedBy(spacing.half + spacing.quarter)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = spacing.quarter), Arrangement.spacedBy(spacing.half + spacing.quarter), Alignment.CenterVertically) {
-            Avatar(user?.title.orEmpty(), user?.thumb, AccountPhoto)
-            Column(Modifier.weight(1f)) {
-                if (user == null) SkeletonLine(type.titleLarge, Modifier.fillMaxWidth(NAME_WIDTH))
-                else Text(user.title, style = type.titleLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                if (user?.hasPlexPass == true) Text(user.plexPassLabel, style = type.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    // Sign Out stands at the bottom, apart from what is pressed more often.
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter), Arrangement.SpaceBetween) {
+        Column(Modifier.padding(bottom = spacing.half + spacing.quarter), Arrangement.spacedBy(spacing.gutter)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(spacing.half + spacing.quarter), Alignment.CenterVertically) {
+                Avatar(user?.title.orEmpty(), user?.thumb, AccountPhoto)
+                Column(Modifier.weight(1f)) {
+                    if (user == null) SkeletonLine(type.titleLarge, Modifier.fillMaxWidth(NAME_WIDTH))
+                    else Text(user.title, style = type.titleLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                    if (user?.hasPlexPass == true) Text(user.plexPassLabel, style = type.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            RowGroup {
+                if (profiles > 1) GroupRow(SWITCH_PROFILE, Icons.Outlined.People, "$profiles profiles", { onOpen(Drawer.Profiles) })
+                if (server != null) GroupRow(SERVER, Icons.Default.Dns, server, { onOpen(Drawer.Servers) })
+                GroupRow(SETTINGS, Icons.Outlined.Settings, null, { onOpen(Drawer.Settings) }, isLast = true)
             }
         }
-        RowGroup {
-            if (profiles > 1) GroupRow(SWITCH_PROFILE, Icons.Outlined.People, "$profiles profiles", onProfiles)
-            if (server != null) GroupRow(SERVER, Icons.Default.Dns, server, onServers)
-            GroupRow(SETTINGS, Icons.Outlined.Settings, null, onSettings, isLast = true)
-        }
-        RowGroup { GroupRow("Sign Out", Icons.AutoMirrored.Filled.Logout, null, onSignOut, opens = false, isLast = true) }
+        RowGroup { GroupRow(SIGN_OUT, Icons.AutoMirrored.Filled.Logout, null, { onOpen(Drawer.SignOut) }, opens = false, isLast = true) }
     }
 }
 
@@ -220,16 +322,21 @@ private fun GroupRow(label: String, icon: ImageVector, value: String?, onClick: 
     if (!isLast) HorizontalDivider(color = palette.surface4)
 }
 
-/** One of the drawer's lists, under its name and the way back. */
+/** One of the drawer's lists, under its name and the way back. What is longer than the drawer scrolls. */
 @Composable
-internal fun DrawerList(title: String, onBack: () -> Unit, rows: @Composable () -> Unit) {
+internal fun DrawerList(title: String, onBack: () -> Unit, rows: @Composable () -> Unit) = DrawerPage(title, onBack) {
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = Multiplex.spacing.half)) { rows() }
+}
+
+@Composable
+private fun DrawerPage(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val spacing = Multiplex.spacing
-    Column(Modifier.imePadding()) {
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = (spacing.gutter - (MenuTarget - BackGlyph) / 2).coerceAtLeast(0.dp), end = spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", Modifier.size(BackGlyph)) }
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
         }
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = spacing.half)) { rows() }
+        content()
     }
 }
 

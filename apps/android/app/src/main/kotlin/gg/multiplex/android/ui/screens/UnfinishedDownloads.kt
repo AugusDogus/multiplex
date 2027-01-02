@@ -68,7 +68,8 @@ internal fun UnfinishedDownload(ticket: DownloadTicket, state: DownloadState, wi
                 menu = { CardMenuButton(title) { menu = true } },
                 onClickLabel = MORE_ACTIONS,
             )
-            Text(shortStatus(state), Modifier.width(width), style = type.labelMedium, color = if (failed) palette.warning else palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // Both lines are always there, or what is below would move each time it says something else.
+            Text(shortStatus(state), Modifier.width(width), style = type.labelMedium, color = if (failed) palette.warning else palette.textSecondary, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.align(Alignment.TopEnd).size(MenuTarget)) {
             DropdownMenu(menu, { menu = false }, shape = Multiplex.sheetShape) {

@@ -122,11 +122,31 @@ class BrowserSignInTest {
         signIn.checkNow()
         until("checked again") { checked.get() == 2 }
         delay(SETTLE_MS)
-        assertEquals("the page can be opened again", SignInStep.Browser(page(1)), steps.last())
+        assertEquals("the button is back", SignInStep.Browser(page(1), isOpen = false), steps.last())
         assertTrue(ends.isEmpty())
+        signIn.start()
+        assertEquals(SignInStep.Browser(page(1)), steps.last())
+        assertEquals("it opens the same page", listOf(page(1), page(1)), opened)
+        assertEquals(1, created.get())
         linked = true
         signIn.checkNow()
         until("signed in") { ends == listOf(PlexResult.ok("token-1")) }
+    }
+
+    @Test
+    fun `polling alone never gives the button back while the page is open`() = signIn(pollMs = 5) { signIn ->
+        signIn.start()
+        until("polled for a while") { checked.get() > 5 }
+        assertEquals(SignInStep.Browser(page(1)), steps.last())
+    }
+
+    @Test
+    fun `an app that was stopped and is opened again unfinished has its button back`() {
+        saved = Pin(9, "code-9", expiresAt = Instant.ofEpochMilli(LIFE_MS).toString())
+        signIn { signIn ->
+            assertTrue(signIn.resume())
+            until("Plex was asked") { steps.last() == SignInStep.Browser(page(9), isOpen = false) }
+        }
     }
 
     @Test

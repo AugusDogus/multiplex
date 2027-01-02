@@ -23,7 +23,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.Home
-import gg.multiplex.android.Remote
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.Watchlist
 import gg.multiplex.android.ui.AwayPage
@@ -31,6 +30,7 @@ import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexShelf
@@ -65,13 +65,6 @@ internal fun bottomClearance(): Dp {
 internal fun screenPadding(horizontal: Dp = Multiplex.spacing.gutter): PaddingValues =
     PaddingValues(start = horizontal, end = horizontal, top = LocalChromePadding.current.calculateTopPadding(), bottom = bottomClearance())
 
-/** The Watchlist shelf's entries: what Discover holds plus taps still saving; nothing until it loads. */
-fun watchlistShelf(watchlist: Remote<Watchlist>): List<WatchlistItem> = (watchlist as? Remote.Loaded)?.value?.visible.orEmpty()
-
-/** Shown when a Watchlist title is not in any library on the current server. */
-fun watchlistMissing(entry: WatchlistItem, serverName: String): String =
-    "${entry.title} is on your Watchlist but not in the libraries on $serverName."
-
 /** Home's row titles, top to bottom. A row with nothing in it is not there. */
 fun homeRows(hasRooms: Boolean, resuming: List<MediaItem>, watchlist: List<WatchlistItem>, hubs: List<Hub>): List<String> =
     listOfNotNull(WATCH_TOGETHER.takeIf { hasRooms }, CONTINUE_WATCHING.takeIf { resuming.isNotEmpty() }, WATCHLIST.takeIf { watchlist.isNotEmpty() }) + hubs.map { it.title }
@@ -100,6 +93,7 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
     val list = rememberLazyListState()
     // A room or the Watchlist can arrive later, above everything else.
     StayAtStart(list, rows.firstOrNull())
+    TitleFollows(list)
     if (rows.isEmpty()) {
         if (isServerAway()) return AwayPage { Shelves("Loading ${home.server.name}") }
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")

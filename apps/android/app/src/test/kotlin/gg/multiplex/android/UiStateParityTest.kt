@@ -1,34 +1,34 @@
 package gg.multiplex.android
 
+import gg.multiplex.android.ui.ACCOUNT
 import gg.multiplex.android.ui.Destination
 import gg.multiplex.android.ui.OFFLINE
-import gg.multiplex.android.ui.YOU
+import gg.multiplex.android.ui.SEARCH
 import gg.multiplex.android.ui.screens.AUTO_PLAY
 import gg.multiplex.android.ui.screens.COPY_ROOM_LINK
 import gg.multiplex.android.ui.screens.ItemAction
 import gg.multiplex.android.ui.screens.NO_SUBTITLES
 import gg.multiplex.android.ui.screens.PlaybackSpeeds
+import gg.multiplex.android.ui.screens.SIGN_IN
 import gg.multiplex.android.ui.screens.SettingsPane
+import gg.multiplex.android.ui.screens.WAITING_FOR_SIGN_IN
+import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.createRoomLabel
 import gg.multiplex.android.ui.screens.homeRows
 import gg.multiplex.android.ui.screens.invitable
 import gg.multiplex.android.ui.screens.libraryOf
-import gg.multiplex.android.ui.screens.speedLabel
-import gg.multiplex.android.ui.screens.FINISH_SIGN_IN
-import gg.multiplex.android.ui.screens.OPEN_SIGN_IN
-import gg.multiplex.android.ui.screens.WAITING_FOR_SIGN_IN
 import gg.multiplex.android.ui.screens.linkPrompt
-import gg.multiplex.android.ui.screens.openLinkLabel
 import gg.multiplex.android.ui.screens.listSummary
+import gg.multiplex.android.ui.screens.openLinkLabel
+import gg.multiplex.android.ui.screens.roomPeople
+import gg.multiplex.android.ui.screens.speedLabel
 import gg.multiplex.android.ui.screens.timeLeft
+import gg.multiplex.core.account.Friend
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Library
-import gg.multiplex.core.account.Friend
 import gg.multiplex.core.media.MediaFacts
-import gg.multiplex.core.together.Participant
-import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
@@ -39,21 +39,22 @@ import gg.multiplex.core.syncplay.LinkState
 import gg.multiplex.core.syncplay.SyncPlayOptions
 import gg.multiplex.core.syncplay.SyncPlaySession
 import gg.multiplex.core.syncplay.SyncPlaySocket
+import gg.multiplex.core.together.Participant
+import gg.multiplex.core.together.ParticipantStatus
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomUser
 import gg.multiplex.core.together.SourceUri
+import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import gg.multiplex.android.ui.screens.roomPeople
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /**
  * Loads `spec/conformance/parity.contract.json` and sweeps every Android screen it lists: each
@@ -131,8 +132,7 @@ class UiStateParityTest {
             linkPrompt(Endpoints.Live.linkUrl),
             linkPrompt(Endpoints.Emulator("http://127.0.0.1:32401").linkUrl),
             openLinkLabel(Endpoints.Live.linkUrl),
-            FINISH_SIGN_IN,
-            OPEN_SIGN_IN,
+            SIGN_IN,
             WAITING_FOR_SIGN_IN,
         ),
         "home" to homeRows(hasRooms = true, home.continueWatching, emptyList(), home.hubs) + MediaFacts.cardLines(episode) + MediaFacts.chips(episode) + OFFLINE,
@@ -152,10 +152,11 @@ class UiStateParityTest {
     }
 
     @Test
-    fun `the phone bar has exactly the contract's items in order, and You is not a destination`() {
-        val tabs = contract.getValue("navigation").jsonObject.getValue("mobileTabs").jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(tabs, Destination.entries.map { it.label } + YOU)
-        assertFalse(YOU in Destination.entries.map { it.label })
+    fun `the phone bar has exactly the contract's places in order, and the top bar its tools`() {
+        fun named(key: String) = contract.getValue("navigation").jsonObject.getValue(key).jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(named("phonePlaces"), Destination.places(withLiveTv = true).map { it.label })
+        assertEquals(named("phonePlaces") - "Live TV", Destination.places(withLiveTv = false).map { it.label })
+        assertEquals(named("phoneTools"), listOf(WATCHLIST, SEARCH, ACCOUNT))
     }
 
     @Test

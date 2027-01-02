@@ -1,6 +1,7 @@
 package gg.multiplex.android
 
 import android.content.Context
+import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.playback.Language
 import gg.multiplex.core.playback.PlaybackDefaults
@@ -76,6 +77,13 @@ class AppPreferences(context: Context, endpoints: Endpoints) {
             prefs.edit().putString(libraryKey, value?.saved).apply()
         }
 
+    private val liveTvKey = "liveTv:${CredentialStore.tokenKey(endpoints)}"
+
+    /** Every server that had Live TV when it was asked last, for the profile that asked. */
+    var liveTv: Set<LiveTvServer>
+        get() = prefs.getStringSet(liveTvKey, null).orEmpty().map { LiveTvServer(it.substringBefore('/'), it.substringAfter('/')) }.toSet()
+        set(value) = prefs.edit().putStringSet(liveTvKey, value.map { "${it.profile}/${it.machineIdentifier}" }.toSet()).apply()
+
     private val searchesPrefix = "searches:${CredentialStore.tokenKey(endpoints)}:"
     private val _searches = MutableStateFlow(
         prefs.all.mapNotNull { (key, saved) -> (saved as? String)?.takeIf { key.startsWith(searchesPrefix) }?.let { key.removePrefix(searchesPrefix) to it.split('\n') } }.toMap(),
@@ -109,5 +117,19 @@ class AppPreferences(context: Context, endpoints: Endpoints) {
         private const val KEY_SHOW_SUBTITLES = "showSubtitles"
         private const val KEY_CHOSEN = "chosenTracks"
         private const val MAX_CHOSEN = 500
+    }
+}
+
+data class LiveTvServer(val profile: String, val machineIdentifier: String) {
+    companion object {
+        /** [known] once [shelves] are all the servers of [profile]. One that has not answered stays as it was known. */
+        fun after(known: Set<LiveTvServer>, profile: String, shelves: List<ServerShelf>): Set<LiveTvServer> {
+            val here = shelves.mapNotNull { shelf ->
+                val server = LiveTvServer(profile, shelf.id)
+                val libraries = (shelf.libraries as? Remote.Loaded)?.value
+                server.takeIf { if (libraries == null) server in known else libraries.any { it.kind == MediaKind.LiveTv } }
+            }
+            return known.filter { it.profile != profile }.toSet() + here
+        }
     }
 }

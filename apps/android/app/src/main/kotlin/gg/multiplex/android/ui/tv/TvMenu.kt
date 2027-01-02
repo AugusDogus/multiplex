@@ -36,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ServerShelf
-import gg.multiplex.android.ui.YOU
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.PinnedSource
@@ -48,6 +47,9 @@ import gg.multiplex.core.media.MediaKind
 internal data class MenuItem(val page: TvPage, val label: String, val detail: String? = null)
 
 internal const val PROFILE = "profile"
+
+/** The first item until it is known who is signed in. */
+internal const val YOU = "You"
 internal const val NOW_PLAYING = "now-playing"
 
 /** The page a library opens as; Live TV is a guide rather than a grid. */

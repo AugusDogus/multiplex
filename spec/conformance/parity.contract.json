@@ -44,8 +44,10 @@
     "leaveRoom": "Leave Room"
   },
   "navigation": {
-    "description": "Top-level destinations of every phone client (mobile Web, iOS, Android), by label. Web v1 is the oracle. You is a button that opens a drawer over the current screen; it is never a page and never the selected tab.",
-    "mobileTabs": ["Home", "Library", "Search", "You"]
+    "description": "Top-level destinations of every phone client (mobile Web, iOS, Android), by label. Web v1 is the oracle. You is a button that opens a drawer over the current screen; it is never a page and never the selected tab. A client whose bar has only places to watch something has phonePlaces there, Live TV only when a server has it, and phoneTools in its top bar instead of mobileTabs.",
+    "mobileTabs": ["Home", "Library", "Search", "You"],
+    "phonePlaces": ["Home", "Library", "Live TV", "Downloads"],
+    "phoneTools": ["Watchlist", "Search", "Account"]
   },
   "tvNavigation": {
     "description": "Menu and page tabs of every remote- or gamepad-driven client (Apple TV, Android TV, consoles), in order, by label. Pinned libraries go between leading and trailing under their own names. See spec/design/tv.md.",

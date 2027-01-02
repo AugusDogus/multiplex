@@ -20,9 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
@@ -44,8 +42,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,48 +59,61 @@ import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
+import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.screens.AddToPlaylistSheet
-import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.ContinueWatchingSheet
+import gg.multiplex.android.ui.screens.DownloadsScreen
 import gg.multiplex.android.ui.screens.GridPage
+import gg.multiplex.android.ui.screens.GuideSkeleton
 import gg.multiplex.android.ui.screens.HomeScreen
 import gg.multiplex.android.ui.screens.ItemPage
 import gg.multiplex.android.ui.screens.LibraryBar
 import gg.multiplex.android.ui.screens.LibraryScreen
 import gg.multiplex.android.ui.screens.LibrarySwitcher
 import gg.multiplex.android.ui.screens.LightboxOverlay
+import gg.multiplex.android.ui.screens.LiveTvPlace
+import gg.multiplex.android.ui.screens.LiveTvSwitcher
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
 import gg.multiplex.android.ui.screens.MusicSheet
+import gg.multiplex.android.ui.screens.OfflineDownloads
 import gg.multiplex.android.ui.screens.PersonPage
+import gg.multiplex.android.ui.screens.PosterSkeletons
 import gg.multiplex.android.ui.screens.ReachMessage
 import gg.multiplex.android.ui.screens.ReachNotice
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerChoices
-import gg.multiplex.android.ui.screens.SettingScreen
 import gg.multiplex.android.ui.screens.Shelves
 import gg.multiplex.android.ui.screens.StartRoomSheet
+import gg.multiplex.android.ui.screens.WATCHLIST
+import gg.multiplex.android.ui.screens.WatchlistScreen
 import gg.multiplex.android.ui.screens.YouSheet
 import gg.multiplex.android.ui.screens.crumbs
 import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.auth.PlexUser
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaKind
 
 /** The library the Library tab shows, or null while the server the last one was on is still answering. */
 @Composable
-private fun openLibrary(viewModel: AppViewModel, nav: Navigator, shelves: List<ServerShelf>): LibrarySource? {
+private fun openLibrary(viewModel: AppViewModel, nav: Navigator, shelves: List<ServerShelf>): LibrarySource.OnServer? {
     nav.library?.let { return it }
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val last = remember(viewModel) { viewModel.lastLibrary }
     val pending = shelves.firstOrNull { it.id == last?.machineIdentifier }?.libraries is Remote.Loading
-    return if (pending) null else LibrarySource.opening(last, ServerShelf.libraries(shelves), pins.sources)
+    return if (pending) null else LibrarySource.opening(last, ServerShelf.libraries(shelves).filter { it.kind != MediaKind.LiveTv }, pins.sources)
 }
 
+/** The Live TV of every server that has it, the one of [home] first. */
+private fun liveTvs(shelves: List<ServerShelf>, home: VerifiedServer): List<LibrarySource.OnServer> =
+    ServerShelf.libraries(shelves).filter { it.kind == MediaKind.LiveTv }.sortedByDescending { it.server.machineIdentifier == home.machineIdentifier }
+
 /**
- * The app once signed in: a destination or a page on top of it, under one top bar, with the
- * navigation bar on phones and a rail on wide screens. Both show the same screens in the same order.
+ * The app once signed in: a place or a page on top of it, under one top bar, with the navigation
+ * bar on phones and a rail on wide screens. Both have the same places in the same order.
  */
 @Composable
 internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
@@ -109,6 +124,8 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
     val together by viewModel.together.collectAsStateWithLifecycle()
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val library = openLibrary(viewModel, nav, shelves)
+    val liveTvs = remember(shelves, home.server) { liveTvs(shelves, home.server) }
+    val liveTv = liveTvs.firstOrNull { it.ref == nav.liveTv?.ref } ?: liveTvs.firstOrNull()
     val page = nav.page
     (together as? TogetherState.InRoom).let { room ->
         EnterRoom(room, nav)
@@ -132,7 +149,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
         viewModel.closeLightbox()
         nav.closeSheets()
         nav.playerOpen = false
-        nav.openLibrary(LibrarySource.Downloads)
+        nav.openDownloads()
     }
 
     WhileInFront(viewModel)
@@ -140,7 +157,11 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
         is Page.Item -> page.server
         is Page.Grid -> page.server
         is Page.Person -> page.server
-        null -> (library as? LibrarySource.OnServer)?.server.takeIf { nav.destination == Destination.Library }
+        null -> when (nav.destination) {
+            Destination.Library -> library?.server
+            Destination.LiveTv -> liveTv?.server
+            Destination.Home, Destination.Downloads -> null
+        }
         else -> null
     }
     val reach = rememberPageReach(viewModel, source?.machineIdentifier, home.server.machineIdentifier, page?.key ?: nav.destination.name)
@@ -148,16 +169,16 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
     LaunchedEffect(choosing) { viewModel.holdReaching(choosing) }
     LaunchedEffect(reach.reaching == null) { if (reach.reaching == null) choosing = false }
     val copies = downloadedItems(home, viewModel)
-    val openDownloads = { nav.openLibrary(LibrarySource.Downloads) }.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Library || library != LibrarySource.Downloads) }
+    val openDownloads = nav::openDownloads.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Downloads) }
     val notice = @Composable { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }
 
     CompositionLocalProvider(LocalNavigator provides nav, LocalAwayPage provides { ReachMessage(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }) { PageReachScope(reach) {
         Box(Modifier.fillMaxSize()) {
             Frame(
                 nav,
-                home.session.user,
+                viewModel,
                 top = {
-                    BarOver(nav) { BarContent(viewModel, home, nav, library, shelves) }
+                    TopBar { BarContent(viewModel, home, nav, library, liveTv, liveTvs.size, shelves) }
                     // The page begins under both, so the notice covers nothing until it is scrolled.
                     notice()
                 },
@@ -169,12 +190,14 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
                     is Page.Item -> ServerScope(viewModel, shown.server) { ItemPage(shown, viewModel) }
                     is Page.Grid -> ServerScope(viewModel, shown.server) { GridPage(shown, viewModel) }
                     is Page.Person -> ServerScope(viewModel, shown.server) { PersonPage(shown, viewModel) }
-                    is Page.Setting -> SettingScreen(shown, home.session.user, viewModel)
                     Page.Lobby -> LobbyPage(viewModel, home)
+                    Page.Search -> SearchScreen(viewModel, home, notice)
+                    Page.Watchlist -> WatchlistScreen(home, viewModel)
                     null -> when (destination) {
                         Destination.Home -> HomeScreen(home, viewModel)
                         Destination.Library -> LibraryScreen(library, home, viewModel)
-                        Destination.Search -> SearchScreen(viewModel, home, notice)
+                        Destination.LiveTv -> LiveTvPlace(liveTv, isLooking = shelves.any { it.libraries is Remote.Loading }, viewModel)
+                        Destination.Downloads -> DownloadsScreen(home, viewModel)
                     }
                 }
             }
@@ -198,9 +221,12 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
             if (choosing && waiting != null) Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) { ServerChoices(viewModel, waiting) { choosing = false } }
         }
 
-        if (nav.youOpen) YouSheet(home.session.user, home, viewModel, onDismiss = { nav.youOpen = false })
+        nav.drawer?.let { YouSheet(it, home.session.user, home, viewModel, onDismiss = { nav.drawer = null }) }
         if (nav.musicOpen) MusicSheet(viewModel, onDismiss = { nav.musicOpen = false })
-        if (nav.switcherOpen) LibrarySwitcher(home, viewModel, shelves, library, onDismiss = { nav.switcherOpen = false })
+        if (nav.switcherOpen) {
+            val close = { nav.switcherOpen = false }
+            if (nav.destination == Destination.LiveTv) LiveTvSwitcher(liveTvs, liveTv, close) else LibrarySwitcher(viewModel, shelves, library, close)
+        }
         nav.sheet?.let { sheet ->
             val close = { nav.sheet = null }
             OverPage {
@@ -219,51 +245,52 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
 }
 
 /**
- * The app while its server has not answered: the same bars around the skeleton of whichever tab is open.
- * The tabs, settings and what is typed into Search work already, and stay as they are once it answers.
+ * The app while its server has not answered: the same bars around the skeleton of whichever place is
+ * open. The bars, the drawer, [copies] of downloads and what is typed into Search work already, and
+ * stay as they are once it answers.
  */
 @Composable
-internal fun WaitingShell(viewModel: AppViewModel, nav: Navigator, label: String, server: String? = null, user: PlexUser? = null) {
+internal fun WaitingShell(viewModel: AppViewModel, nav: Navigator, label: String, server: String? = null, user: PlexUser? = null, copies: List<DownloadState.Done> = emptyList()) {
     CompositionLocalProvider(LocalNavigator provides nav) {
         Frame(
             nav,
-            user,
+            viewModel,
             top = {
-                BarOver(nav) {
-                    when (val page = nav.page) {
-                        is Page.Setting -> BarTitle(page.title)
-                        else -> when {
-                            nav.destination == Destination.Library -> LibraryBar(null, viewModel, onSwitch = {})
-                            !Multiplex.viewport.isExpanded -> Wordmark()
-                            server != null -> BarTitle(server)
-                        }
+                TopBar {
+                    if (nav.page == Page.Watchlist) return@TopBar BarTitle(WATCHLIST, nav::back)
+                    when (nav.destination) {
+                        Destination.Home -> PlaceBar(nav, user) { HomeTitle(server) }
+                        Destination.Library -> LibraryBar(nav, user, null, viewModel)
+                        Destination.LiveTv, Destination.Downloads -> PlaceBar(nav, user) { PlaceTitle(nav.destination.label) }
                     }
                 }
             },
+            above = { edge -> if (copies.isNotEmpty()) MiniPlayerSlot(viewModel, onOpenMusic = viewModel::stopPlayback, modifier = edge) },
         ) { page, destination ->
             when {
-                page is Page.Setting -> SettingScreen(page, user, viewModel)
-                destination == Destination.Search -> SearchScreen(viewModel, home = null)
+                page == Page.Search -> SearchScreen(viewModel, home = null)
+                page == Page.Watchlist -> PosterSkeletons()
+                destination == Destination.LiveTv -> GuideSkeleton("Loading the guide")
+                destination == Destination.Downloads -> OfflineDownloads(viewModel, copies)
                 else -> Shelves(label)
             }
         }
-        if (nav.youOpen) YouSheet(user, home = null, viewModel, onDismiss = { nav.youOpen = false })
+        nav.drawer?.let { YouSheet(it, user, home = null, viewModel, onDismiss = { nav.drawer = null }) }
     }
 }
 
-/** The bar over the open page. Artwork shows through until the page is scrolled past it. */
+/** The rail already carries the mark on wide screens, so there Home is named after its [server]. */
 @Composable
-private fun BarOver(nav: Navigator, content: @Composable () -> Unit) {
-    val page = nav.page
-    TopBar(clear = page is Page.Item && nav.scrolled[page.key] != true, tall = nav.showsLibrary, content = content)
+private fun HomeTitle(server: String?) {
+    if (!Multiplex.viewport.isExpanded) Wordmark() else if (server != null) PlaceTitle(server)
 }
 
 /**
  * The bars around the page that is open: [top] under the status bar, [above] the navigation bar of
- * phones, and a rail on wide screens. Until somebody is known, [user] is null and You has no face.
+ * phones, and a rail on wide screens.
  */
 @Composable
-private fun Frame(nav: Navigator, user: PlexUser?, top: @Composable () -> Unit, above: @Composable (Modifier) -> Unit = {}, screen: @Composable (Page?, Destination) -> Unit) {
+private fun Frame(nav: Navigator, viewModel: AppViewModel, top: @Composable () -> Unit, above: @Composable (Modifier) -> Unit = {}, screen: @Composable (Page?, Destination) -> Unit) {
     val bottomChrome = LocalBottomChrome.current
     DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0 } }
     var topChromePx by remember { mutableIntStateOf(0) }
@@ -272,22 +299,26 @@ private fun Frame(nav: Navigator, user: PlexUser?, top: @Composable () -> Unit, 
     val spacing = Multiplex.spacing
     val density = LocalDensity.current
     val compact = !Multiplex.viewport.isExpanded
-    BackHandler(enabled = nav.page == null && nav.destination != Destination.Home) { nav.select(Destination.Home) }
-    BackHandler(enabled = nav.page != null, onBack = nav::back)
+    val page = nav.page
+    val withLiveTv by viewModel.hasLiveTv.collectAsStateWithLifecycle()
+    val places = remember(withLiveTv) { Destination.places(withLiveTv) }
+    BackHandler(enabled = nav.canGoBack, onBack = nav::back)
+    LaunchedEffect(page?.key, nav.destination) { title.show() }
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
     val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
     CompositionLocalProvider(LocalTitleScroll provides title) {
         Row(Modifier.fillMaxSize()) {
-            if (!compact) Rail(user, nav)
+            if (!compact) Rail(nav, places)
             Box(Modifier.weight(1f).fillMaxSize()) {
                 CompositionLocalProvider(LocalChromePadding provides chrome) {
-                    Box(Modifier.fillMaxSize().hazeSource(haze)) { CurrentScreen(nav, screen) }
+                    Box(Modifier.fillMaxSize().nestedScroll(title).hazeSource(haze)) { CurrentScreen(nav, screen) }
                 }
                 // Search brings its own field.
-                if (nav.page != null || nav.destination != Destination.Search) {
-                    Column(Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height }.graphicsLayer { if (nav.showsLibrary) translationY = title.shift() }) { top() }
-                    // The name of a library goes up behind the clock.
-                    if (nav.showsLibrary) Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Multiplex.palette.canvas))
+                if (page != Page.Search) {
+                    val shift = { if (page == null) title.shift() else 0f }
+                    TopFade(clear = page is Page.Item && nav.scrolled[page.key] != true, edge = { topChromePx + shift() })
+                    // TalkBack begins with the name of what is open.
+                    Column(Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height }.graphicsLayer { translationY = shift() }.semantics { isTraversalGroup = true; traversalIndex = -1f }) { top() }
                 }
                 if (compact) {
                     // Under the capsule, over the content: scrolling titles fade out before they reach the
@@ -301,7 +332,7 @@ private fun Frame(nav: Navigator, user: PlexUser?, top: @Composable () -> Unit, 
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomChrome.shellPx = it.height }) {
                     above(if (compact) Modifier.padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = FloatingNavBarGap) else Modifier.navigationBarsPadding().padding(spacing.half))
-                    if (compact) FloatingNavBar(haze, nav.destination, user, onSelect = nav::select, onYou = { nav.youOpen = true })
+                    if (compact) FloatingNavBar(haze, places, nav.place, onSelect = nav::select)
                 }
             }
         }
@@ -331,23 +362,27 @@ private fun CurrentScreen(nav: Navigator, screen: @Composable (Page?, Destinatio
 }
 
 @Composable
-private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?, shelves: List<ServerShelf>) {
+private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource.OnServer?, liveTv: LibrarySource.OnServer?, liveTvs: Int, shelves: List<ServerShelf>) {
+    val user = home.session.user
     when (val page = nav.page) {
         is Page.Item -> {
             val details by viewModel.catalog.details(page.server, page.item).collectAsStateWithLifecycle()
             Breadcrumbs(crumbs(details.item, page.server, shelves, nav))
         }
-        is Page.Grid -> BarTitle(page.title)
+        is Page.Grid -> BarTitle(page.title, nav::back)
         // The page itself says who it is.
-        is Page.Person -> BarTitle("Cast & Crew")
-        Page.Lobby -> BarTitle("Watch Together")
-        is Page.Setting -> BarTitle(page.title)
+        is Page.Person -> BarTitle("Cast & Crew", nav::back)
+        Page.Lobby -> BarTitle("Watch Together", nav::back)
+        Page.Watchlist -> BarTitle(WATCHLIST, nav::back)
+        Page.Search -> Unit
         null -> when (nav.destination) {
-            // The rail already carries the mark on wide screens.
-            Destination.Home -> if (Multiplex.viewport.isExpanded) BarTitle(home.server.name) else Wordmark()
+            Destination.Home -> PlaceBar(nav, user) { HomeTitle(home.server.name) }
             // A server without libraries has nothing to name.
-            Destination.Library -> if (library == null && shelves.none { it.libraries is Remote.Loading }) BarTitle("Library") else LibraryBar(library, viewModel, onSwitch = { nav.switcherOpen = true })
-            Destination.Search -> Unit
+            Destination.Library -> if (library == null && shelves.none { it.libraries is Remote.Loading }) PlaceBar(nav, user) { PlaceTitle(Destination.Library.label) } else LibraryBar(nav, user, library, viewModel)
+            Destination.LiveTv -> PlaceBar(nav, user) {
+                if (liveTv != null && liveTvs > 1) LibraryTitle(liveTv.title, liveTv.place, "server", onClick = { nav.switcherOpen = true }) else PlaceTitle(Destination.LiveTv.label)
+            }
+            Destination.Downloads -> PlaceBar(nav, user) { PlaceTitle(Destination.Downloads.label) }
         }
     }
 }
@@ -360,25 +395,17 @@ private val RoomyRailHeight = 600.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Rail(user: PlexUser?, nav: Navigator) {
+private fun Rail(nav: Navigator, places: List<Destination>) {
     val tight = Multiplex.viewport.isSmallPhone || (Multiplex.largeText && Multiplex.viewport.height < RoomyRailHeight)
     val label: @Composable (String) -> Unit = { if (tight) CappedText { Text(it) } else Text(it) }
     val mark = @Composable {
         Box(Modifier.width(RailWidth), contentAlignment = Alignment.Center) { MultiplexLogo(size = Multiplex.spacing.gutter + Multiplex.spacing.quarter, tint = Multiplex.palette.textPrimary) }
     }
     WideNavigationRail(header = mark.takeUnless { tight }, arrangement = if (tight) Arrangement.Center else WideNavigationRailDefaults.arrangement) {
-        Destination.entries.forEach { d ->
-            val selected = nav.destination == d
+        places.forEach { d ->
+            val selected = nav.place == d
             WideNavigationRailItem(selected, onClick = { nav.select(d) }, icon = { DestinationIcon(d, filled = selected) }, label = { label(d.label) }, railExpanded = false)
         }
-        // Never selected: it opens the account drawer over whatever is showing.
-        WideNavigationRailItem(
-            selected = false,
-            onClick = { nav.youOpen = true },
-            icon = { Avatar(user?.title.orEmpty(), user?.thumb, NavIconSize) },
-            label = { label(YOU) },
-            railExpanded = false,
-        )
     }
 }
 

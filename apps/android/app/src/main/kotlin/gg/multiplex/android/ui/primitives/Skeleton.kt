@@ -134,8 +134,8 @@ fun TileSkeleton(width: Dp, aspect: MultiplexAspect = MultiplexTokens.Primitive.
 private fun ShelfSkeleton() {
     val spacing = Multiplex.spacing
     val width = posterWidth()
-    Column(Modifier.fillMaxWidth().padding(start = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
-        SkeletonLine(MaterialTheme.typography.headlineMedium, Modifier.width(width))
+    Column(Modifier.fillMaxWidth().padding(start = spacing.gutter)) {
+        SkeletonLine(MaterialTheme.typography.titleLarge, Modifier.padding(vertical = spacing.quarter).width(width))
         Row(Modifier.padding(vertical = spacing.quarter).wrapContentWidth(Alignment.Start, unbounded = true), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
             repeat((Multiplex.viewport.width / width).toInt() + 1) { TileSkeleton(width) }
         }
@@ -143,7 +143,7 @@ private fun ShelfSkeleton() {
 }
 
 /** The gap between the shelves of a page. */
-internal val shelfGap: Dp @Composable get() = Multiplex.spacing.gutter + Multiplex.spacing.half
+internal val shelfGap: Dp @Composable get() = Multiplex.spacing.half + Multiplex.spacing.quarter
 
 /** Shelves down past the bottom of the window. [label] is what TalkBack says. */
 @Composable

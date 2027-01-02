@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
@@ -126,15 +127,19 @@ internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composa
         if (viewModel.search.value == SearchState.Idle) viewModel.search(words.text.toString())
         snapshotFlow { words.text.toString() }.drop(1).collect(viewModel::search)
     }
-    // Pressing the tab once more is asking to type.
-    LaunchedEffect(nav) { snapshotFlow { nav.presses }.drop(1).collect { focus.requestFocus(); keyboard?.show() } }
+    LaunchedEffect(nav.wantsToType) {
+        if (!nav.wantsToType) return@LaunchedEffect
+        focus.requestFocus()
+        keyboard?.show()
+        nav.wantsToType = false
+    }
     val done: () -> Unit = {
         viewModel.rememberSearch(query)
         keyboard?.hide()
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        SearchField(words, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus))
+        SearchField(words, nav::back, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).focusRequester(focus))
         notice()
         when (val s = state) {
             SearchState.Idle -> BeforeSearch(viewModel, home) { words.setTextAndPlaceCursorAtEnd(it); keyboard?.hide() }
@@ -174,13 +179,13 @@ internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composa
 }
 
 @Composable
-private fun SearchField(words: TextFieldState, onDone: () -> Unit, modifier: Modifier) {
+private fun SearchField(words: TextFieldState, onBack: () -> Unit, onDone: () -> Unit, modifier: Modifier) {
     val palette = Multiplex.palette
     OutlinedTextField(
         words,
         modifier.fillMaxWidth(),
         placeholder = { Text("Search", maxLines = 1) },
-        leadingIcon = { Icon(Icons.Default.Search, null) },
+        leadingIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
         trailingIcon = if (words.text.isEmpty()) null else ({ IconButton(onClick = words::clearText) { Icon(Icons.Default.Close, "Clear search") } }),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         onKeyboardAction = { onDone() },
