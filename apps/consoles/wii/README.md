@@ -45,7 +45,7 @@ Pointing the Remote at the screen moves focus to what is under the pointer, and 
 | --------- | ----------------------------------------------------------------------------------------------- |
 | Picture   | 640x480, 480i or 480p, with 7.5% kept free at each edge. On a 16:9 TV pages use the whole width |
 | Memory    | 88 MiB (MEM1 and MEM2)                                                                          |
-| Toolchain | devkitPPC, libogc2 and `wiiuse`, with Mbed TLS 3.6.3 and FFmpeg 7.1.1                           |
+| Toolchain | devkitPPC, libogc 3.1.0 and `wiiuse`, with Mbed TLS 3.6.3 and FFmpeg 7.1.1                      |
 | Network   | `net_init`, through IOS                                                                         |
 | Sign-in   | NAND                                                                                            |
 | Emulator  | Dolphin 2609 (`scripts/launch-dolphin-wii.sh`)                                                  |

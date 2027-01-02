@@ -1,6 +1,6 @@
 # GameCube and Wii: what they share
 
-Both apps are built from this folder by `gx.mk`, in the `multiplex-devkitppc` image from `Containerfile` (devkitPPC and libogc2). `gamecube/` and `wii/` only add their machine flags.
+Both apps are built from this folder by `gx.mk`, in the `multiplex-devkitppc` image from `Containerfile` (devkitPPC and its own libogc 3.1.0). `gamecube/` and `wii/` only add their machine flags.
 
 - **Drawing**: the graphics chip draws the interface as GX quads.
 - **Video**: the queued decoder all consoles share (`shared/mpx_media_decoder.c`) on FFmpeg 7.1.1. The server is asked for at most 320x240 at 500 kbps. In Dolphin a film shows 23 of its 24 pictures a second on both ([all consoles](../ENGINEERING.md#video-speed)). Eight TEV stages turn a picture into BT.601 colors on the graphics chip.
@@ -10,7 +10,7 @@ Both apps are built from this folder by `gx.mk`, in the `multiplex-devkitppc` im
 
 ## Network patches
 
-`patches/` has 19 patches: 13 for libogc2 (the DOL-015 Broadband Adapter and lwIP), 1 for Dolphin's TAP adapter, and 5 for `passt` with small TCP windows. They come from version 1 (commit `bc1438dd`, tag `archive/v1-legacy`), where they were worked out on a real GameCube and in Dolphin.
+`patches/` has 19 patches: 13 for libogc2 (the DOL-015 Broadband Adapter and lwIP), 1 for Dolphin's TAP adapter, and 5 for `passt` with small TCP windows. They come from version 1 (commit `bc1438dd`, tag `archive/v1-legacy`), where they were worked out on a real GameCube and in Dolphin. **The build applies none of them**: it links libogc as devkitPro ships it. For a real adapter version 1 used only two, the window of one packet, which that libogc has anyway, and a shorter wait for the link.
 
 **Keep the TCP window at one packet.** On a real adapter a larger one timed out (`git show bc1438dd:apps/gamecube/PROGRESS.md`). Dolphin's built-in adapter sends such a console only 4 KB a second, so the smoke test puts the GameCube's adapter on a TAP interface (made by `pasta`) instead.
 
