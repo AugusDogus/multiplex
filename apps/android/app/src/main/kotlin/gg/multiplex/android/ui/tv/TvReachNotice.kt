@@ -44,7 +44,7 @@ private const val NOTICE = "notice"
 
 /** What the notice offers, in rows that fit it. Another server can only stand in for Home's. */
 internal fun noticeWays(state: Reaching, isHome: Boolean, hasDownloads: Boolean, homeBlocked: Boolean): List<FocusRow> = listOf(
-    listOfNotNull("again", "servers".takeIf { isHome }),
+    listOfNotNull("again", "servers".takeIf { isHome && state.hasServers }),
     listOfNotNull("offline".takeIf { hasDownloads }),
     listOfNotNull("allow".takeIf { homeBlocked && state.mayBeAtHome }),
 ).filter { it.isNotEmpty() }.mapIndexed { index, ways -> FocusRow("$NOTICE:$index", ways) }

@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.MainActivity
 import gg.multiplex.android.Phase
+import gg.multiplex.android.Remote
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.primitives.LocalNotice
@@ -61,6 +62,7 @@ import gg.multiplex.android.ui.primitives.NoticeTimeout
 import gg.multiplex.android.ui.screens.ErrorScreen
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
 import gg.multiplex.android.ui.screens.OfflineLibrary
+import gg.multiplex.android.ui.screens.ProfileSheet
 import gg.multiplex.android.ui.screens.ReachScreen
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.theme.Multiplex
@@ -188,8 +190,13 @@ private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiti
     val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
     var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     var choosing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    var switching by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    val loaded by viewModel.profiles.collectAsStateWithLifecycle()
+    val profiles = (loaded as? Remote.Loaded)?.value.orEmpty()
     val offline = browsing && copies.isNotEmpty()
-    HoldReaching(viewModel, offline || choosing)
+    // Without its card and its profiles, as after a restart, there is no list to hold anything for.
+    val isSwitching = switching && reaching.state.hasCard && profiles.size > 1
+    HoldReaching(viewModel, offline || choosing || isSwitching)
     val chrome = LocalBottomChrome.current
     DisposableEffect(offline) {
         chrome.saysUnreachable = !offline
@@ -197,7 +204,15 @@ private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiti
     }
     if (!offline) {
         if (!reaching.state.hasCard) return WaitingShell(viewModel, waiting, reaching.state.connecting, reaching.state.server, reaching.profile)
-        ReachScreen(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
+        ReachScreen(
+            viewModel,
+            reaching.state,
+            choosing,
+            { choosing = it },
+            onProfiles = { switching = true }.takeIf { reaching.state.canSwitchProfile(profiles.size) },
+            onOffline = { browsing = true }.takeIf { copies.isNotEmpty() },
+        )
+        if (isSwitching) ProfileSheet(reaching.offlineProfile, viewModel, profiles) { switching = false }
         return
     }
     val back = { viewModel.stopPlayback(); browsing = false }

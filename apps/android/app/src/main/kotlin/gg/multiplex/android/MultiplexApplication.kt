@@ -6,8 +6,8 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 
-class MultiplexApplication : Application(), SingletonImageLoader.Factory {
-    val graph: AppGraph by lazy { AppGraph(this) }
+open class MultiplexApplication : Application(), SingletonImageLoader.Factory {
+    open val graph: AppGraph by lazy { AppGraph(this) }
 
     /** Coil 3 shares the Plex OkHttp client; hardware bitmaps stay enabled for poster grids. */
     override fun newImageLoader(context: PlatformContext): ImageLoader =

@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.em
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.LocalNetwork
+import gg.multiplex.android.Remote
 import gg.multiplex.android.SignInStep
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.DETAILS
@@ -37,9 +39,10 @@ import gg.multiplex.android.ui.primitives.DetailsText
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.Avatar
-import gg.multiplex.android.ui.screens.NO_SERVER_LIST
 import gg.multiplex.android.ui.screens.OPEN_DOWNLOADS
+import gg.multiplex.android.ui.screens.SWITCH_PROFILE
 import gg.multiplex.android.ui.screens.linkPrompt
+import gg.multiplex.android.ui.screens.noServerList
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.rememberClock
 import gg.multiplex.android.ui.screens.serverLine
@@ -110,13 +113,18 @@ internal fun TvFailed(error: PlexError, onRetry: () -> Unit) {
     }
 }
 
-/** What the buttons under a server that does not answer are, in order. */
-internal fun reachWays(state: Reaching, hasDownloads: Boolean, homeBlocked: Boolean): List<String> =
-    listOfNotNull("again", "allow".takeIf { homeBlocked && state.mayBeAtHome }, "other".takeIf { state.failure?.other != null }, "servers", "offline".takeIf { hasDownloads }, "sign-out")
+/**
+ * What the buttons under a server that does not answer are, in order. One that comes or goes leaves
+ * the others on their row, so focus stays where it is.
+ */
+internal fun reachWays(state: Reaching, profiles: Int, hasDownloads: Boolean, homeBlocked: Boolean): List<FocusRow> = listOf(
+    FocusRow("server", listOfNotNull("again", "allow".takeIf { homeBlocked && state.mayBeAtHome }, "other".takeIf { state.failure?.other != null })),
+    FocusRow("choices", listOfNotNull("servers".takeIf { state.hasServers }, "profiles".takeIf { state.canSwitchProfile(profiles) }, "offline".takeIf { hasDownloads }, "sign-out")),
+)
 
 /** Signed in, but the server has not answered: what it waits for, why, and what can be done. */
 @Composable
-internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
+internal fun TvReach(viewModel: AppViewModel, state: Reaching, active: Boolean, choosing: Boolean, onChoosing: (Boolean) -> Unit, onProfiles: () -> Unit, onOffline: (() -> Unit)?) {
     if (choosing) return TvServerChoices(viewModel, state) { onChoosing(false) }
     val focus = remember { TvFocus() }
     val type = MaterialTheme.typography
@@ -124,8 +132,9 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
     val now by rememberClock()
     val other = state.failure?.other
     val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
-    val ways = reachWays(state, onOffline != null, homeBlocked)
-    TvFocusScope(focus, listOf(FocusRow("choices", ways)), active = true, Modifier.fillMaxSize()) {
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val ways = reachWays(state, (profiles as? Remote.Loaded)?.value.orEmpty().size, onOffline != null, homeBlocked)
+    TvFocusScope(focus, ways, active, Modifier.fillMaxSize()) {
         Centered {
             Text(state.title, Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
             Text(
@@ -139,14 +148,24 @@ internal fun TvReach(viewModel: AppViewModel, state: Reaching, choosing: Boolean
                 if (state.next is NextTry.Trying) BusySpinner(Modifier.size(Tv.gap))
                 Text(state.status(now), style = type.titleSmall, color = palette.textSecondary)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
-                // It keeps its focus while a try is under way, and does nothing then.
-                TvButton(FocusSpot("choices", "again"), "Try Again", viewModel::tryAgain)
-                if ("allow" in ways) TvButton(FocusSpot("choices", "allow"), LocalNetwork.ALLOW, viewModel::allowHome)
-                if (other != null) TvButton(FocusSpot("choices", "other"), "Open ${other.name}", { onChoosing(true); viewModel.pickServer(other) })
-                TvButton(FocusSpot("choices", "servers"), "Choose Server", { onChoosing(true) })
-                if (onOffline != null) TvButton(FocusSpot("choices", "offline"), OPEN_DOWNLOADS, onOffline)
-                TvButton(FocusSpot("choices", "sign-out"), "Sign Out", viewModel::signOut)
+            Column(verticalArrangement = Arrangement.spacedBy(Tv.half), horizontalAlignment = Alignment.CenterHorizontally) {
+                ways.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(Tv.half)) {
+                        for (way in row.items) key(way) {
+                            val spot = FocusSpot(row.key, way)
+                            when (way) {
+                                // It keeps its focus while a try is under way, and does nothing then.
+                                "again" -> TvButton(spot, "Try Again", viewModel::tryAgain)
+                                "allow" -> TvButton(spot, LocalNetwork.ALLOW, viewModel::allowHome)
+                                "other" -> if (other != null) TvButton(spot, "Open ${other.name}", { onChoosing(true); viewModel.pickServer(other) })
+                                "servers" -> TvButton(spot, "Choose Server", { onChoosing(true) })
+                                "profiles" -> TvButton(spot, SWITCH_PROFILE, onProfiles)
+                                "offline" -> if (onOffline != null) TvButton(spot, OPEN_DOWNLOADS, onOffline)
+                                else -> TvButton(spot, "Sign Out", viewModel::signOut)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -163,7 +182,7 @@ internal fun TvServerChoices(viewModel: AppViewModel, state: Reaching, onBack: (
     TvFocusScope(focus, servers.map { FocusRow(it.machineIdentifier, listOf("server")) } + FocusRow("back", listOf("back")), active = true, Modifier.fillMaxSize()) {
         Centered {
             Text("Choose Server", Modifier.semantics { heading() }, style = type.headlineMedium, color = palette.textPrimary)
-            if (servers.isEmpty()) Text(NO_SERVER_LIST, style = type.bodyLarge, color = palette.textSecondary)
+            if (servers.isEmpty()) Text(noServerList(state), style = type.bodyLarge, color = palette.textSecondary)
             servers.forEach { server ->
                 TvRowItem(FocusSpot(server.machineIdentifier, "server"), server.name, { viewModel.pickServer(server) }, Modifier.width(Tv.panel).height(Tv.menuItem + Tv.half), detail = serverLine(server, pick))
             }
