@@ -76,6 +76,8 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
     /* Another server or profile: its token is stored under its own name. */
     s->uses_discovery = true;
     mpx_console_set_link(s, MPX_CONSOLE_LINK_ONLINE);
+    /* Two of them may have the same name, by which a stored Home is known. */
+    mpx_console_forget_home(s);
     printf("MPX_PLEX switched credentials_save=%d\n",
            (int)mpx_plex_save_token(&s->plex));
   } else if (event == MPX_LOADER_SIGNED_OUT) {

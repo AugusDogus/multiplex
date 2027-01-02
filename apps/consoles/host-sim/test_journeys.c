@@ -2181,6 +2181,14 @@ static void type_pin(const char *digits) {
   }
 }
 
+static bool starts_over(void) { return app()->libraries_load == MPX_LOAD_WANTED; }
+static bool home_stored(void) {
+  uint8_t text[MPX_KV_VALUE_MAX];
+  size_t len = 0u;
+  return g_hal.storage.read_blob(g_hal.storage.ctx, MPX_KV_HOME_KEY, text,
+                                 sizeof(text), &len) == MPX_OK;
+}
+
 /* A profile whose account has no server is no dead end. */
 static void journey_reach_profile(void) {
   puts("Switching to a profile that has no server");
@@ -2200,7 +2208,12 @@ static void journey_reach_profile(void) {
 
   puts("It had one, and its server is gone at the next start");
   server("{\"serverless\":false}");
+  eventually(home_stored, "the first Home is stored");
+  server("{\"delayMs\":700}"); /* Between one Home and the other. */
   type_pin("1234");
+  eventually(starts_over, "another profile");
+  CHECK(!home_stored(), "whose next start does not see it");
+  server("{\"delayMs\":0}");
   eventually(home_ready, "Home of the other profile");
   settle();
   memcpy(kid, app()->profile_name, sizeof(kid));
