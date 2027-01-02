@@ -3,7 +3,10 @@ use crate::{
     live::{Controller, Update},
     net::Client,
     reach::{Choice, Next, Unreached, Why},
-    state::tests::{Live, TestResult, deliver, online},
+    state::{
+        SettingsPage, SidebarPage,
+        tests::{Live, TestResult, deliver, installed, online},
+    },
 };
 use rune::Key;
 use std::sync::{
@@ -197,8 +200,7 @@ fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
         rt.accessibility_json().to_string().contains(words)
     };
     deliver(&mut rt, &updates, waiting_for(None, Next::Trying))?;
-    assert!(says(&rt, "Connecting to Haus") && says(&rt, "Signed in as Augie"));
-    assert!(rt.find("reach-again").is_none());
+    assert!(rt.find("nav-home").is_some() && rt.find("reach-again").is_none());
 
     let failed = || waiting_for(Some(Why::Server), Next::Waiting(3));
     deliver(&mut rt, &updates, failed())?;
@@ -341,6 +343,150 @@ fn a_pin_is_typed_into_its_dialog_and_never_read_out() -> TestResult {
     assert!(commands.try_iter().any(
         |cmd| matches!(cmd, Command::Profile(id, Some(pin)) if id == "maya" && pin == "7391")
     ));
+    assert!(matches!(rt.state.panel, Panel::Closed));
+    Ok(())
+}
+
+/// Signed in, with the app's frame on screen while `Haus` has not answered.
+fn arriving() -> Result<Live, Box<dyn std::error::Error>> {
+    let mut rt = crate::headless_runtime(crate::DEFAULT_WINDOW_SIZE, 1.);
+    let (control, commands, updates) = Controller::test_channels();
+    rt.state = DesktopState::interactive_with_token(Client::new(None)?, Some("token".into()));
+    rt.state.mode = Mode::Online(control);
+    deliver(&mut rt, &updates, waiting_for(None, Next::Trying))?;
+    Ok((rt, commands, updates))
+}
+
+#[test]
+fn the_frame_shows_at_once_with_home_still_to_come() -> TestResult {
+    let (mut rt, _commands, updates) = arriving()?;
+    for key in [
+        "nav-home",
+        "nav-more",
+        "sidebar-downloads",
+        "search",
+        "user-menu",
+    ] {
+        assert!(rt.find(key).is_some(), "{key}");
+    }
+    assert!(rt.find("rails-loading").is_some() && rt.find("live-status").is_none());
+    // Only what is on its way is said, and only to those who cannot see it.
+    assert!(reads(&rt, "Waiting for Haus to show Home"));
+    assert!(!reads(&rt, "Connecting") && !reads(&rt, "Signed in as"));
+    assert_eq!(rt.state.window_title, "Home | Multiplex");
+
+    let place = |rt: &rune::Runtime<DesktopState>, key: &str| rt.find(key);
+    let before = ["nav-home", "search", "user-menu"].map(|key| place(&rt, key));
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    assert!(rt.find("rails-loading").is_none());
+    let after = ["nav-home", "search", "user-menu"].map(|key| place(&rt, key));
+    assert_eq!(before, after, "the frame moved");
+    Ok(())
+}
+
+#[test]
+fn what_is_opened_while_the_server_is_looked_for_stays_open() -> TestResult {
+    type Opened = fn(&DesktopState) -> bool;
+    let places: [(&[&str], Opened); 4] = [
+        (&["nav-more"], |s| s.sidebar_page == SidebarPage::All),
+        (&["sidebar-downloads"], |s| {
+            s.screen == Screen::Library(LibraryTab::Downloads)
+        }),
+        (&["user-menu", "menu-settings", "settings-playback"], |s| {
+            s.screen == Screen::Settings && s.settings_page == SettingsPage::Playback
+        }),
+        (&["user-menu"], |s| {
+            matches!(s.panel, Panel::Menu(Menu::User(_)))
+        }),
+    ];
+    for (presses, is_open) in places {
+        let (mut rt, _commands, updates) = arriving()?;
+        for key in presses {
+            rt.click(key);
+            rt.frame(0.);
+        }
+        assert!(is_open(&rt.state), "{presses:?}");
+        deliver(&mut rt, &updates, installed(0, 1, None))?;
+        assert!(is_open(&rt.state), "{presses:?} was closed");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_search_typed_too_early_runs_once_the_server_is_there() -> TestResult {
+    let (mut rt, commands, updates) = arriving()?;
+    rt.click("search");
+    rt.update(|state, _| state.search_for("orbit"));
+    commands.try_iter().for_each(drop);
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    let palette = rt.state.search_palette().ok_or("the search closed")?;
+    assert_eq!(palette.query(), "orbit");
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Search(_, words) if words == "orbit"))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_card_covers_only_pages_that_need_the_server() -> TestResult {
+    let (mut rt, _commands, updates) = arriving()?;
+    rt.click("user-menu");
+    rt.frame(0.);
+    let card = || waiting_for(Some(Why::Server), Next::Waiting(3));
+    deliver(&mut rt, &updates, card())?;
+    assert!(rt.find("reach-again").is_some() && matches!(rt.state.panel, Panel::Closed));
+
+    let (mut rt, _commands, updates) = arriving()?;
+    rt.click("user-menu");
+    rt.frame(0.);
+    rt.click("menu-settings");
+    deliver(&mut rt, &updates, card())?;
+    assert!(rt.find("reach-again").is_none() && rt.find("settings-back").is_some());
+    rt.click("settings-back");
+    rt.frame(0.);
+    assert!(rt.find("reach-again").is_some());
+    Ok(())
+}
+
+#[test]
+fn the_account_menu_is_short_and_its_lists_lead_back() -> TestResult {
+    let (mut rt, commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    let open = |rt: &mut rune::Runtime<DesktopState>, key: &str| {
+        rt.click(key);
+        rt.frame(0.);
+    };
+    open(&mut rt, "user-menu");
+    // One profile is nothing to switch between.
+    assert!(rt.find("menu-profiles").is_none() && rt.find("menu-servers").is_some());
+    for gone in ["menu-plan", "menu-account", "menu-billing"] {
+        assert!(rt.find(gone).is_none(), "{gone}");
+    }
+    let profile = |title: &str| Profile {
+        uuid: title.into(),
+        title: title.into(),
+        protected: false,
+        thumb: None,
+    };
+    rt.update(|state, _| state.show_profiles(vec![profile("Kim"), profile("Maya")]));
+    rt.frame(0.);
+    assert!(reads(&rt, "2 profiles"));
+    open(&mut rt, "menu-profiles");
+    assert!(rt.find("profile-Maya").is_some() && rt.find("menu-settings").is_none());
+    open(&mut rt, "account-back");
+    open(&mut rt, "menu-servers");
+    assert!(rt.find("account-server-2").is_some());
+    // Escape leads out of the list first, and then out of the menu.
+    rt.state.handle_key(&Key::Escape);
+    rt.update(|_, _| {});
+    rt.frame(0.);
+    assert!(rt.find("menu-settings").is_some());
+    open(&mut rt, "menu-servers");
+    commands.try_iter().for_each(drop);
+    open(&mut rt, "account-server-1");
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Switch(1))));
     assert!(matches!(rt.state.panel, Panel::Closed));
     Ok(())
 }

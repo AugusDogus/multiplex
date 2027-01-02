@@ -1,7 +1,7 @@
 //! Taking in what the worker reports, a connected server's catalog first.
 use super::{
     Cinema, DesktopState, Downloads, Failed, FocusTarget, LibraryPivot, LibraryTab, LibraryView,
-    Menu, Mode, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer,
+    Menu, Mode, Page, Panel, PlayerPane, RoomPhase, Screen, SidebarPage, SignIn, Transfer,
     TransportControl, WatchTogetherState, browse::hubs_unread, library_rank,
     media_item_duration_ms, sign_in::HAS_TO_WAIT,
 };
@@ -21,6 +21,14 @@ const UNSAVED: &str = "The server does not hear where you are right now. Multipl
 /// Whether a message only says that there was no answer.
 fn is_lost_message(message: &str) -> bool {
     message == Error::Transport(String::new()).to_string()
+}
+
+/// What was open before the library was.
+struct Place {
+    screen: Screen,
+    sidebar_page: SidebarPage,
+    pages: Vec<Page>,
+    panel: Panel,
 }
 
 impl DesktopState {
@@ -112,6 +120,13 @@ impl DesktopState {
                     }
                     self.comes_back |= matches!(next, SignIn::Reaching(_)) && self.is_in_browser();
                     self.sign_in = Some(next);
+                    // The card covers the button that a menu hangs on.
+                    if self.reaching().is_some()
+                        && !self.is_arriving()
+                        && matches!(self.panel, Panel::Menu(_))
+                    {
+                        self.panel = Panel::Closed;
+                    }
                 }
                 Update::SignInFailed(client, message) => {
                     self.mode = Mode::SignedOut(client);
@@ -220,7 +235,11 @@ impl DesktopState {
                     let downloads = self.screen == Screen::Library(LibraryTab::Downloads)
                         || matches!(self.panel, Panel::Downloads);
                     let page = self.sidebar_page;
+                    let place = self.reaching().is_some().then(|| self.place());
                     self.adopt_servers(servers, active, account, catalog, art);
+                    if let Some(place) = place {
+                        self.go_on_at(place);
+                    }
                     if is_kept {
                         // What was not kept is missing only until the server is there.
                         self.status.clear();
@@ -289,10 +308,12 @@ impl DesktopState {
                     self.reload_playlist();
                 }
                 Update::Watchlist(request, result) => {
+                    if request.upgrade().is_none() {
+                        continue;
+                    }
+                    self.watchlist_unread = false;
                     // Discover is optional. Keep Home usable if it is offline.
-                    if request.upgrade().is_some()
-                        && let Ok(watchlist) = result
-                    {
+                    if let Ok(watchlist) = result {
                         self.watchlist = watchlist.items;
                         self.watchlist_titles = watchlist.titles;
                         if let Some(error) = watchlist.error {
@@ -474,6 +495,34 @@ impl DesktopState {
         self.update_chrome() || changed
     }
 
+    /// Where the viewer went while the server was looked for. What was open over the card about that is
+    /// not wanted any more.
+    fn place(&mut self) -> Place {
+        let panel = match std::mem::take(&mut self.panel) {
+            Panel::Servers | Panel::Downloads => Panel::Closed,
+            panel => panel,
+        };
+        Place {
+            screen: self.screen,
+            sidebar_page: self.sidebar_page,
+            pages: std::mem::take(&mut self.pages),
+            panel,
+        }
+    }
+
+    /// Goes on there, now that the library is here.
+    fn go_on_at(&mut self, place: Place) {
+        self.screen = place.screen;
+        self.sidebar_page = place.sidebar_page;
+        self.pages = place.pages;
+        self.panel = place.panel;
+        let recent = self.recent_searches().to_vec();
+        if let Some(palette) = self.search_palette_mut() {
+            palette.recent = recent;
+            self.search_changed();
+        }
+    }
+
     /// Forgets whose library it was, and all of it.
     fn forget_account(&mut self) {
         self.downloads = Downloads::default();
@@ -500,6 +549,7 @@ impl DesktopState {
         self.watchlist.clear();
         self.watchlist_titles.clear();
         self.watchlist_request = Arc::new(());
+        self.watchlist_unread = true;
         self.pinned_sources.clear();
         self.pending_pin = None;
         self.library_shelf_count = 0;
@@ -513,6 +563,9 @@ impl DesktopState {
         self.room = WatchTogetherState::empty("", &[]);
         self.art = Default::default();
         self.active_title = "Multiplex".into();
+        if !self.prefs.searches.is_empty() {
+            self.change_prefs(|prefs| prefs.searches.clear());
+        }
     }
 
     /// Closes a dialog whose answer is not coming.

@@ -5,11 +5,11 @@ use mpx_tokens::TypeRole;
 use rune::{El, Icon, col, el, icon, row, text};
 
 use super::{
-    PRESS_SCALE, a, browse, c,
+    PRESS_SCALE, a, blank, blank_line, blank_tile, browse, c,
     controls::{Art, art_box},
     font,
     icons::*,
-    initials, instant, kind_icon, spinner,
+    initials, instant, kind_icon, pulsing, rows_past_window, server_skeleton, spinner,
 };
 use crate::{
     net::PinnedSource,
@@ -22,6 +22,8 @@ use crate::{
 
 pub(super) const WIDTH: f32 = space::XL * 10.0 + space::LG;
 const ROW_H: f32 = space::XL + space::SM;
+/// Pinned libraries that are made room for before the account's own are known.
+const BLANK_PINS: usize = 4;
 const MORE_BUTTON: f32 = space::LG + space::XS;
 pub(super) const AVATAR: f32 = space::XL + space::SM;
 
@@ -59,28 +61,51 @@ fn brand(s: &DesktopState) -> El {
                 .label("Multiplex logo")
                 .color(c(p().text_primary)),
         )
-        .child(two_lines(
-            "Multiplex",
-            s.server_name.as_deref().unwrap_or("Not connected"),
-        ))
+        .child(two_lines(s, Some("Multiplex"), server_name(s)))
 }
 
-fn two_lines(title: &str, detail: &str) -> El {
+/// The open server, or the one that is looked for. `None` until that is known.
+fn server_name(s: &DesktopState) -> Option<&str> {
+    match s.reaching() {
+        Some(reaching) => reaching.server.as_deref(),
+        None => Some(s.server_name.as_deref().unwrap_or("Not connected")),
+    }
+}
+
+/// A name over what it is about. What is not known yet has a placeholder.
+fn two_lines(s: &DesktopState, title: Option<&str>, detail: Option<&str>) -> El {
+    let line = |words: Option<&str>, style, w| match words {
+        Some(words) => text(words.to_owned())
+            .font(style)
+            .color(c(p().text_primary))
+            .truncate(),
+        None => pulsing(s, blank_line(style, w)),
+    };
     col()
         .grow(1.0)
         .min_w(0.0)
-        .child(
-            text(title.to_owned())
-                .font(font(TypeRole::Caption, 100.0))
-                .color(c(p().text_primary))
-                .truncate(),
-        )
-        .child(
-            text(detail.to_owned())
-                .font(font(TypeRole::Overline, 0.0))
-                .color(c(p().text_primary))
-                .truncate(),
-        )
+        .child(line(title, font(TypeRole::Caption, 100.0), space::XL * 3.0))
+        .child(line(detail, font(TypeRole::Overline, 0.0), space::XL * 4.0))
+}
+
+/// Libraries that are not listed yet.
+fn blank_items(s: &DesktopState, count: usize) -> El {
+    /// Names of libraries are not all as long.
+    const NAMES: [f32; 3] = [space::XL * 3.0, space::XL * 4.0, space::XL * 2.0];
+    let rows = (0..count).map(|i| {
+        row()
+            .h(ROW_H)
+            .items_center()
+            .gap(space::SM)
+            .px(space::SM)
+            .child(blank(el().size(space::LG, space::LG).radius(space::XS)))
+            .child(blank_line(
+                font(TypeRole::Caption, 0.0),
+                NAMES[i % NAMES.len()],
+            ))
+    });
+    let list = col().key("libraries-loading").w_full().gap(space::XS);
+    server_skeleton(s, "your libraries", list.children(rows))
 }
 
 fn item(
@@ -237,6 +262,9 @@ fn main_items(s: &DesktopState) -> Vec<El> {
         }
         SidebarPin::Elsewhere(library) => Some(elsewhere(s, "nav-pin", &library)),
     }));
+    if s.is_arriving() {
+        items.push(blank_items(s, BLANK_PINS));
+    }
     items.push(instant(item(
         "nav-more",
         "More",
@@ -258,6 +286,11 @@ fn main_items(s: &DesktopState) -> Vec<El> {
 }
 
 fn all_servers(s: &DesktopState) -> Vec<El> {
+    if s.is_arriving() {
+        let name = s.reaching().map_or("", |reaching| reaching.server_name());
+        let count = rows_past_window(ROW_H + space::XS);
+        return vec![server_heading(name), blank_items(s, count)];
+    }
     if s.servers.is_empty() {
         return connected(s, s.server_name.as_deref().unwrap_or("Plex Media"));
     }
@@ -356,17 +389,20 @@ fn group(s: &DesktopState, index: usize, server: &Server) -> Vec<El> {
     }
 }
 
-/// The connected server's group, from the catalog already on screen.
-fn connected(s: &DesktopState, name: &str) -> Vec<El> {
-    let heading = row()
+fn server_heading(name: &str) -> El {
+    row()
         .key("sidebar-server-connected")
         .w_full()
         .h(ROW_H)
         .mt(space::SM)
         .items_center()
         .px(space::SM)
-        .child(group_text(name));
-    std::iter::once(heading)
+        .child(group_text(name))
+}
+
+/// The connected server's group, from the catalog already on screen.
+fn connected(s: &DesktopState, name: &str) -> Vec<El> {
+    std::iter::once(server_heading(name))
         .chain(s.library_shelves().into_iter().map(|index| {
             let shelf = &s.shelves[index];
             let link = item(
@@ -418,6 +454,7 @@ fn settings_nav(s: &DesktopState) -> El {
             let (key, glyph) = match page {
                 SettingsPage::Appearance => ("settings-appearance", &ICON_PALETTE),
                 SettingsPage::Playback => ("settings-playback", &ICON_MONITOR_PLAY),
+                SettingsPage::Account => ("settings-account", &ICON_ACCOUNT),
             };
             item(
                 key,
@@ -454,23 +491,31 @@ pub(super) fn portrait(s: &DesktopState, name: &str, thumb: Option<&str>, size: 
 }
 
 fn account(s: &DesktopState) -> El {
-    let (name, detail, thumb) = match &s.account {
-        Some(account) => (
-            account.name(),
-            account.email.as_deref().or(s.server_name.as_deref()),
+    let (name, detail, thumb) = match (&s.account, s.reaching()) {
+        (Some(account), _) => (
+            Some(account.name()),
+            account.email.as_deref().or(server_name(s)),
             account.thumb.as_deref(),
         ),
-        None => (
-            s.user_name.as_deref().unwrap_or("Multiplex"),
-            s.server_name.as_deref(),
+        (None, Some(reaching)) => (reaching.user.as_deref(), server_name(s), None),
+        (None, None) => (
+            Some(s.user_name.as_deref().unwrap_or("Multiplex")),
+            server_name(s),
             None,
         ),
     };
-    let open = matches!(s.panel, Panel::Menu(Menu::User));
+    let face = match name {
+        Some(name) => portrait(s, name, thumb, AVATAR),
+        None => pulsing(s, blank_tile(AVATAR, AVATAR)),
+    };
+    let open = matches!(s.panel, Panel::Menu(Menu::User(_)));
     row()
         .key("user-menu")
         .role("button")
-        .label(format!("Account menu for {name}"))
+        .label(name.map_or_else(
+            || "Account menu".into(),
+            |name| format!("Account menu for {name}"),
+        ))
         .focusable(true)
         .on_press(DesktopState::open_user_menu)
         .w_full()
@@ -480,7 +525,7 @@ fn account(s: &DesktopState) -> El {
         .radius(tokens::tile_radius())
         .fill(a(p().surface3, if open { 1.0 } else { 0.0 }))
         .hover_fill(c(p().surface2))
-        .child(portrait(s, name, thumb, AVATAR))
-        .child(two_lines(name, detail.unwrap_or("Not connected")))
+        .child(face)
+        .child(two_lines(s, name, detail))
         .child(icon(&ICON_CHEVRONS, space::LG).color(c(p().text_tertiary)))
 }

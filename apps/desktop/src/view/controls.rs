@@ -163,7 +163,7 @@ pub(super) fn menu_item(
         .child(menu_label(label))
 }
 
-fn menu_row(
+pub(super) fn menu_row(
     key: impl Into<String>,
     label: impl Into<String>,
     press: impl Fn(&mut DesktopState) + 'static,
@@ -252,16 +252,18 @@ pub(super) fn floating(e: El, radius: f32) -> El {
 
 /// Menu beside the control keyed `anchor`. Mount it at the root, so no scroll area clips it.
 pub(super) fn menu(anchor: &str, side: Side, align: Align, label: &str, rows: Vec<El>) -> El {
-    sized_menu(anchor, side, align, label, None, rows)
+    sized_menu(anchor, side, align, label, None, None, rows)
 }
 
-/// [`menu`] of a fixed width, for one whose rows change while it is open.
+/// [`menu`] of a fixed width, for one whose rows change while it is open. `back` leads out of a list
+/// inside it, and stays while the list scrolls.
 pub(super) fn sized_menu(
     anchor: &str,
     side: Side,
     align: Align,
     label: &str,
     width: Option<f32>,
+    back: Option<El>,
     rows: Vec<El>,
 ) -> El {
     let list = col()
@@ -283,7 +285,16 @@ pub(super) fn sized_menu(
         .modal(true, DesktopState::dismiss_panel)
         // A list longer than the room beside its button scrolls instead of leaving the window.
         .anchored_fit(anchor, side, align, space::XS)
-        .child(floating(list, tokens::tile_radius()).children(rows))
+        .child(floating(
+            col()
+                .min_h(0.0)
+                .children(back.map(|back| {
+                    let back = col().w_full().px(space::XS).pt(space::XS).child(back);
+                    back.child(separator().mb(0.0))
+                }))
+                .child(list.children(rows)),
+            tokens::tile_radius(),
+        ))
 }
 
 /// Dims and blurs the page behind a dialog. Pressing it closes the dialog.

@@ -40,6 +40,11 @@ pub(super) fn list(s: &DesktopState, width: f32) -> El {
     let downloads = &s.downloads;
     let is_empty =
         downloads.rows.is_empty() && downloads.transfer.is_none() && downloads.failed.is_empty();
+    if is_empty && s.is_arriving() && !downloads.is_known() {
+        let (across, w) = columns(width + INSET * 2.0);
+        let tile = (across, w, poster_h(MediaKind::Movie, w));
+        return browse::tiles_skeleton(s, "your downloads", tile, (space::XL, GAP));
+    }
     if is_empty {
         return note(
             "No saved videos for this profile and server. Download a movie or episode from its More menu.",

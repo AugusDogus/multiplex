@@ -74,6 +74,7 @@ impl TileRows {
 impl DesktopState {
     fn live_key(&mut self, key: &Key) -> bool {
         if let Some(sign_in) = &self.sign_in
+            && !self.is_arriving()
             && self.player.is_none()
             && matches!(self.panel, Panel::Closed)
         {
@@ -156,6 +157,8 @@ impl DesktopState {
             }
             Key::Text(t) => match t.to_ascii_lowercase().as_str() {
                 "d" if !self.player_open() => self.open_downloads(),
+                // Rooms need the server.
+                "n" | "i" | "j" if self.is_arriving() => {}
                 "n" if !self.in_room() => match self.room_target() {
                     Some(item @ (MediaItem::Movie(_) | MediaItem::Tv(_))) => {
                         self.create_room(item, vec![])
@@ -354,7 +357,7 @@ impl DesktopState {
                 return true;
             }
             let search = *key == Key::Command('k') || matches!(key, Key::Text(t) if t == "/");
-            if search && !self.player_open() && self.server_name.is_some() {
+            if search && !self.player_open() && self.can_search() {
                 self.begin_search();
                 return true;
             }

@@ -542,8 +542,7 @@ impl Worker {
     }
     fn add_server(&mut self, server: Option<VerifiedServerCandidate>) {
         if let Some(server) = server {
-            let endpoint = &server.endpoint;
-            let listed = Server::new(&endpoint.server_name, &endpoint.machine_identifier);
+            let listed = Server::of(&server);
             // Listed first, so the UI's request for its libraries finds it here.
             self.session.servers.push(server);
             (self.send)(Update::Server(listed));

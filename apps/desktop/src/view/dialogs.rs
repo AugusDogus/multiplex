@@ -5,7 +5,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use super::{
-    PILL, a, browse, c,
+    PILL, a, blank, browse, c,
     controls::{
         DIALOG_W, Dialog, Tone, art_box, badge, busy, button, dialog, enabled, field, separator,
     },
@@ -729,11 +729,11 @@ fn add_theme(state: &AddTheme) -> El {
                 .w_full()
                 .gap(space::SM)
                 .children((0..2).map(|_| {
-                    skeleton(
+                    skeleton(blank(
                         el().w_full()
                             .h(space::XL * 3.0)
                             .radius(tokens::tile_radius()),
-                    )
+                    ))
                 })),
         ),
         ThemeSearch::Failed(error) => Some(alert(error)),

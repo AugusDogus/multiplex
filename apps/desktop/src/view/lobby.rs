@@ -5,13 +5,13 @@ use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{
-    PILL, a, backdrop,
+    PILL, a, backdrop, blank,
     browse::{INSET, face, item_art, scroller},
     c, clamp_words,
     controls::{Art, Tone, art_box, badge, busy, button, card_shadow, enabled, square_button},
     font,
     icons::*,
-    note, skeleton, subheading, tight,
+    note, rows_past_window, server_skeleton, subheading, tight,
 };
 use crate::{
     artwork::ArtSlot,
@@ -365,12 +365,12 @@ fn rooms(s: &DesktopState) -> Vec<El> {
                 )),
         );
     let list = match &s.invitations {
-        None if s.is_live() => col()
-            .role("status")
-            .label("Loading rooms")
-            .w_full()
-            .gap(space::SM)
-            .children((0..2).map(|_| skeleton(el().w_full().h(space::XL * 4.0).radius(space::MD)))),
+        None if s.is_live() => {
+            let row_h = space::XL * 4.0;
+            let rows = (0..rows_past_window(row_h + space::SM))
+                .map(|_| blank(el().w_full().h(row_h).radius(space::MD)));
+            server_skeleton(s, "rooms", col().w_full().gap(space::SM).children(rows))
+        }
         Some(rooms) if !rooms.is_empty() => col()
             .key("rooms-list")
             .role("list")

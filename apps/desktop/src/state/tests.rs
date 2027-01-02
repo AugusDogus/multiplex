@@ -1179,3 +1179,100 @@ fn live_tv_and_continue_watching_that_failed_say_so_and_can_be_read_again() -> T
     );
     Ok(())
 }
+
+#[test]
+fn skeletons_run_past_the_bottom_of_any_window() -> TestResult {
+    for size in [(1280., 720.), (1000., 1400.), (2560., 1440.)] {
+        let (mut rt, _commands, updates) = online()?;
+        let mut tall = crate::headless_runtime(size, 1.);
+        std::mem::swap(&mut tall.state, &mut rt.state);
+        let mut rt = tall;
+        deliver(&mut rt, &updates, installed(0, 1, None))?;
+        rt.state.open_library(Some(0));
+        for (pivot, key) in [
+            (LibraryPivot::Recommended, "rails-loading"),
+            (LibraryPivot::Library, "grid-loading"),
+            (LibraryPivot::Collections, "grid-loading"),
+            (LibraryPivot::Playlists, "grid-loading"),
+        ] {
+            rt.update(|state, _| state.library_pivot = pivot);
+            rt.frame(0.);
+            let mut found = rt.elements().into_iter();
+            let blank = found.find(|e| e.key.as_deref() == Some(key));
+            let [_, y, _, h] = blank.ok_or(key)?.rect;
+            assert!(y + h >= size.1, "{pivot:?} ends at {} in {size:?}", y + h);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_search_is_remembered_when_it_led_somewhere() -> TestResult {
+    let (mut rt, _commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    let found = || crate::catalog::SearchPage {
+        items: vec![Metadata::named(crate::metadata::Kind::Movie, "7", "Orbit")],
+        people: vec![],
+    };
+    // Typing alone leaves no trace, and neither does a setting found by its name.
+    rt.state.search_for("orb");
+    rt.state.search_for("light");
+    rt.state.choose_cursor();
+    assert!(rt.state.recent_searches().is_empty());
+    for words in ["Orbit", "gravity", " orbit "] {
+        rt.state.search_for(words);
+        let request = match &rt.state.panel {
+            Panel::Search(palette) => palette.request(),
+            _ => return Err("no search".into()),
+        };
+        deliver(
+            &mut rt,
+            &updates,
+            Update::Found(request, "haus".into(), Ok(found())),
+        )?;
+        rt.state.choose_cursor();
+    }
+    assert_eq!(rt.state.recent_searches(), ["orbit", "gravity"]);
+    // Enter before there are results counts too.
+    rt.state.search_for("sintel");
+    rt.state.choose_cursor();
+    assert_eq!(rt.state.recent_searches(), ["sintel", "orbit", "gravity"]);
+
+    // They come before the actions, and one is searched again from there.
+    let show = |rt: &mut rune::Runtime<DesktopState>| {
+        rt.update(|state, _| state.begin_search());
+        rt.frame(0.);
+    };
+    show(&mut rt);
+    let rows = rt.state.search_palette().map(Palette::rows);
+    assert_eq!(
+        rows.and_then(|rows| rows.first().copied()),
+        Some(Row::Recent(0))
+    );
+    rt.click("search-row-1");
+    rt.frame(0.);
+    let query = |state: &DesktopState| state.search_palette().map(|p| p.query().to_owned());
+    assert_eq!(query(&rt.state).as_deref(), Some("orbit"));
+    show(&mut rt);
+    rt.click("search-forget-0");
+    rt.frame(0.);
+    assert_eq!(rt.state.recent_searches(), ["orbit", "gravity"]);
+    assert_eq!(query(&rt.state).as_deref(), Some(""), "its row was pressed");
+    // By keyboard too: the button after the field, not the row that is selected.
+    for key in [Key::Tab, Key::Enter] {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.frame(0.);
+    }
+    assert!(rt.find("search-clear-recent").is_none());
+    assert!(rt.state.recent_searches().is_empty());
+
+    // Signing out removes those of every profile.
+    rt.state.search_for("sintel");
+    rt.state.choose_cursor();
+    deliver(&mut rt, &updates, Update::Refused)?;
+    assert!(rt.state.prefs.searches.is_empty());
+    Ok(())
+}

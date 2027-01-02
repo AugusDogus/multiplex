@@ -136,7 +136,7 @@ fn page(s: &DesktopState, card: El) -> El {
     page
 }
 
-/// Signed in, but the server has not answered: what it waits for, then why and what can be done.
+/// Signed in, but the server does not answer: why, and what can be done.
 /// Centered like the sign-in card, also the lines that wrap.
 fn reach(s: &DesktopState, reaching: &Reaching) -> El {
     let line = |words: String, ink| {
@@ -146,12 +146,6 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
             .font(font(TypeRole::Caption, 0.0))
             .color(c(ink))
     };
-    if !reaching.has_card() {
-        let card = card("Connecting", heading(&reaching.connecting(), None))
-            .child(line(reaching.signed_in(), p().text_secondary))
-            .child(spinner(space::XL).color(c(p().text_secondary)));
-        return page(s, card);
-    }
     let trying = reaching.next == Next::Trying;
     let offer = reaching.failure.as_ref().and_then(Unreached::other);
     let mut card = card("Server", heading(&reaching.title(), None));

@@ -3,11 +3,11 @@ use mpx_tokens::TypeRole;
 use rune::{El, Icon, Key, Tx, col, el, icon, row, text, text_input};
 
 use super::{
-    a, browse, c,
-    controls::{Art, art_box, floating},
+    a, blank, browse, c,
+    controls::{Art, art_box, floating, icon_button},
     font,
     icons::*,
-    kind_icon, server_skeleton, spinner,
+    kind_icon, pulsing, rows_past_window, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
@@ -17,6 +17,7 @@ use crate::{
     tokens::{self, palette as p, space, veil},
 };
 
+const FIELD: &str = "search-input";
 const WIDTH: f32 = space::XL * 24.0;
 const TOP: f32 = space::XL * 3.75;
 const ROW_H: f32 = space::XL + space::MD;
@@ -56,6 +57,16 @@ pub(super) fn palette(s: &DesktopState, palette: &Palette) -> El {
         .scroll(rune::ScrollSpec::default())
         .px(space::SM)
         .pb(space::SM);
+    let recent = palette.recent_shown();
+    if recent > 0 {
+        list = list.child(recent_heading());
+    }
+    for (i, words) in palette.recent.iter().enumerate().take(recent) {
+        // Typing goes on in the field.
+        let row = place(Row::Recent(i), recent_row(i, words))
+            .chain_on_press(|_: &mut DesktopState, tx: &mut Tx| tx.focus(FIELD, false));
+        list = list.child(row);
+    }
     let actions = palette.actions();
     if !actions.is_empty() {
         list = list.child(group_label("Actions"));
@@ -73,7 +84,7 @@ pub(super) fn palette(s: &DesktopState, palette: &Palette) -> El {
         }
     }
     let input = text_input(&palette.edit, font(TypeRole::Caption, 0.0))
-        .key("search-input")
+        .key(FIELD)
         .label("Search media and actions")
         .single_line()
         .autofocus()
@@ -134,6 +145,74 @@ fn group_label(label: &str) -> El {
         .pb(space::SM)
         .font(font(TypeRole::Overline, 100.0))
         .color(c(p().text_secondary))
+}
+
+/// Has a button take searches off the list, and typing go on in the field after that.
+fn forgets(button: El, index: Option<usize>) -> El {
+    let forget = move |s: &mut DesktopState, tx: &mut Tx| {
+        s.forget_search(index);
+        tx.focus(FIELD, false);
+    };
+    button
+        .on_press(forget)
+        // Enter would otherwise open the row that is selected.
+        .on_key_preview(move |s: &mut DesktopState, ev, tx| {
+            let is_enter = ev.key == Key::Enter;
+            if is_enter {
+                forget(s, tx);
+            }
+            is_enter
+        })
+}
+
+/// Heads the last searches, with a way to forget them all.
+fn recent_heading() -> El {
+    let clear = row()
+        .key("search-clear-recent")
+        .role("button")
+        .label("Clear recent searches")
+        .focusable(true)
+        .hover_group()
+        .px(space::SM)
+        .pt(space::MD)
+        .pb(space::SM)
+        .child(
+            text("Clear")
+                .font(font(TypeRole::Overline, 100.0))
+                .color(c(p().text_secondary))
+                .group_color(c(p().text_primary)),
+        );
+    row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(group_label("Recent"))
+        .child(forgets(clear, None))
+}
+
+fn recent_row(index: usize, words: &str) -> El {
+    let forget = icon_button(
+        format!("search-forget-{index}"),
+        format!("Remove {words} from recent searches"),
+        &ICON_CLOSE,
+        |_| {},
+    );
+    let forget = forgets(forget, Some(index));
+    let size = space::XL + space::XS;
+    row()
+        .label(format!("Search for {words}"))
+        .h(ROW_H)
+        .child(icon(&ICON_CLOCK, space::LG).color(c(p().text_secondary)))
+        .child(
+            text(words.to_owned())
+                .grow(1.0)
+                .min_w(0.0)
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(p().text_primary))
+                .truncate(),
+        )
+        // As far from the end of the row as from its top.
+        .child(forget.size(size, size).mr((ROW_H - size) / 2.0 - space::SM))
 }
 
 fn action_row(s: &DesktopState, action: Action) -> El {
@@ -246,25 +325,34 @@ fn small(line: String) -> El {
 
 /// Where results will be once the server that is away is back.
 fn waiting(s: &DesktopState) -> El {
-    let goes_on = s.awaited_server().map_or_else(String::new, |gone| {
+    let goes_on = s.unreached().map_or_else(String::new, |gone| {
         format!("The search goes on once {} is back.", gone.server_name())
     });
+    let rows = (0..rows_past_window(HIT_H + space::SM))
+        .map(|_| blank(el().w_full().h(HIT_H).radius(tokens::tile_radius())));
     col()
         .key("search-waiting")
         .role("status")
         .label(goes_on.clone())
         .w_full()
+        .max_h(LIST_H)
         .gap(space::SM)
         .px(space::LG)
-        .pb(space::LG)
         .child(small(goes_on))
-        .children(
-            (0..3)
-                .map(|_| server_skeleton(s, el().w_full().h(HIT_H).radius(tokens::tile_radius()))),
+        .child(
+            el().w_full()
+                .min_h(0.0)
+                .shrink()
+                .clip_rounded(0.0)
+                .child(pulsing(s, col().w_full().gap(space::SM).children(rows))),
         )
 }
 
 fn status(s: &DesktopState, palette: &Palette, nothing: bool) -> Option<El> {
+    let is_away = s.reaching().is_some_and(|reaching| reaching.has_card());
+    if palette.searching && is_away {
+        return Some(waiting(s));
+    }
     if palette.searching {
         return Some(
             el().w_full()

@@ -51,6 +51,10 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Android phones and TV: the button for the people in a room is right before the settings in the player.
 - Web: the player has Watch Together. Invite friends while a film or an episode plays, and it goes on in the room from where it is.
 - Desktop: the player has Watch Together too. The film goes on in the room from where it is.
+- Desktop: the app shows its own window at once when it starts, with Home still filling in, instead of a card that says it connects. What you open meanwhile, such as Downloads, Settings or a search, stays open once the server is there.
+- Desktop: the search shows your last five searches, each with a way to remove it. They stay on this computer, apart for each profile, and signing out removes them.
+- Desktop: the account menu is short. Profiles and servers have a list of their own in it, and a new Account page in Settings has your e-mail address, Plex Pass, Plex Account and Plex Billing.
+- Desktop: placeholders fill the whole window while a page loads, in the size and place of what comes. The name of the open library is larger.
 - Android phones and TV: the player has Watch Together too. On iPhone, iPad and Apple TV, where it had it, the film now goes on in the room from where it is, instead of starting over in the lobby.
 - Web: the player's settings say when a subtitle costs you HDR or surround sound, because the server has to draw it into the picture.
 - Android phones and TV, iPhone, iPad and Apple TV: the player's settings say so too, and name only what is lost on that device.

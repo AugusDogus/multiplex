@@ -130,6 +130,8 @@ impl Group {
 /// One row the cursor can rest on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
+    /// Index in [`Palette::recent`].
+    Recent(usize),
     Action(Action),
     /// Index in [`Palette::hits`].
     Hit(usize),
@@ -138,6 +140,8 @@ pub enum Row {
 #[derive(Default)]
 pub struct Palette {
     pub edit: TextEdit,
+    /// What this profile searched for last, offered before anything is typed.
+    pub recent: Vec<String>,
     pub cursor: usize,
     pub hits: Vec<Hit>,
     /// Whether some server has yet to answer.
@@ -151,6 +155,15 @@ pub struct Palette {
 impl Palette {
     pub fn query(&self) -> &str {
         self.edit.text.trim()
+    }
+
+    /// How many of the last searches are listed.
+    pub fn recent_shown(&self) -> usize {
+        if self.query().is_empty() {
+            self.recent.len()
+        } else {
+            0
+        }
     }
 
     pub fn actions(&self) -> Vec<Action> {
@@ -168,9 +181,9 @@ impl Palette {
 
     /// Every row in the order it is shown.
     pub fn rows(&self) -> Vec<Row> {
-        self.actions()
-            .into_iter()
-            .map(Row::Action)
+        (0..self.recent_shown())
+            .map(Row::Recent)
+            .chain(self.actions().into_iter().map(Row::Action))
             .chain(
                 Group::ALL
                     .into_iter()
@@ -178,6 +191,11 @@ impl Palette {
                     .map(Row::Hit),
             )
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn request(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.request)
     }
 
     pub fn step(&mut self, down: bool) {
@@ -211,8 +229,55 @@ impl Palette {
 }
 
 impl DesktopState {
+    /// Whether there is a server to search, or will be.
+    pub(crate) fn can_search(&self) -> bool {
+        self.server_name.is_some() || self.is_arriving()
+    }
+
     pub(crate) fn begin_search(&mut self) {
-        self.panel = Panel::Search(Box::default());
+        self.panel = Panel::Search(Box::new(Palette {
+            recent: self.recent_searches().to_vec(),
+            ..Default::default()
+        }));
+    }
+
+    /// Whose searches are remembered.
+    fn searcher(&self) -> Option<String> {
+        let account = self.account.as_ref()?;
+        Some(
+            account
+                .uuid
+                .clone()
+                .unwrap_or_else(|| account.id.to_string()),
+        )
+    }
+
+    pub(crate) fn recent_searches(&self) -> &[String] {
+        self.searcher()
+            .map_or(&[], |profile| self.prefs.searches.of(&profile))
+    }
+
+    fn remember_search(&mut self, words: &str) {
+        if let Some(profile) = self.searcher() {
+            self.change_prefs(|prefs| prefs.searches.remember(&profile, words));
+        }
+    }
+
+    /// Takes one of the last searches off the list, or all of them.
+    pub(crate) fn forget_search(&mut self, index: Option<usize>) {
+        let Some(profile) = self.searcher() else {
+            return;
+        };
+        let words = index.and_then(|i| self.recent_searches().get(i).cloned());
+        self.change_prefs(|prefs| match words {
+            Some(words) => prefs.searches.forget(&profile, &words),
+            None => prefs.searches.forget_profile(&profile),
+        });
+        let recent = self.recent_searches().to_vec();
+        if let Some(palette) = self.search_palette_mut() {
+            palette.recent = recent;
+            palette.cursor = palette.cursor.min(palette.rows().len().saturating_sub(1));
+        }
     }
 
     pub(crate) fn search_palette(&self) -> Option<&Palette> {
@@ -289,15 +354,22 @@ impl DesktopState {
 
     pub(crate) fn choose_row(&mut self, row: Row) {
         match row {
+            Row::Recent(index) => {
+                let words = self.recent_searches().get(index).cloned();
+                if let Some(words) = words {
+                    self.search_for(&words);
+                }
+            }
             Row::Action(action) => self.run_action(action),
             Row::Hit(index) => {
                 let Panel::Search(palette) = std::mem::take(&mut self.panel) else {
                     return;
                 };
-                let mut hits = palette.hits;
+                let Palette { mut hits, edit, .. } = *palette;
                 if index >= hits.len() {
                     return;
                 }
+                self.remember_search(&edit.text);
                 let Hit { machine, what, .. } = hits.swap_remove(index);
                 match what {
                     Found::Title(item) => self.open_on(&machine, Opening::Item(item)),
@@ -308,11 +380,14 @@ impl DesktopState {
     }
 
     pub(crate) fn choose_cursor(&mut self) {
-        let row = self
-            .search_palette()
-            .and_then(|palette| palette.rows().get(palette.cursor).copied());
-        if let Some(row) = row {
-            self.choose_row(row);
+        let Some(palette) = self.search_palette() else {
+            return;
+        };
+        let words = palette.query().to_owned();
+        match palette.rows().get(palette.cursor).copied() {
+            Some(row) => self.choose_row(row),
+            // Enter was faster than the results.
+            None => self.remember_search(&words),
         }
     }
 

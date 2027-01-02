@@ -61,6 +61,13 @@ pub struct Downloads {
     pub(crate) posters: ArtworkCache,
 }
 
+impl Downloads {
+    /// Whether it is known whose they are, and so which there are.
+    pub(crate) fn is_known(&self) -> bool {
+        self.scope.is_some()
+    }
+}
+
 impl DesktopState {
     pub(crate) fn play_download(&mut self, key: &str) {
         if self.downloads.verifying.is_some() {
@@ -164,7 +171,7 @@ impl DesktopState {
         self.player = None;
         self.cinema = Cinema::default();
         self.show_transport_overlay = false;
-        self.panel = if self.sign_in.is_some() {
+        self.panel = if self.sign_in.is_some() && !self.is_arriving() {
             Panel::Downloads
         } else {
             Panel::Closed

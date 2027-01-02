@@ -137,7 +137,7 @@ pub(crate) enum Menu {
         anchor: String,
         source: Arc<PinnedSource>,
     },
-    User,
+    User(AccountPane),
     Type,
     /// Filters, with the list that is open beside them.
     Filter(Option<String>),
@@ -149,21 +149,31 @@ pub(crate) enum Menu {
     Room,
 }
 
+/// What the account menu shows: all of it, or one of its lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountPane {
+    Root,
+    Profiles,
+    Servers,
+}
+
 /// The pages of Settings, in the order they are listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsPage {
     #[default]
     Appearance,
     Playback,
+    Account,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 2] = [Self::Appearance, Self::Playback];
+    pub const ALL: [Self; 3] = [Self::Appearance, Self::Playback, Self::Account];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Playback => "Playback",
+            Self::Account => "Account",
         }
     }
 }
@@ -270,6 +280,8 @@ pub struct DesktopState {
     /// This server's copies of Watchlist titles, by Watchlist id.
     watchlist_titles: HashMap<String, Metadata>,
     watchlist_request: Arc<()>,
+    /// Whether it is still to be read for the first time.
+    pub(crate) watchlist_unread: bool,
     pub(crate) watchlist: Vec<WatchlistItem>,
     /// The title that friends are picked for once it is read in full.
     together_with: Option<String>,
@@ -402,6 +414,7 @@ impl DesktopState {
             guide_read: None,
             watchlist_titles: HashMap::new(),
             watchlist_request: Arc::new(()),
+            watchlist_unread: false,
             watchlist: vec![],
             together_with: None,
             songs_request: Arc::new(()),
@@ -489,8 +502,12 @@ impl DesktopState {
 
     pub fn interactive_with_token(client: Client, token: Option<String>) -> Self {
         let mut state = Self::demo();
-        // A saved login may exist, so only a client without one is certain to need a sign-in.
-        state.sign_in = Some(if token.is_some() || client.credentials.is_some() {
+        // A login that cannot be read is the worker's to report.
+        let saved = client.credentials.as_ref();
+        let is_signed_in =
+            token.is_some() || saved.is_some_and(|saved| !matches!(saved.token(), Ok(None)));
+        state.watchlist_unread = true;
+        state.sign_in = Some(if is_signed_in {
             SignIn::Reaching(Box::new(Reaching::first(None, None)))
         } else {
             SignIn::Welcome
@@ -742,6 +759,9 @@ impl DesktopState {
                 if !matches!(pane, PlayerPane::Root | PlayerPane::Queue) =>
             {
                 Panel::Menu(Menu::Player(PlayerPane::Root))
+            }
+            Panel::Menu(Menu::User(AccountPane::Profiles | AccountPane::Servers)) => {
+                Panel::Menu(Menu::User(AccountPane::Root))
             }
             // Files being read would otherwise finish out of sight.
             Panel::AddTheme(dialog) if dialog.adding.is_some() => Panel::AddTheme(dialog),

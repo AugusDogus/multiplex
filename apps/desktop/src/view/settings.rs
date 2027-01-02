@@ -1,7 +1,7 @@
 //! The pages of Settings. Appearance has the color scheme and themes. The previews are adapted from T3 Code, MIT. See
 //! assets/NOTICE.
 use mpx_tokens::{Palette, TypeRole};
-use rune::{El, col, el, icon, row, text};
+use rune::{El, Tx, col, el, icon, row, text};
 
 use super::{
     PILL, a,
@@ -31,6 +31,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     match s.settings_page {
         SettingsPage::Appearance => appearance(s, width.min(WIDTH)),
         SettingsPage::Playback => playback(s, width.min(WIDTH)),
+        SettingsPage::Account => account(s, width.min(WIDTH)),
     }
 }
 
@@ -62,26 +63,11 @@ fn playback(s: &DesktopState, w: f32) -> El {
         .focusable(true)
         .on_press(move |s: &mut DesktopState| s.set_auto_play(!auto_play))
         .child(switch(auto_play));
-    let line = || {
-        el().w_full()
-            .h(space::LINE)
-            .fill(a(p().text_primary, veil::FAINT))
-    };
-    let rows = settings
-        .into_iter()
-        .chain([auto])
-        .enumerate()
-        .flat_map(|(i, row)| (i > 0).then(line).into_iter().chain([row]));
     settings_page(
         w,
         SettingsPage::Playback,
         vec![
-            col()
-                .w_full()
-                .radius(space::MD + space::LINE * 2.0)
-                .fill(a(p().surface1, veil::GLASS))
-                .border(space::LINE, a(p().text_primary, veil::SOFT))
-                .children(rows),
+            rows(settings.into_iter().chain([auto])),
             footnote(
                 "For this device only. What you pick in the player is used for that video instead.",
             ),
@@ -139,13 +125,117 @@ fn settings_page(w: f32, page: SettingsPage, sections: Vec<El>) -> El {
     )
 }
 
-fn appearance(s: &DesktopState, w: f32) -> El {
-    let label = |line: &'static str| {
-        text(line)
-            .role("heading")
-            .font(font(TypeRole::Caption, 100.0))
-            .color(c(p().text_secondary))
+/// Heads a group of settings.
+fn label(line: &'static str) -> El {
+    text(line)
+        .role("heading")
+        .font(font(TypeRole::Caption, 100.0))
+        .color(c(p().text_secondary))
+}
+
+/// Settings under each other in one box, with a line between them.
+fn rows(rows: impl IntoIterator<Item = El>) -> El {
+    let line = || {
+        el().w_full()
+            .h(space::LINE)
+            .fill(a(p().text_primary, veil::FAINT))
     };
+    let rows = rows.into_iter().enumerate();
+    col()
+        .w_full()
+        .radius(space::MD + space::LINE * 2.0)
+        .fill(a(p().surface1, veil::GLASS))
+        .border(space::LINE, a(p().text_primary, veil::SOFT))
+        .children(rows.flat_map(|(i, row)| (i > 0).then(line).into_iter().chain([row])))
+}
+
+/// Who watches, on which server, and what Plex itself keeps about the account.
+fn account(s: &DesktopState, w: f32) -> El {
+    let mut sections = vec![];
+    if s.profiles.len() > 1 {
+        sections.push(col().w_full().gap(GAP).child(label("Profile")).child(tiles(
+            s.profiles.iter().map(|profile| profile_tile(s, profile)),
+            w,
+        )));
+    }
+    if s.servers.len() > 1 {
+        let servers = s.servers.iter().enumerate();
+        sections.push(col().w_full().gap(GAP).child(label("Server")).child(tiles(
+            servers.map(|(i, server)| server_tile(s, i, &server.name)),
+            w,
+        )));
+    }
+    let account = s.account.as_ref();
+    let value = |value: &str| {
+        text(value.to_owned())
+            .shrink()
+            .min_w(0.0)
+            .font(font(TypeRole::Caption, 0.0))
+            .color(c(p().text_secondary))
+            .truncate()
+    };
+    let link = |key: &'static str, name: &'static str, detail: Option<&str>, url: &'static str| {
+        setting_row(name, None)
+            .key(key)
+            .role("link")
+            .label(name)
+            .focusable(true)
+            .hover_group()
+            .on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+                if let Err(error) = tx.open_url(url) {
+                    s.status = format!("Could not open the browser. {error} Visit {url} yourself.");
+                }
+            })
+            .children(detail.map(value))
+            .child(
+                icon(&ICON_EXTERNAL, space::LG)
+                    .color(c(p().text_tertiary))
+                    .group_color(c(p().text_primary)),
+            )
+    };
+    let email = account.and_then(|account| account.email.as_deref());
+    let email = email.map(|email| setting_row("E-mail", None).child(value(email)));
+    let pass = match account.and_then(|account| account.pass()) {
+        Some(pass) => link(
+            "settings-plex-pass",
+            "Plex Pass",
+            // Plex does not always say which one it is.
+            Some(pass).filter(|pass| *pass != "Plex Pass"),
+            "https://clients.plex.tv/subscription",
+        ),
+        None => link(
+            "settings-plex-pass",
+            "Get Plex Pass",
+            None,
+            "https://www.plex.tv/plans/",
+        ),
+    };
+    let links = [
+        pass,
+        link(
+            "settings-plex-account",
+            "Plex Account",
+            None,
+            "https://app.plex.tv/desktop/#!/settings/account",
+        ),
+        link(
+            "settings-plex-billing",
+            "Plex Billing",
+            None,
+            "https://clients.plex.tv/users/payments",
+        ),
+    ];
+    sections.push(
+        col()
+            .w_full()
+            .gap(GAP)
+            .child(label("Plex"))
+            .child(rows(email.into_iter().chain(links))),
+    );
+    settings_page(w, SettingsPage::Account, sections)
+}
+
+fn appearance(s: &DesktopState, w: f32) -> El {
     let mut cards = vec![card(
         s,
         "multiplex",
@@ -206,19 +296,6 @@ fn appearance(s: &DesktopState, w: f32) -> El {
             "Choose a light and dark palette independently. System follows your device.",
         ));
     let mut sections = vec![scheme, themes];
-    if s.profiles.len() > 1 {
-        sections.push(col().w_full().gap(GAP).child(label("Profile")).child(tiles(
-            s.profiles.iter().map(|profile| profile_tile(s, profile)),
-            w,
-        )));
-    }
-    if s.servers.len() > 1 {
-        let servers = s.servers.iter().enumerate();
-        sections.push(col().w_full().gap(GAP).child(label("Server")).child(tiles(
-            servers.map(|(i, server)| server_tile(s, i, &server.name)),
-            w,
-        )));
-    }
     sections.push(
         col()
             .w_full()

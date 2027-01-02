@@ -6,11 +6,11 @@ use mpx_tokens::TypeRole;
 use rune::{El, SurfaceFit, col, el, icon, row, text};
 
 use super::{
-    ART, a, awaited, browse, c,
+    ART, a, blank, browse, c,
     controls::{Art, Tone, button, card_shadow},
     font,
     icons::*,
-    note, server_skeleton, spinner,
+    note, rows_past_window, server_skeleton, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource, Ink},
@@ -54,14 +54,17 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
             _ => None,
         })
         .collect();
-    let body = if channels.is_empty() {
+    let is_waiting = s.awaited_server().is_some();
+    let body = if channels.is_empty() && (is_waiting || s.is_reading_guide()) {
+        guide_skeleton(s)
+    } else if channels.is_empty() {
         unavailable(s)
     } else {
         col()
             .w_full()
             .gap(space::LG)
             .child(grid(s, &channels, window, now, width))
-            .children(s.guide.is_empty().then(|| unavailable(s)))
+            .children((s.guide.is_empty() && !is_waiting).then(|| unavailable(s)))
     };
     browse::scroller(
         el().key("tv-guide")
@@ -343,23 +346,24 @@ fn programs<'a>(
         }))
 }
 
-fn unavailable(s: &DesktopState) -> El {
-    if s.awaited_server().is_some() {
-        return col()
-            .key("guide-waiting")
-            .role("status")
-            .label(awaited(s, "the guide"))
+/// Channels beside their programs, before the server has listed any.
+fn guide_skeleton(s: &DesktopState) -> El {
+    let lane = || blank(el().h_full().radius(tokens::tile_radius()));
+    let rows = (0..rows_past_window(ROW_H)).map(|_| {
+        row()
             .w_full()
+            .h(ROW_H)
+            .py(space::XS)
             .gap(space::SM)
-            .children((0..3).map(|_| {
-                server_skeleton(
-                    s,
-                    el().w_full()
-                        .h(space::XL * 2.0)
-                        .radius(tokens::tile_radius()),
-                )
-            }));
-    }
+            .child(lane().w(CHANNEL_W))
+            .child(lane().grow(1.0))
+            .child(lane().grow(2.0))
+    });
+    let guide = col().key("guide-waiting").w_full().pt(HEADER_H);
+    server_skeleton(s, "the guide", guide.children(rows))
+}
+
+fn unavailable(s: &DesktopState) -> El {
     let reading = s.is_reading_guide();
     let refresh = button(
         "guide-refresh",

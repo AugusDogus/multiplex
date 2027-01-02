@@ -439,8 +439,8 @@ fn every_desktop_screen_and_library_tab() -> TestResult {
                     thumb: None,
                 };
                 state.show_profiles(vec![profile("Alex", false), profile("Kim", true)]);
-                state.open_user_menu();
-                &["Alex", "Kim", "Needs a PIN", "Settings", "Sign Out"]
+                state.open_profiles();
+                &["Alex", "Kim", "Needs a PIN", "Back from Switch Profile"]
             }
             "settings-playback" => {
                 state.screen = Screen::Settings;

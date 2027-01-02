@@ -250,11 +250,7 @@ impl Installed {
             catalog,
             // Views ask for the images they draw, so the library never waits for artwork.
             art: ArtworkCache::default(),
-            servers: session
-                .servers
-                .iter()
-                .map(|s| Server::new(&s.endpoint.server_name, &s.endpoint.machine_identifier))
-                .collect(),
+            servers: session.servers.iter().map(Server::of).collect(),
             active: session.server_index(&session.endpoint.machine_identifier),
             account: session.user.clone(),
             open,

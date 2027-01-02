@@ -20,13 +20,12 @@ impl DesktopState {
     /// `None` while signed out, where the app's own name says it all.
     fn screen_name(&self) -> Option<String> {
         match &self.sign_in {
-            Some(SignIn::Reaching(reaching)) if reaching.failure.is_some() || reaching.slow => {
+            Some(SignIn::Reaching(reaching)) if !self.is_arriving() => {
                 return Some(reaching.title());
             }
-            Some(SignIn::Reaching(reaching)) => return Some(reaching.connecting()),
             Some(SignIn::InBrowser { .. }) => return Some("Sign in".into()),
             Some(SignIn::Welcome | SignIn::Opening(_) | SignIn::Expired) => return None,
-            None => {}
+            Some(SignIn::Reaching(_)) | None => {}
         }
         if matches!(self.panel, Panel::Search(_)) {
             return Some("Search".into());
@@ -47,6 +46,7 @@ impl DesktopState {
         Some(match (self.page(), self.screen, self.settings_page) {
             (None, Screen::Settings, SettingsPage::Appearance) => "Appearance settings".into(),
             (None, Screen::Settings, SettingsPage::Playback) => "Playback settings".into(),
+            (None, Screen::Settings, SettingsPage::Account) => "Account settings".into(),
             _ => crate::view::page_name(self),
         })
     }

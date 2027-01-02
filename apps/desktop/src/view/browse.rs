@@ -6,13 +6,13 @@ use mpx_tokens::TypeRole;
 use rune::{El, Pixels, ScrollPos, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, awaited, c,
+    ART, MIN_PAGE_W, PILL, PRESS_SCALE, a, blank_line, blank_tile, c,
     controls::{
         Art, art_box, card_shadow, enabled, floating, icon_button, progress_bar, square_button,
     },
     failure, focus_ring, font, heading,
     icons::*,
-    initials, kind_icon, note, server_skeleton, spinner, whole_page_failure,
+    initials, kind_icon, note, rows_past_window, server_skeleton, spinner, whole_page_failure,
 };
 use crate::{
     artwork::{ArtRequest, ArtSlot, ArtSource, Artwork, discover_key},
@@ -26,6 +26,11 @@ pub(super) const POSTER_W: f32 = space::XL * 6.0 + space::LG;
 pub(super) const GAP: f32 = space::LG;
 /// Space beside a row's first tile, inside the page's own margin.
 pub(super) const INSET: f32 = space::XL + space::SM;
+/// Space between the rows of Home and of a library's recommendations.
+pub(super) const RAIL_GAP: f32 = space::XL + space::LG;
+const RAIL_TITLE_H: f32 = space::XL + space::SM;
+/// Space between the rows of a grid.
+const ROW_GAP: f32 = space::LG + space::XS;
 /// Title and one caption line under a poster.
 const CAPTION_H: f32 = space::XL * 2.0;
 const PLAY_DISC: f32 = space::XL * 2.0;
@@ -43,9 +48,9 @@ pub(super) fn home(s: &DesktopState, width: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .pt(space::LG)
-        .gap(space::XL + space::LG);
-    if rows.is_empty() && s.awaited_server().is_some() {
-        return page.child(grid_skeleton(s, "Home", MediaKind::Movie, width));
+        .gap(RAIL_GAP);
+    if rows.is_empty() && (s.awaited_server().is_some() || s.is_arriving()) {
+        return page.child(rails_skeleton(s, "Home", MediaKind::Movie, width, RAIL_GAP));
     }
     if rows.is_empty() {
         let server = s.server_name.as_deref().unwrap_or("This server");
@@ -184,7 +189,7 @@ pub(super) fn rail(
     };
     let mut top = row()
         .w_full()
-        .h(space::XL + space::SM)
+        .h(RAIL_TITLE_H)
         .px(inset)
         .items_center()
         .gap(space::XS)
@@ -772,7 +777,7 @@ pub(super) fn poster_grid(
         .label(label.to_owned())
         .w(width - INSET * 2.0)
         .ml(INSET)
-        .gaps(space::LG + space::XS, GAP)
+        .gaps(ROW_GAP, GAP)
         .virtual_grid_cols(across)
         .virtual_grid(
             count,
@@ -784,29 +789,73 @@ pub(super) fn poster_grid(
         )
 }
 
-/// Shape-matched stand-in for a poster grid or row.
+/// A [`tile`] that is not here yet.
+fn blank_poster(w: f32, h: f32) -> El {
+    col()
+        .w(w)
+        .shrink_by(0.0)
+        .gap(space::SM)
+        .child(blank_tile(w, h))
+        .child(
+            col()
+                .gap(space::LINE)
+                .child(blank_line(font(TypeRole::Caption, 100.0), w * 0.8).mb(space::LINE * 2.0))
+                .child(blank_line(font(TypeRole::Overline, 0.0), w * 0.45)),
+        )
+}
+
+/// Rows of `across` tiles, `w` by `h` each with its words, down past the bottom of the window.
+pub(super) fn tiles_skeleton(
+    s: &DesktopState,
+    what: &str,
+    (across, w, h): (usize, f32, f32),
+    (row_gap, gap): (f32, f32),
+) -> El {
+    let rows = (0..rows_past_window(h + row_gap)).map(|_| {
+        row()
+            .items_start()
+            .gap(gap)
+            .children((0..across).map(|_| blank_poster(w, h)))
+    });
+    let grid = col().key("grid-loading").w_full().gap(row_gap);
+    server_skeleton(s, what, grid.children(rows))
+}
+
+/// [`poster_grid`] before its titles are here.
 pub(super) fn grid_skeleton(s: &DesktopState, what: &str, kind: MediaKind, width: f32) -> El {
     let (across, w) = columns(width);
-    let h = poster_h(kind, w);
-    row()
-        .key("grid-loading")
-        .role("status")
-        .label(awaited(s, what))
-        .w_full()
-        .px(INSET)
-        .justify_between()
-        .children((0..across).map(|_| {
-            col()
-                .gap(space::SM)
-                .child(server_skeleton(
-                    s,
-                    el().size(w, h).radius(tokens::tile_radius()),
-                ))
-                .child(server_skeleton(
-                    s,
-                    el().size(w * 0.8, space::MD).radius(space::XS),
-                ))
-        }))
+    let tile = (across, w, poster_h(kind, w));
+    tiles_skeleton(s, what, tile, (ROW_GAP, GAP)).px(INSET)
+}
+
+/// Rows like those of [`rail`] before their titles are here, past the right edge and the bottom.
+pub(super) fn rails_skeleton(
+    s: &DesktopState,
+    what: &str,
+    kind: MediaKind,
+    width: f32,
+    gap: f32,
+) -> El {
+    /// Names of rows are not all as long.
+    const NAMES: [f32; 3] = [space::XL * 7.0, space::XL * 5.0, space::XL * 6.0];
+    let h = poster_h(kind, POSTER_W);
+    let across = ((width - INSET) / (POSTER_W + GAP)).ceil() as usize;
+    let pitch = RAIL_TITLE_H + h + space::LG * 2.0 + gap;
+    let rails = (0..rows_past_window(pitch)).map(|i| {
+        let name = blank_line(font(TypeRole::Title, 200.0), NAMES[i % NAMES.len()]);
+        col()
+            .gap(space::LG)
+            .child(row().h(RAIL_TITLE_H).items_center().child(name))
+            .child(
+                row()
+                    .pb(space::LG)
+                    .items_start()
+                    .gap(GAP)
+                    .children((0..across).map(|_| blank_poster(POSTER_W, h))),
+            )
+    });
+    let rows = col().key("rails-loading").w_full().pl(INSET).gap(gap);
+    server_skeleton(s, what, rows.children(rails))
 }
 
 /// Scrolling page body for a grid.
@@ -822,18 +871,17 @@ pub(super) fn scroller(body: El) -> El {
         .child(body)
 }
 
-/// A list's grid, its placeholder, or why it is empty.
+/// A list's grid, its placeholder, or why it is empty. `kind` is what it likely holds.
 pub(super) fn listing(
     s: &DesktopState,
     what: &str,
     list: &Listing,
+    kind: MediaKind,
     width: f32,
     build: fn(&DesktopState, usize, f32) -> El,
 ) -> El {
-    let kind = list
-        .items
-        .first()
-        .map_or(MediaKind::Movie, |item| item.kind().media());
+    let first = list.items.first();
+    let kind = first.map_or(kind, |item| item.kind().media());
     match &list.load {
         _ if !list.items.is_empty() => poster_grid(s, what, list.items.len(), kind, width, build),
         Load::Loading => grid_skeleton(s, what, kind, width),
@@ -855,7 +903,10 @@ pub(super) fn titles(
     list: &Listing,
     width: f32,
 ) -> El {
-    let grid = listing(s, title, list, width, |s, i, w| {
+    // A list is mostly opened from the library it is in.
+    let shelf = s.shelves.get(s.selection.0);
+    let kind = shelf.map_or(MediaKind::Movie, |shelf| shelf.kind);
+    let grid = listing(s, title, list, kind, width, |s, i, w| {
         match s.page() {
             Some(crate::state::Page::Titles { list, .. }) => list.items.get(i),
             _ => None,
@@ -881,6 +932,9 @@ pub(super) fn titles(
 }
 
 pub(super) fn watchlist(s: &DesktopState, width: f32) -> El {
+    if s.watchlist.is_empty() && s.watchlist_unread {
+        return scroller(grid_skeleton(s, "your Watchlist", MediaKind::Movie, width));
+    }
     if s.watchlist.is_empty() {
         return scroller(
             note("Your Watchlist is empty. Add a title from its More menu.").px(INSET),
