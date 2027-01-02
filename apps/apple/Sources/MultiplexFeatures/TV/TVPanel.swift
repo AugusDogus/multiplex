@@ -390,6 +390,8 @@ private struct TVInfoPanel: View {
                 .focusable()
                 .focused($isFocused)
                 .focusEffectDisabled()
+                // Or the panel would open further down, at the first line that folds.
+                .modifier(OffersFocus())
         }
     }
 }
