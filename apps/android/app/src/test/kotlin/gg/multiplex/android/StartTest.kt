@@ -15,7 +15,10 @@ import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
+import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexHttp
 import java.io.IOException
@@ -122,6 +125,22 @@ class StartTest {
 
         assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
         assertTrue("was ${model.notice.value}", model.notice.value?.message.orEmpty().startsWith("This device can no longer read its saved sign-in."))
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aCategoryOpenedFromSearchLeadsBackToItAndLeavesTheLibraryTabAlone() {
+        val model = start { saveIdentity("test-token") }
+        val nav = Navigator(model).apply { openSearch() }
+        val den = VerifiedServer("Den", "den", "http://127.0.0.1:1", "t", local = true, relay = false)
+        val page = Page.Category(LibrarySource.OnServer(den, Section("1", "movie", "Movies"), MediaKind.Movies), LibraryCategory("/library/sections/1/all?genre=6", "Comedy"))
+        nav.push(page)
+        assertEquals(page, nav.page)
+        nav.wantsToType = false
+        nav.back()
+        assertEquals(Page.Search, nav.page)
+        assertEquals("the keyboard stays down", false, nav.wantsToType)
+        assertEquals(null, nav.library)
         model.viewModelScope.cancel()
     }
 
