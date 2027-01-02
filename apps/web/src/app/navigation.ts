@@ -12,6 +12,9 @@ import { runViewTransition } from "./viewTransition";
 const fillsWindow = ({ kind }: Stage) =>
   kind === "Playing" || kind === "Listening" || kind === "Together" || kind === "Photo";
 
+/** So does Search, whose field gets the cursor in the same press. */
+const isSearch = (view: View, stage: Stage) => view.kind === "Search" && stage.kind === "None";
+
 /** The address of a page on `server`. Music goes on from its own, wherever the viewer looks. */
 const addressOf = (view: View, stage: Stage, server: string) =>
   Route.on(routeOf(view, stage), stage.kind === "Listening" ? stage.server : server);
@@ -35,7 +38,7 @@ export function navigation({ catalog }: Ready, page: Page, seats: RoomSeats, not
   ) {
     const update = () => settle(view, stage, server);
     page.begin();
-    if (fillsWindow(page.stage) || fillsWindow(stage)) update();
+    if (fillsWindow(page.stage) || fillsWindow(stage) || isSearch(view, stage)) update();
     else runViewTransition(update);
     write(addressOf(view, stage, server), mode);
   }

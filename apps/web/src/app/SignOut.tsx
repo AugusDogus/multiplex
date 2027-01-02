@@ -1,14 +1,11 @@
-/** Signing out asks first, and says what this browser forgets and what it keeps. */
+/** Signing out asks first. */
 import { type ReactNode, useState } from "react";
 import { Confirm } from "../components/v1/Confirm";
 import { Storage } from "./storage";
 
-const forgotten =
-  "This browser forgets your sign-in, your recent searches and what it kept of your libraries.";
-const unsent =
-  "It also forgets where you stopped in something while your server was away, which the server does not know yet.";
-const stays =
-  "Files you downloaded, your settings in this browser and everything on your Plex server stay.";
+/** The one thing that is nowhere else. Nobody has to read about the rest. */
+const lost =
+  "Where you stopped while your server was away is not saved there yet, and will be lost.";
 
 export function useSignOut(signOut: () => void): {
   readonly ask: () => void;
@@ -20,7 +17,7 @@ export function useSignOut(signOut: () => void): {
     dialog: isAsked ? (
       <Confirm
         title="Sign out of Multiplex?"
-        text={[forgotten, ...(Storage.unsentPlaces() === null ? [] : [unsent]), stays].join(" ")}
+        text={Storage.unsentPlaces() === null ? undefined : lost}
         action="Sign Out"
         onConfirm={signOut}
         onClose={() => setAsked(false)}

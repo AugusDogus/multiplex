@@ -29,6 +29,8 @@ async function openSlowly() {
   expect(app.account?.screen.kind).toBe("Reaching");
 }
 
+const searchField = () => document.querySelector<HTMLInputElement>("[data-search-field]");
+
 async function type(words: string) {
   const field = document.querySelector("[data-search-field]");
   if (field === null) throw new Error("There is no field.");
@@ -111,4 +113,29 @@ test("Settings belongs to You in the phone's bar, and a title to where it was op
   await click("[data-place] a");
   await until(() => address().startsWith("/item/"), "the title did not open");
   expect(marked()).toEqual(["Library"]);
+});
+
+test("pressing Search puts the cursor in its field at once, and coming back to it does not", async () => {
+  browser.happyDOM.setViewport({ width: 390, height: 844 });
+  await openHome();
+  const entry = document.querySelector<HTMLElement>(primary("/search"));
+  // Before anything else runs, or an iPhone keeps its keyboard closed.
+  await act(async () => {
+    entry?.click();
+    expect(searchField()).not.toBeNull();
+    expect(document.activeElement).toBe(searchField());
+  });
+  const tile = 'ul[aria-label="Movies categories"] a';
+  await until(() => document.querySelector(tile) !== null, "there are no categories");
+  // A tap on a link leaves the cursor where it is on an iPhone.
+  expect(document.activeElement).toBe(searchField());
+  await click(tile);
+  await until(() => address().startsWith("/hub"), "the category did not open");
+  await go("back");
+  await until(() => searchField() !== null, "Search is not back");
+  expect(document.activeElement).not.toBe(searchField());
+  // Pressed again there, it is for typing.
+  await click(primary("/search"));
+  expect(document.activeElement).toBe(searchField());
+  browser.happyDOM.setViewport({ width: 1280, height: 800 });
 });

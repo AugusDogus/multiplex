@@ -11,7 +11,8 @@ import {
 /** Asks once more before something is gone. */
 export function Confirm(props: {
   readonly title: string;
-  readonly text: string;
+  /** What a title alone does not say. */
+  readonly text?: string | undefined;
   readonly action: string;
   readonly onConfirm: () => void;
   readonly onClose: () => void;
@@ -26,7 +27,7 @@ export function Confirm(props: {
       <DialogPopup className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{props.title}</DialogTitle>
-          <DialogDescription>{props.text}</DialogDescription>
+          {props.text === undefined ? null : <DialogDescription>{props.text}</DialogDescription>}
         </DialogHeader>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={props.onClose}>

@@ -39,7 +39,8 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: another order or filter keeps the titles and their number until the new ones are there.
 - Web: a category on Search opens as a page of its own, and leads back to Search as you left it.
 - Web: on a phone, rows show three posters, as large as in a library, and the edge of a fourth. The bar at the top is lower, and goes out of the way while you scroll down.
-- Web: Sign Out asks first, and says what this browser forgets and what stays.
+- Web: Sign Out asks first.
+- Web: on a phone, Search opens with the cursor in its field.
 - Web: Get Info shows audio and subtitles as one line each, which opens.
 - Web: the bar on a phone and the sidebar always mark where you are, also in Settings and on the page of a title.
 - Web: while your server is still answering, the app is there already, with its tabs or sidebar and the outline of the page. Press a tab and it stays open once the server answers.
