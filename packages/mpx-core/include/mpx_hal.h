@@ -134,6 +134,10 @@ typedef struct MpxStorageHal {
   /* A disk, which has room for pictures too, and for values of any length. A
    * memory card takes what MPX_KV_SLOTS and MPX_KV_VALUE_MAX say. */
   bool roomy;
+  /* NULL where each value is a file of its own. A card that holds one file writes
+   * all of it each time, and the app stands still meanwhile: what changes between
+   * true and false goes in with a single write, whose result false returns. */
+  MpxStatus (*together)(void *ctx, bool on);
 } MpxStorageHal;
 
 /* Aggregate Console Platform HAL */

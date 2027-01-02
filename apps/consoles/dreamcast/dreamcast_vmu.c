@@ -195,6 +195,19 @@ static MpxStatus save_card(MpxDcVmuStorage *s) {
 }
 #endif
 
+static MpxStatus save(MpxDcVmuStorage *s) {
+  s->changed = s->held;
+  return s->held ? MPX_OK : save_card(s);
+}
+
+static MpxStatus vmu_together(void *ctx, bool on) {
+  MpxDcVmuStorage *s = ctx;
+  if (s == NULL)
+    return MPX_ERR_INVALID_ARG;
+  s->held = on;
+  return !on && s->changed ? save(s) : MPX_OK;
+}
+
 static MpxStatus vmu_read(void *ctx, const char *key, uint8_t *out, size_t cap,
                           size_t *len) {
   MpxDcVmuStorage *s = ctx;
@@ -215,7 +228,7 @@ static MpxStatus vmu_write(void *ctx, const char *key, const uint8_t *data,
       old_len == len && memcmp(old, data, len) == 0)
     return MPX_OK; /* spare the card's flash */
   MpxStatus st = s->ram_hal.write_blob(&s->ram, key, data, len);
-  return st == MPX_OK ? save_card(s) : st;
+  return st == MPX_OK ? save(s) : st;
 }
 
 /* Without a sign-in nothing leads to a server, so its address, its libraries and its Home go
@@ -246,7 +259,7 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
     (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_HOME_KEY);
     (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_HOME_NEXT_KEY);
   }
-  return save_card(s);
+  return save(s);
 }
 
 MpxStatus mpx_dc_vmu_storage_init(MpxDcVmuStorage *s, MpxStorageHal *out) {
@@ -257,6 +270,6 @@ MpxStatus mpx_dc_vmu_storage_init(MpxDcVmuStorage *s, MpxStorageHal *out) {
   if (st != MPX_OK)
     return st;
   s->saved = load_card(s) == MPX_OK;
-  *out = (MpxStorageHal){s, vmu_read, vmu_write, vmu_delete, false};
+  *out = (MpxStorageHal){s, vmu_read, vmu_write, vmu_delete, false, vmu_together};
   return MPX_OK;
 }

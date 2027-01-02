@@ -310,7 +310,7 @@ MpxStatus mpx_kv_storage_init_ram(MpxKeyValueStorage *kv, MpxStorageHal *out) {
   if (!kv || !out)
     return MPX_ERR_INVALID_ARG;
   memset(kv, 0, sizeof(*kv));
-  *out = (MpxStorageHal){kv, kv_read, kv_write, kv_delete, false};
+  *out = (MpxStorageHal){kv, kv_read, kv_write, kv_delete, false, NULL};
   return MPX_OK;
 }
 
