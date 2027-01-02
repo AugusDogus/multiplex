@@ -94,7 +94,7 @@ export function PlaylistPage(
             onPlay={props.onPlay}
           />
           {/* Whether these are songs, films or photos is not known yet. */}
-          <PlaylistSkelly count={undefined} label={`Loading ${props.title}`} />
+          <PlaylistSkelly label={`Loading ${props.title}`} />
         </>
       ) : (
         <LoadFailed what={props.title} problem={problem} onRetry={retry} />

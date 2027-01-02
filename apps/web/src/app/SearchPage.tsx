@@ -25,6 +25,33 @@ const mostLibraries = 3;
 const mostTiles = 6;
 const headingClass = "text-xl font-semibold tracking-tight";
 
+/** What most people look for. A big library lists hundreds by the alphabet, from `4-Koma manga` on. */
+const wantedFirst = [
+  "action",
+  "comedy",
+  "drama",
+  "science fiction",
+  "horror",
+  "animation",
+  "adventure",
+  "fantasy",
+  "thriller",
+  "romance",
+  "crime",
+  "documentary",
+  "family",
+  "mystery",
+];
+
+/** The well-known categories first, then the others as the server lists them. */
+export function browsedCategories(categories: readonly BrowseValue[]): readonly BrowseValue[] {
+  const known = wantedFirst.flatMap(
+    (name) => categories.find(({ title }) => title.trim().toLowerCase() === name) ?? [],
+  );
+  const others = categories.filter((category) => !known.includes(category));
+  return [...known, ...others].slice(0, mostTiles);
+}
+
 const isFilmed = ({ kind }: Library) => kind === "movies" || kind === "tv";
 
 /** The film and show libraries to browse from: the pinned ones, or all when none of them is. */
@@ -228,7 +255,7 @@ function useTiles(client: WebClient, catalog: Catalog, library: Library | undefi
   );
   if (library === undefined || state.kind === "Failed") return [];
   if (state.kind === "Loading") return [{ library, tiles: undefined }];
-  const tiles = state.value.slice(0, mostTiles);
+  const tiles = browsedCategories(state.value);
   return tiles.length === 0 ? [] : [{ library, tiles }];
 }
 

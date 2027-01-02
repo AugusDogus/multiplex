@@ -105,7 +105,7 @@ function PageSkelly({ route }: { readonly route: Route }) {
     case "Playlist":
       return (
         <div className={cn(pageClass, "pt-6")}>
-          <PlaylistSkelly count={undefined} label={label} />
+          <PlaylistSkelly label={label} />
         </div>
       );
     case "Rooms":

@@ -10,7 +10,7 @@ import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { type Catalog, Home, homeRows, ItemTile } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { type LibraryRoute, LibraryTabs, LibraryView } from "./LibraryView";
-import { browsedLibraries } from "./SearchPage";
+import { browsedCategories, browsedLibraries } from "./SearchPage";
 import { begunOf } from "./testHome";
 
 const noop = () => {};
@@ -233,6 +233,28 @@ describe("Library", () => {
       browsedLibraries(catalog({ libraries, pinned })).map((l) => l.section.title);
     expect(named([pinOf(music), pinOf(anime)])).toEqual(["Anime"]);
     expect(named([pinOf(music)])).toEqual(["Movies", "Shorts", "TV Shows"]);
+  });
+
+  test("Search shows the well-known categories first, then the others in the server's order", () => {
+    const named = (...titles: readonly string[]) =>
+      browsedCategories(titles.map((title) => ({ key: title, title }))).map(({ title }) => title);
+    expect(
+      named(
+        "4-Koma manga",
+        "Air force",
+        "animation",
+        "Angst",
+        "Comedy",
+        "DRAMA",
+        "Science Fiction",
+      ),
+    ).toEqual(["Comedy", "DRAMA", "Science Fiction", "animation", "4-Koma manga", "Air force"]);
+    // Another language matches none.
+    expect(named("Abenteuer", "Drama-Serie", "Komödie")).toEqual([
+      "Abenteuer",
+      "Drama-Serie",
+      "Komödie",
+    ]);
   });
 
   test("pinning and unpinning a library updates the sidebar at once", () => {

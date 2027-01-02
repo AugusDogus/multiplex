@@ -582,7 +582,7 @@ export function CategoryTile(props: {
         className={cn(
           "absolute inset-0",
           isSmall
-            ? "bg-linear-to-t from-black/80 via-black/30 to-black/10"
+            ? "bg-linear-to-t from-black/65 via-black/15 to-transparent"
             : "bg-black/45 transition-colors group-hover:bg-black/30",
         )}
       />
@@ -883,12 +883,9 @@ export function ListBody(
       {editor?.isOpen === true ? editor.name : null}
 
       {items.kind === "Loading" && listsFilms ? (
-        <PlaylistSkelly count={list.playlist.leafCount} label={`Loading ${title}`} />
+        <PlaylistSkelly label={`Loading ${title}`} />
       ) : items.kind === "Loading" && listsSongs ? (
-        <SongsSkelly
-          count={list.kind === "Playlist" ? list.playlist.leafCount : undefined}
-          label={`Loading ${title}`}
-        />
+        <SongsSkelly label={`Loading ${title}`} />
       ) : items.kind === "Loading" ? (
         <GridSkelly name="multiplex-curated-grid" shape={props.shape} label={`Loading ${title}`} />
       ) : items.kind === "Failed" ? (
