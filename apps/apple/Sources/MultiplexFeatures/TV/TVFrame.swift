@@ -84,9 +84,12 @@ extension AppModel {
 @MainActor
 enum TVFocus {
     /// Whether the system has focus on anything.
-    static var isSomewhere: Bool {
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        return scene?.focusSystem.map { $0.focusedItem != nil } ?? true
+    static var isSomewhere: Bool { system.map { $0.focusedItem != nil } ?? true }
+
+    static var item: (any UIFocusItem)? { system?.focusedItem }
+
+    private static var system: UIFocusSystem? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.focusSystem
     }
 
     /// Waits until the system has placed focus by itself and left it there for a moment. At the start it opens the
@@ -131,6 +134,9 @@ enum TVFocus {
 final class TVStage {
     private(set) var spotlight: TVSpotlight?
     @ObservationIgnored var lastFocused: ObjectIdentifier?
+    /// What the system calls that one, and whether it is still on the page.
+    @ObservationIgnored weak var lastItem: (any UIFocusItem)?
+    @ObservationIgnored var isLastShown = true
     /// What has it now, of all that can be given it.
     @ObservationIgnored var holder: ObjectIdentifier?
     /// The shelf with focus, which its page scrolls into place.
@@ -218,7 +224,9 @@ struct TVPage<Content: View>: View {
         var wasLost = false
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            let isLost = !TVFocus.isSomewhere
+            // The system goes on naming a tile that was deleted from its own menu.
+            let isOnGone = !stage.isLastShown && stage.lastItem != nil && stage.lastItem === TVFocus.item
+            let isLost = !TVFocus.isSomewhere || isOnGone
             if isLost, wasLost { await stage.requestFocus() }
             wasLost = isLost
         }

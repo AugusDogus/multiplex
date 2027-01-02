@@ -413,12 +413,14 @@ struct OffersFocus: ViewModifier {
         content
             .focused($isFocused)
             .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [place] in place.origin = $0 }
-            .onAppear { place.isShown = true }
-            .onDisappear { place.isShown = false }
+            .onAppear { show(true) }
+            .onDisappear { show(false) }
             .onChange(of: isFocused) { _, now in
                 let id = ObjectIdentifier(place)
                 if now {
                     stage?.lastFocused = id
+                    stage?.lastItem = TVFocus.item
+                    stage?.isLastShown = true
                     stage?.holder = id
                 } else if stage?.holder == id {
                     stage?.holder = nil
@@ -428,6 +430,11 @@ struct OffersFocus: ViewModifier {
                 guard let stage, place.isShown, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
                 stage.offer(.init(origin: origin, wasLast: stage.lastFocused == ObjectIdentifier(place), isChosen: isChosen) { isFocused = true })
             }
+    }
+
+    private func show(_ isShown: Bool) {
+        place.isShown = isShown
+        if stage?.lastFocused == ObjectIdentifier(place) { stage?.isLastShown = isShown }
     }
 }
 
