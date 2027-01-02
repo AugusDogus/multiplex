@@ -374,6 +374,11 @@ impl DesktopState {
         }
     }
 
+    /// Whether this title is read to pick friends for it.
+    pub(crate) fn is_opening_together(&self, key: &str) -> bool {
+        self.together_with.as_deref() == Some(key)
+    }
+
     /// Goes on with [`Self::watch_together_later`] once the title is here.
     pub(super) fn together_arrived(&mut self, key: &str) {
         if self.together_with.as_deref() != Some(key) {
@@ -493,25 +498,31 @@ impl DesktopState {
         crate::net::room_rating_key(&room.source_uri, self.machine_id.as_deref()?).ok()
     }
 
-    pub(crate) fn room_poster(&self, room: &crate::net::Room) -> rune::Pixels {
-        if let Some(poster) = self.art.loaded(&room.id, ArtSlot::Tile) {
-            return poster;
+    /// The poster of what a room watches, or `None` until it is here.
+    pub(crate) fn room_poster(&self, room: &crate::net::Room) -> Option<rune::Pixels> {
+        let slot = ArtSlot::Tile;
+        if let Some(poster) = self.art.loaded(&room.id, slot) {
+            return Some(poster);
         }
         let Some((key, kind)) = self.room_shelf_title(room) else {
-            return self.art.by_key(&room.id, MediaKind::Movie, ArtSlot::Tile);
+            let painted = || self.art.by_key(&room.id, MediaKind::Movie, slot);
+            return (!self.is_live()).then(painted);
         };
-        let slot = ArtSlot::Tile;
-        self.shelf_thumb(key)
-            .and_then(|path| {
-                self.art.want(ArtRequest {
-                    key: key.into(),
-                    kind,
-                    slot,
-                    path: path.into(),
-                    source: ArtSource::Server,
-                })
-            })
-            .unwrap_or_else(|| self.art.by_key(key, kind, slot))
+        if !self.is_live() {
+            return Some(self.art.by_key(key, kind, slot));
+        }
+        self.art.want(ArtRequest {
+            key: key.into(),
+            kind,
+            slot,
+            path: self.shelf_thumb(key)?.into(),
+            source: ArtSource::Server,
+        })
+    }
+
+    /// Whether what a room watches is on the server that is open.
+    pub(crate) fn is_room_here(&self, room: &crate::net::Room) -> bool {
+        self.room_key(room).is_some()
     }
 
     /// Where the poster of a title in a library is.
@@ -529,6 +540,7 @@ impl DesktopState {
             .rooms()
             .iter()
             .filter(|room| self.room_shelf_title(room).is_none())
+            .filter(|room| self.art.loaded(&room.id, ArtSlot::Tile).is_none())
             .filter_map(|room| Some((room.id.clone(), self.room_key(room)?.to_owned())))
             .collect();
         if !missing.is_empty() {

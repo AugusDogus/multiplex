@@ -121,6 +121,11 @@ pub(super) static ICON_CHEVRON_DOWN: Icon = Icon {
     view: 24.0,
     body: r#"<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub(super) static ICON_CHEVRON_UP: Icon = Icon {
+    name: "chevron-up",
+    view: 24.0,
+    body: r#"<path d="m18 15-6-6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub(super) static ICON_SEARCH: Icon = Icon {
     name: "search",
     view: 24.0,

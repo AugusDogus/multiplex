@@ -447,7 +447,7 @@ fn room_row(s: &DesktopState, index: usize, room: &Room) -> El {
         .radius(space::MD)
         .fill(c(p().surface1))
         .border(space::LINE, a(p().text_primary, veil::SOFT))
-        .child(art_box(&Art::Image(s.room_poster(room)), w, w * 1.5))
+        .child(art_box(&super::browse::room_art(s, room), w, w * 1.5))
         .child(
             col()
                 .grow(1.0)

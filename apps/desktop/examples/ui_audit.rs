@@ -499,7 +499,7 @@ fn signed_in_screens(
     audit.connect()?;
     audit.wait_for("nav-home")?;
     audit.wait_for("hub-0")?;
-    audit.wait_for("watchlist")?;
+    audit.wait_for("nav-live-tv")?;
     audit.wait_for_artwork();
     audit.capture("d-home", "home", "Home")?;
     audit.capture_full("d-home-full", "home-full", "Home, whole page")?;
@@ -590,6 +590,8 @@ fn home_and_sidebar(
     rooms.push(room.id.clone());
     audit.click("nav-home")?;
     audit.wait_for("home-room-0")?;
+    // It leads Home from the next time that Home is opened.
+    audit.click("nav-home")?;
     audit.wait_for_artwork();
     audit.capture(
         "d-together-home",

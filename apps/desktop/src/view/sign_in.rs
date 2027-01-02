@@ -2,33 +2,32 @@
 use mpx_tokens::TypeRole;
 use rune::{Align, El, Icon, Tx, col, el, icon, row, text};
 
-use super::controls::{BUTTON_H, Tone, busy, button, enabled};
+use super::controls::{BUTTON_H, Tone, busy, button, enabled, spun};
 use super::{
     a, c, font,
     icons::{
-        ICON_ALERT, ICON_CHECK, ICON_COPY, ICON_DOWNLOAD, ICON_EXTERNAL, ICON_LOG_OUT,
-        ICON_MONITOR, ICON_PLEX, ICON_REFRESH, ICON_USERS, MULTIPLEX_LOGO,
+        ICON_ALERT, ICON_CHECK, ICON_COPY, ICON_DOWNLOAD, ICON_LOG_OUT, ICON_MONITOR, ICON_PLEX,
+        ICON_REFRESH, ICON_USERS, MULTIPLEX_LOGO,
     },
     spinner, subheading,
 };
 use crate::{
-    live::Command,
     reach::{Next, Reaching, Unreached},
     state::{Browser, DesktopState, Panel, SignIn},
     tokens::{self, palette as p, space, veil},
 };
 
 const CARD_W: f32 = space::XL * 16.0;
+const FOOT_H: f32 = space::XL * 2.0 + space::SM;
 const NO_BROWSER: &str = "Your browser could not be opened. Copy the link and open it in any browser. Multiplex goes on by itself once you have signed in.";
 
 pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
     let (title, detail) = match sign_in {
         SignIn::Reaching(reaching) => return reach(s, reaching),
-        SignIn::Welcome | SignIn::Opening(_) => (
+        SignIn::Welcome | SignIn::Opening(_) | SignIn::InBrowser { .. } => (
             "Welcome to Multiplex",
             Some("Sign in with your Plex account to continue"),
         ),
-        SignIn::InBrowser { .. } => ("Finish signing in on Plex", None),
         SignIn::Expired => (
             "This sign-in expired",
             Some("Nothing was saved. Try signing in again."),
@@ -42,18 +41,25 @@ pub(super) fn screen(s: &DesktopState, sign_in: &SignIn) -> El {
         SignIn::Reaching(_) => card,
         SignIn::Welcome => card
             .child(start_button("Sign in with Plex", &ICON_PLEX))
-            .child(terms()),
+            .child(foot(terms())),
         SignIn::Opening(_) => card
             .child(busy(start_button("Sign in with Plex", &ICON_PLEX)))
-            .child(terms()),
+            .child(foot(terms())),
         SignIn::InBrowser { address, browser } => card
             .children((*browser == Browser::Refused).then(|| alert(NO_BROWSER)))
-            .child(waiting("Waiting for Plex sign-in"))
-            .child(browser_buttons(s, address)),
-        SignIn::Expired => card.child(start_button("Try Again", &ICON_REFRESH)),
+            .child(open_again(address))
+            .child(foot(link_buttons(s, address))),
+        SignIn::Expired => card
+            .child(start_button("Try Again", &ICON_REFRESH))
+            .child(foot(el())),
     };
 
     page(s, card)
+}
+
+/// What is under the button, which is as high in every step.
+fn foot(body: El) -> El {
+    col().w_full().h(FOOT_H).center().child(body)
 }
 
 fn start_button(label: &'static str, glyph: &'static Icon) -> El {
@@ -217,7 +223,7 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
                         "Sign Out",
                         Some(&ICON_LOG_OUT),
                         Tone::Quiet,
-                        |s| s.send(Command::SignOut),
+                        |s| s.panel = Panel::SignOut,
                     )
                     .w_full(),
                 ),
@@ -279,33 +285,33 @@ fn terms() -> El {
         ))
 }
 
-fn waiting(what: &'static str) -> El {
-    el().role("status")
-        .label(what)
-        .child(spinner(space::XL).color(c(p().text_secondary)))
+/// The button of the card while someone signs in on Plex's page, which it opens again.
+fn open_again(address: &str) -> El {
+    let again = address.to_owned();
+    let button = button(
+        "sign-in-open",
+        "Sign in with Plex",
+        Some(&ICON_PLEX),
+        Tone::Primary,
+        |_| {},
+    )
+    // It says what it waits for, and still does something.
+    .label("Waiting for Plex sign-in. Press to open the page again.")
+    .h(BUTTON_H)
+    .w_full()
+    .chain_on_press(move |s: &mut DesktopState, tx: &mut Tx| {
+        s.open_sign_in_page(again.clone(), tx);
+    });
+    button.child(spun())
 }
 
-/// Opens the page again, or copies its address: not every system says when no browser opened.
-fn browser_buttons(s: &DesktopState, address: &str) -> El {
+/// Copies the address of the page: not every system says when no browser opened.
+fn link_buttons(s: &DesktopState, address: &str) -> El {
     let copied = s.shared_key.as_deref() == Some(address);
-    let (again, link, shared) = (address.to_owned(), address.to_owned(), address.to_owned());
-    col()
+    let (link, shared) = (address.to_owned(), address.to_owned());
+    row()
         .w_full()
         .gap(space::SM)
-        .child(
-            button(
-                "sign-in-open",
-                "Open Plex sign-in",
-                Some(&ICON_EXTERNAL),
-                Tone::Primary,
-                |_| {},
-            )
-            .h(BUTTON_H)
-            .w_full()
-            .chain_on_press(move |s: &mut DesktopState, tx: &mut Tx| {
-                s.open_sign_in_page(again.clone(), tx);
-            }),
-        )
         .child(
             button(
                 "sign-in-copy",
@@ -314,7 +320,8 @@ fn browser_buttons(s: &DesktopState, address: &str) -> El {
                 Tone::Secondary,
                 move |s| s.shared_key = Some(shared.clone()),
             )
-            .w_full()
+            .grow(1.0)
+            .flex_basis(0.0)
             .chain_on_press(move |_: &mut DesktopState, tx: &mut Tx| tx.copy(link.clone())),
         )
         .child(
@@ -325,7 +332,8 @@ fn browser_buttons(s: &DesktopState, address: &str) -> El {
                 Tone::Quiet,
                 DesktopState::cancel_sign_in,
             )
-            .w_full(),
+            .grow(1.0)
+            .flex_basis(0.0),
         )
 }
 

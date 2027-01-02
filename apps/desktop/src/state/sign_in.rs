@@ -238,6 +238,15 @@ impl DesktopState {
         }
     }
 
+    pub(crate) fn has_unsent_places(&self) -> bool {
+        !self.unsent_places.is_empty()
+    }
+
+    pub(crate) fn sign_out(&mut self) {
+        self.panel = Panel::Closed;
+        self.send(Command::SignOut);
+    }
+
     pub(crate) fn cancel_sign_in(&mut self) {
         self.status.clear();
         self.send_online(Command::CancelSignIn);
@@ -254,6 +263,7 @@ impl DesktopState {
     }
 
     pub fn open_user_menu(&mut self) {
+        self.account_lists = (self.profiles.len() > 1, self.servers.len() > 1);
         self.open_account(AccountPane::Root);
     }
 

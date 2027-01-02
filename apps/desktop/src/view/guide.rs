@@ -10,12 +10,12 @@ use super::{
     controls::{Art, Tone, button, card_shadow},
     font,
     icons::*,
-    note, rows_past_window, server_skeleton, spinner,
+    note, rows_past_window, server_skeleton, skeleton, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource, Ink},
     state::{DesktopState, GUIDE_HOURS},
-    tokens::{self, palette as p, space, veil},
+    tokens::{self, palette as p, space, veil, with_palette},
 };
 
 const CHANNEL_W: f32 = space::XL * 10.0;
@@ -38,32 +38,34 @@ fn clock(at: u64) -> String {
     time.map(Into::into).unwrap_or_default()
 }
 
+/// The channels of the guide that is open.
+fn channels(s: &DesktopState) -> impl Iterator<Item = &LiveTvChannel> {
+    let shelf = s.shelves.get(s.selection.0).into_iter();
+    shelf
+        .flat_map(|shelf| &shelf.items)
+        .filter_map(|item| match item {
+            MediaItem::LiveTv(channel) => Some(channel),
+            _ => None,
+        })
+}
+
 pub(super) fn page(s: &DesktopState, width: f32) -> El {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     let offset = local(now).map_or(0, |time| time.utc_offset().as_seconds());
     let window = GuideWindow::new(now, offset, GUIDE_HOURS);
-    let channels: Vec<&LiveTvChannel> = s
-        .shelves
-        .get(s.selection.0)
-        .into_iter()
-        .flat_map(|shelf| &shelf.items)
-        .filter_map(|item| match item {
-            MediaItem::LiveTv(channel) => Some(channel),
-            _ => None,
-        })
-        .collect();
+    let count = channels(s).count();
     let is_waiting = s.awaited_server().is_some();
-    let body = if channels.is_empty() && (is_waiting || s.is_reading_guide()) {
+    let body = if count == 0 && (is_waiting || s.is_reading_guide()) {
         guide_skeleton(s)
-    } else if channels.is_empty() {
+    } else if count == 0 {
         unavailable(s)
     } else {
         col()
             .w_full()
             .gap(space::LG)
-            .child(grid(s, &channels, window, now, width))
+            .child(grid(count, window, now, width))
             .children((s.guide.is_empty() && !is_waiting).then(|| unavailable(s)))
     };
     browse::scroller(
@@ -76,13 +78,8 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     )
 }
 
-fn grid(
-    s: &DesktopState,
-    channels: &[&LiveTvChannel],
-    window: GuideWindow,
-    now: u64,
-    width: f32,
-) -> El {
+/// The guide. There can be hundreds of channels, and only those in view are built.
+fn grid(count: usize, window: GuideWindow, now: u64, width: f32) -> El {
     let track = width - CHANNEL_W - space::LINE * 2.0;
     let line = || a(p().text_primary, veil::SOFT);
     let hour_w = track / GUIDE_HOURS as f32;
@@ -104,49 +101,76 @@ fn grid(
                 )
             }
         }));
-    let sidebar = col()
-        .w(CHANNEL_W)
-        .fill(a(p().surface3, veil::TRACK))
-        .child(
-            // Here rather than on the line at the current time, where it would cover the hours.
-            el().w_full().h(HEADER_H).center().child(
-                text(format!("Now {}", clock(now)))
-                    .key("guide-clock")
-                    .label(format!("Now {}", clock(now)))
-                    .font(font(TypeRole::Caption, 200.0))
-                    .color(c(p().text_primary)),
-            ),
-        )
-        .children(channels.iter().map(|channel| channel_button(s, channel)));
+    // Here rather than on the line at the current time, where it would cover the hours.
+    let clock = el().w(CHANNEL_W).h(HEADER_H).center().child(
+        text(format!("Now {}", clock(now)))
+            .key("guide-clock")
+            .label(format!("Now {}", clock(now)))
+            .font(font(TypeRole::Caption, 200.0))
+            .color(c(p().text_primary)),
+    );
+    let palette = p();
+    let now_x = window.now(now).map(|at| at * track);
     let lineup = col()
-        .w(track)
-        .pb(space::XS)
-        .child(hours)
-        .children(channels.iter().map(|channel| {
-            let airings = s
-                .guide
-                .iter()
-                .filter(|airing| airing.channel_key == channel.channel_key);
-            let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
-            let now_x = window.now(now).map(|at| at * track);
-            programs(channel, airings, window, track, now_x, tuning)
-        }));
-    let mut guide = row()
+        .key("guide-channels")
+        .w_full()
+        .virtual_grid_cols(1)
+        .virtual_grid(
+            count,
+            (CHANNEL_W + space::LINE + track, ROW_H),
+            |_: &DesktopState, i| format!("guide-row-{i}").into(),
+            // Rows are built after the page, once its palette is no longer set.
+            move |s: &DesktopState, i| {
+                with_palette(palette, || match channels(s).nth(i) {
+                    Some(channel) => lane(s, channel, window, track, now_x),
+                    None => el(),
+                })
+            },
+        );
+    let mut guide = col()
         .key("guide-grid")
         .role("grid")
         .label("Programs by channel and hour")
         .w_full()
+        .pb(space::XS)
         .radius(space::MD)
         .fill(c(p().surface1))
         .border(space::LINE, line())
         .clip_rounded(space::MD)
-        .child(sidebar)
-        .child(el().w(space::LINE).self_stretch().fill(line()))
+        .child(
+            el().pin(Some(0.0), Some(0.0), None, Some(0.0))
+                .w(CHANNEL_W)
+                .fill(a(p().surface3, veil::TRACK)),
+        )
+        .child(
+            el().pin(Some(CHANNEL_W), Some(0.0), None, Some(0.0))
+                .w(space::LINE)
+                .fill(line()),
+        )
+        .child(row().gap(space::LINE).child(clock).child(hours))
         .child(lineup);
     if let Some(at) = window.now(now) {
         guide = guide.child(now_knob(CHANNEL_W + space::LINE + at * track));
     }
     card_shadow(guide)
+}
+
+/// One channel and what it has on.
+fn lane(
+    s: &DesktopState,
+    channel: &LiveTvChannel,
+    window: GuideWindow,
+    track: f32,
+    now_x: Option<f32>,
+) -> El {
+    let airings = s.guide.iter();
+    let airings = airings.filter(|airing| airing.channel_key == channel.channel_key);
+    let tuning = s.tuning.as_ref() == Some(&channel.channel_key);
+    let state = (tuning, s.is_reading_guide());
+    row()
+        .gap(space::LINE)
+        .child(channel_button(s, channel).w(CHANNEL_W))
+        .child(programs(channel, airings, window, track, now_x, state))
 }
 
 /// Marks the current time under the hours. It never takes a press.
@@ -255,7 +279,7 @@ fn programs<'a>(
     window: GuideWindow,
     track: f32,
     now_x: Option<f32>,
-    tuning: bool,
+    (tuning, is_coming): (bool, bool),
 ) -> El {
     let shown: Vec<_> = airings
         .filter_map(|airing| {
@@ -264,6 +288,11 @@ fn programs<'a>(
         })
         .collect();
     let lane = el().w(track).h(ROW_H);
+    // The listings of the last time are over, and the new ones on their way.
+    if shown.is_empty() && is_coming {
+        let blank = blank(el().w_full().h_full().radius(space::XS));
+        return lane.padding(space::LINE * 2.0).child(skeleton(blank));
+    }
     if shown.is_empty() {
         return lane.padding(space::LINE * 2.0).child(
             el().w_full()

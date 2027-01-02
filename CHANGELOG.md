@@ -43,6 +43,16 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: on a phone, Search opens with the cursor in its field.
 - Web: Get Info shows audio and subtitles as one line each, which opens.
 - Web: the bar on a phone and the sidebar always mark where you are, also in Settings and on the page of a title.
+- Desktop: the app opens on the Home you left, complete with its posters, before your server has answered. A library and the TV guide that you opened before are there at once too.
+- Desktop: what is on the screen stays where it is. Rows and Watch Together rooms that arrive meanwhile go further down until you open Home again, a notice about your server lies over the page, and the buttons of a title do not move when the rest of it arrives.
+- Desktop: the first start shows Home without waiting for Live TV.
+- Desktop: your watchlist and Live TV are entries in the sidebar. The watchlist and "Recent Playlists" are no longer rows on Home.
+- Desktop: Play, Shuffle and Watch Together can be pressed at once. They wait after the press if they have to.
+- Desktop: posters in a library are fetched before you scroll to them.
+- Desktop: another order or filter keeps the titles and their number until the new ones are there.
+- Desktop: Back leads to exactly where you were on Home, in a library or on a page.
+- Desktop: the menu of an episode leads to its show and its season.
+- Desktop: Get Info shows audio and subtitles as one line each, which opens. Sign Out asks first.
 - Web: while your server is still answering, the app is there already, with its tabs or sidebar and the outline of the page. Press a tab and it stays open once the server answers.
 - Web: Search on a phone is a page of its own, with your last five searches and the categories of your pinned film and show libraries to browse. On a wide window the search palette shows your last searches too.
 - Web: on a phone, the name of a library is its title, with its tabs as plain words under it. They stay at the top while you scroll, and the title makes room for the posters. On a wide window the name is larger and bolder than the words around it.

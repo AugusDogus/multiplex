@@ -188,7 +188,7 @@ pub struct Pin {
     pub expires_in: Option<u64>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct User {
     #[serde(default, deserialize_with = "lenient::text")]
     pub uuid: Option<String>,
@@ -250,7 +250,7 @@ impl Account {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Profile {
     #[serde(deserialize_with = "lenient::name")]
     pub uuid: String,
@@ -368,7 +368,7 @@ impl User {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
     #[serde(deserialize_with = "lenient::name")]
@@ -792,8 +792,25 @@ pub struct Session {
     is_on_disk: bool,
 }
 
+/// What a picture from a public image host is kept under.
+fn face_name(thumb: &str) -> String {
+    format!("public:{thumb}")
+}
+
 const VISIT: &str = "visit";
 const PINS: &str = "pins";
+const ROOMS: &str = "rooms";
+const FRIENDS: &str = "friends";
+const PROFILES: &str = "profiles";
+
+/// Who the viewer watches with, and the profiles beside theirs.
+#[derive(Default)]
+pub(crate) struct Company {
+    /// `None` for what was never read.
+    pub rooms: Option<Vec<Room>>,
+    pub friends: Option<Vec<User>>,
+    pub profiles: Vec<Profile>,
+}
 
 /// Whose library it was, and on which server.
 #[derive(Deserialize, Serialize)]
@@ -1041,12 +1058,21 @@ impl Client {
         token: &str,
         wanted: Option<&str>,
     ) -> Result<(Session, LateServers)> {
-        let user = self.account(token)?;
-        let Resources(mut resources) = self.get(
-            self.base("https://plex.tv"),
-            "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
-            Some(token),
-        )?;
+        let (user, resources) = std::thread::scope(|scope| {
+            let user = scope.spawn(|| self.account(token));
+            let resources = self.get(
+                self.base("https://plex.tv"),
+                "/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1",
+                Some(token),
+            );
+            let user = user.join();
+            (
+                user.unwrap_or_else(|_| Err(Error::Invalid("account".into()))),
+                resources,
+            )
+        });
+        let user = user?;
+        let Resources(mut resources) = resources?;
         resources.sort_by_key(|resource| !resource.owned);
         let policy = if self.emulator.is_some() {
             ConnectionSchemePolicy::AllowExplicitLanHttp
@@ -1519,7 +1545,7 @@ impl Session {
     }
 
     /// What was kept under `name`.
-    fn read_kept<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
+    pub(crate) fn read_kept<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
         let kept = self.kept.as_ref().and_then(|kept| kept.parse(name));
         kept.ok_or_else(|| Error::Transport(name.to_owned()))
     }
@@ -1535,6 +1561,13 @@ impl Session {
         let value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         kept.write_json(name, &bytes, &self.tokens());
         Ok(value)
+    }
+
+    /// Keeps something that is not the answer to one request of the server, for the next time.
+    pub(crate) fn keep_value(&self, name: &str, value: &impl Serialize) {
+        if let Some(kept) = &self.kept {
+            kept.write_value(name, value, &self.tokens());
+        }
     }
 
     /// Keeps whose library this is, to open it before anybody answers the next time.
@@ -1656,7 +1689,9 @@ impl Session {
     }
 
     pub fn profiles(&self) -> Result<Vec<Profile>> {
-        self.client.home_users(&self.account_token)
+        let profiles: Vec<Profile> = self.client.home_users(&self.account_token)?;
+        self.keep_value(PROFILES, &profiles);
+        Ok(profiles)
     }
 
     pub fn switch_profile(&self, profile: &Profile, pin: Option<&str>) -> Result<Self> {
@@ -1667,6 +1702,21 @@ impl Session {
     }
 
     pub fn friends(&self) -> Result<Vec<User>> {
+        let friends = self.read_friends()?;
+        self.keep_value(FRIENDS, &friends);
+        Ok(friends)
+    }
+
+    /// The rooms, friends and Plex Home profiles as they were read last, which needs nobody's answer.
+    pub(crate) fn company_before(&self) -> Company {
+        Company {
+            rooms: self.read_kept(ROOMS).ok(),
+            friends: self.read_kept(FRIENDS).ok(),
+            profiles: self.read_kept(PROFILES).unwrap_or_default(),
+        }
+    }
+
+    fn read_friends(&self) -> Result<Vec<User>> {
         std::thread::scope(|scope| {
             let community = scope.spawn(|| self.community_friends());
             let home = scope.spawn(|| self.client.home_users::<HomeIdentity>(&self.account_token));
@@ -2230,9 +2280,13 @@ impl Session {
     /// A Watchlist poster or a person's avatar. Both link to public image hosts, so the request
     /// carries no Plex token or client identifier.
     pub(crate) fn fetch_public_image(&self, thumb: &str) -> Result<Vec<u8>> {
-        self.picture(&format!("public:{thumb}"), || {
-            self.client.public_image(thumb)
-        })
+        self.picture(&face_name(thumb), || self.client.public_image(thumb))
+    }
+
+    /// Whether [`Self::fetch_public_image`] has this one on disk.
+    pub(crate) fn has_face(&self, thumb: &str) -> bool {
+        let kept = self.kept.as_ref();
+        kept.is_some_and(|kept| kept.has(&face_name(thumb)))
     }
 
     /// An item's raw Plex XML, saved to a private file that goes away with the handle. A link to
@@ -2311,6 +2365,7 @@ impl Session {
             .map_err(|_| Error::Invalid("room list".into()))?
             .rooms;
         rooms.retain(|room| !room.is_abandoned(self.user.id));
+        self.keep_value(ROOMS, &rooms);
         Ok(rooms)
     }
     pub fn create(&self, title: &str, key: &str, users: &[u64]) -> Result<Room> {

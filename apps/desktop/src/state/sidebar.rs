@@ -1,5 +1,5 @@
 //! The sidebar: servers, their libraries, and the ones the account pins.
-use super::{DesktopState, Mode, Panel};
+use super::{DesktopState, LibraryTab, Mode, Page, Panel, Screen};
 use crate::{
     catalog::Catalog,
     live::Command,
@@ -290,6 +290,23 @@ impl DesktopState {
         remaining.sort_by_key(|&i| library_rank(self.shelves[i].kind));
         tabs.extend(remaining);
         tabs
+    }
+
+    /// Live TV, when this server has it and it is not among the pinned libraries.
+    pub(crate) fn live_tv_entry(&self) -> Option<usize> {
+        let pinned = self.pinned_shelves();
+        let mut tabs = self.library_shelves().into_iter();
+        tabs.find(|i| self.shelves[*i].kind == MediaKind::LiveTv && !pinned.contains(i))
+    }
+
+    /// The library the viewer is in, also on the page of something in it.
+    pub(crate) fn current_library(&self) -> Option<usize> {
+        (self.screen == Screen::Library(LibraryTab::Catalog)).then_some(self.selection.0)
+    }
+
+    /// Whether the viewer is in the Watchlist, also on the page of something in it.
+    pub(crate) fn is_in_watchlist(&self) -> bool {
+        matches!(self.pages.first(), Some(Page::Watchlist))
     }
 
     pub fn toggle_sidebar(&mut self) {

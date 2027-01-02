@@ -276,7 +276,6 @@ impl DesktopState {
             (Some(_), _) => None,
             (None, Screen::Home) => match self.home_rows().get(row) {
                 Some(HomeRow::WatchTogether) => return self.open_home_room(index),
-                Some(HomeRow::Watchlist) => return self.open_watchlist_item(index),
                 Some(&row) => self.row_items(row).get(index).cloned(),
                 None => None,
             },

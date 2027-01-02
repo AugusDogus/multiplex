@@ -6,7 +6,7 @@ use super::{
     MESSAGE_W, a,
     browse::INSET,
     c,
-    controls::{Tone, button, enabled},
+    controls::{Tone, button, enabled, floating},
     font,
     icons::{ICON_ALERT, ICON_MONITOR, ICON_REFRESH},
     note, spinner, subheading,
@@ -137,21 +137,25 @@ pub(super) fn card(s: &DesktopState, width: f32) -> Option<El> {
         col().gap(space::MD).child(words).child(ways(gone))
     };
     Some(
-        row().w_full().px(INSET).pt(space::LG).child(
-            row()
-                .key("server-gone")
-                .role("region")
-                .label(gone.title())
-                .w_full()
-                .items_start()
-                .gap(space::MD)
-                .px(space::LG)
-                .py(space::MD)
-                .radius(tokens::tile_radius())
-                .fill(a(p().warning, veil::FAINT))
-                .border(space::LINE, a(p().warning, veil::TRACK))
-                .child(icon(&ICON_ALERT, space::LG).color(c(p().warning)))
-                .child(body.grow(1.0).min_w(0.0)),
-        ),
+        row()
+            .pin(Some(INSET), None, Some(INSET), Some(space::LG))
+            .child(
+                floating(row(), tokens::tile_radius()).w_full().child(
+                    row()
+                        .key("server-gone")
+                        .role("region")
+                        .label(gone.title())
+                        .w_full()
+                        .items_start()
+                        .gap(space::MD)
+                        .px(space::LG)
+                        .py(space::MD)
+                        .radius(tokens::tile_radius())
+                        .fill(a(p().warning, veil::FAINT))
+                        .border(space::LINE, a(p().warning, veil::TRACK))
+                        .child(icon(&ICON_ALERT, space::LG).color(c(p().warning)))
+                        .child(body.grow(1.0).min_w(0.0)),
+                ),
+            ),
     )
 }

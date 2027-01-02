@@ -449,6 +449,7 @@ fn a_song_plays_in_the_bar_with_the_rest_of_its_album_and_names_its_artist() -> 
             target: None,
         },
         load: Load::Ready,
+        is_early: false,
     };
     rt.state.item_views.insert("album".into(), view);
     rt.state.pages.push(Page::Item("album".into()));

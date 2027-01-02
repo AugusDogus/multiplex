@@ -13,6 +13,7 @@ use rune::{
 };
 
 mod browse;
+pub(crate) use browse::HOME_ROW_H;
 mod controls;
 mod detail;
 mod dialogs;
@@ -127,9 +128,13 @@ fn blank_tile(w: f32, h: f32) -> El {
 
 /// A line of text that is not here yet, as high as it will be.
 fn blank_line(style: TextStyle, w: f32) -> El {
-    let (_, h) = rune::text::measure("Ag", &[], style, None);
     let bar = blank(el().size(w, (style.size * 0.75).round()).radius(space::XS));
-    row().h(h).items_center().child(bar)
+    row().h(blank_line_h(style)).items_center().child(bar)
+}
+
+/// How high one line of text is.
+fn blank_line_h(style: TextStyle) -> f32 {
+    rune::text::measure("Ag", &[], style, None).1
 }
 
 /// Pulses placeholders while the content they are shaped like loads.
@@ -240,6 +245,7 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
     {
         return overlaid(s, sign_in::screen(s, sign_in)).children(offline_banner(s));
     }
+    s.window_height.set(cx.window_size().1);
     let sidebar_w = if s.sidebar_collapsed {
         space::SM
     } else {
@@ -263,12 +269,18 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
                 .h(space::LINE)
                 .fill(a(p().text_primary, veil::SOFT)),
         )
-        .children(
-            (!notice::fills_page(s))
-                .then(|| notice::card(s, width))
-                .flatten(),
-        )
-        .child(page(s, width));
+        // Over the page, which stays where it is.
+        .child(
+            el().w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(page(s, width).h_full())
+                .children(
+                    (!notice::fills_page(s))
+                        .then(|| notice::card(s, width))
+                        .flatten(),
+                ),
+        );
     if player::has_dock(s) {
         inset = inset.child(
             row()
@@ -383,6 +395,8 @@ fn toast(s: &DesktopState) -> Option<El> {
         let lift = match (s.player_open(), player::has_dock(s)) {
             (true, _) => 8.0,
             (false, true) => 6.0,
+            // So is the notice at the bottom of the page.
+            (false, false) if s.notice().is_some() && !notice::fills_page(s) => 5.5,
             (false, false) => 2.0,
         };
         row()

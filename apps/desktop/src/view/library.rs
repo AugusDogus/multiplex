@@ -14,14 +14,14 @@ use super::{
     },
     font,
     icons::*,
-    instant, item_count, kind_icon, note, pulsing, rows_past_window, server_skeleton,
+    instant, item_count, kind_icon, note, pulsing, rows_past_window, server_skeleton, spinner,
     whole_page_failure,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
     catalog::{Playlist, PlaylistType},
     metadata::{Kind, Metadata, runtime},
-    state::{DesktopState, LibraryPivot, Load, Menu, Page, Panel},
+    state::{Choice, DesktopState, LibraryPivot, Load, Menu, Page, Panel},
     tokens::{self, palette as p, space, veil, with_palette},
 };
 
@@ -140,7 +140,12 @@ fn toolbar(s: &DesktopState) -> El {
             )
     };
     let open = |wanted: fn(&Menu) -> bool| matches!(&s.panel, Panel::Menu(menu) if wanted(menu));
-    let chevron = || icon(&ICON_CHEVRON_DOWN, space::LG).color(c(p().text_secondary));
+    // A spinner takes the place of the icon, which is as large.
+    let mark = |choice: Choice, glyph: El| {
+        let waits = view.waits_for() == Some(choice);
+        if waits { spinner(space::LG) } else { glyph }.color(c(p().text_secondary))
+    };
+    let chevron = |choice| mark(choice, icon(&ICON_CHEVRON_DOWN, space::LG));
     let mut bar = row()
         .key("library-toolbar")
         .w_full()
@@ -167,7 +172,7 @@ fn toolbar(s: &DesktopState) -> El {
                     open(|m| matches!(m, Menu::Type)),
                 )
                 .on_press(|s: &mut DesktopState| s.panel = Panel::Menu(Menu::Type))
-                .child(chevron()),
+                .child(chevron(Choice::Type)),
             );
         }
         if !active.filters.is_empty() {
@@ -184,12 +189,13 @@ fn toolbar(s: &DesktopState) -> El {
                     open(|m| matches!(m, Menu::Filter(_))),
                 )
                 .on_press(DesktopState::open_filter_menu)
-                .child(chevron()),
+                .child(chevron(Choice::Filter)),
             );
         }
         if !active.sorts.is_empty() {
             let title = view.active_sort().map_or("Title", |sort| &sort.title);
             let arrow = icon(direction_icon(query.direction()), space::LG);
+            let arrow = mark(Choice::Sort, arrow);
             bar = bar.child(
                 trigger(
                     "library-sort",
