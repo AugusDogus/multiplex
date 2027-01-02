@@ -107,6 +107,19 @@ class BrowseTest {
     }
 
     @Test
+    fun `categories are listed as a server sends them, whatever it calls their type`() = runTest {
+        val picture = "/photo/:/transcode?blendColor=2B717E&width=2560&height=1440&url=%2Flibrary%2Fmetadata%2F41%2Fart%2F1700000000"
+        val body = """{"size":2,"Directory":[
+            {"key":"/library/sections/1/all?genre=6","title":"Action","type":"directory","thumb":"$picture"},
+            {"key":"/library/sections/1/all?genre=7","title":"Drama","type":"genre"}]}"""
+        serve(mapOf("/library/sections/1/categories" to body)) { server, _ ->
+            val categories = ok(library.categories(server, "1"))
+            assertEquals(listOf("Action" to picture, "Drama" to null), categories.map { it.title to it.thumb })
+            assertEquals(mapOf("genre" to "6"), categories.first().query.filters)
+        }
+    }
+
+    @Test
     fun `a category opens the listing its key names`() {
         assertEquals(LibraryQuery(filters = mapOf("genre" to "6")), LibraryQuery.of("/library/sections/1/all?genre=6"))
         assertEquals(LibraryQuery("2", mapOf("genre" to "6"), LibrarySort("addedAt", true)), LibraryQuery.of("/library/sections/2/all?type=2&genre=6&sort=addedAt:desc"))

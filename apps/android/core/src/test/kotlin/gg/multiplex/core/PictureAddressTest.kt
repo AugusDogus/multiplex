@@ -51,4 +51,21 @@ class PictureAddressTest {
             PictureAddress.parse(checkNotNull(LibraryClient.imageUrl(haus, mosaics[0], 800f, 450f)))?.picture,
         )
     }
+
+    @Test
+    fun `a picture that is itself asked for in a size keeps its own address inside ours`() {
+        val category = "/photo/:/transcode?blendColor=2B717E&width=2560&height=1440&url=%2Flibrary%2Fmetadata%2F41%2Fart%2F1700000000"
+        listOf(LibraryClient.imageUrl(haus, category, 320f, 180f), LibraryClient.backdropUrl(haus, category, 320f, 180f)).forEach { address ->
+            val url = checkNotNull(address).toHttpUrl()
+            assertEquals("whole, and as it came", listOf(category), url.queryParameterValues("url"))
+            assertEquals("only our size counts", listOf("320") to listOf("180"), url.queryParameterValues("width") to url.queryParameterValues("height"))
+            assertNull(url.queryParameter("blendColor"))
+            val picture = checkNotNull(PictureAddress.parse(address))
+            assertEquals(320 to 180, picture.width to picture.height)
+            val larger = picture.resized(640f, 360f)
+            assertEquals(category, larger.toHttpUrl().queryParameter("url"))
+            assertEquals("the same picture, larger", picture.picture, PictureAddress.parse(larger)?.picture)
+        }
+        assertNotEquals("another color is another picture", haus.poster(category).picture, haus.poster(category.replace("2B717E", "7E2B3A")).picture)
+    }
 }
