@@ -14,9 +14,12 @@ import gg.multiplex.core.offline.FileTransfer
 import gg.multiplex.core.offline.OfflineConversion
 import gg.multiplex.core.offline.OfflineConversions
 import gg.multiplex.core.offline.OfflineScope
+import gg.multiplex.core.offline.renameDurably
+import gg.multiplex.core.offline.replaceDurably
 import gg.multiplex.core.playback.DecoderSupport
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
@@ -107,7 +110,8 @@ enum class Outlook { Idle, Working, Stuck }
  * file first, so an interrupted download never looks done.
  *
  * An unfinished one has a `<ratingKey>.ticket` with its [DownloadTicket] beside the partial file, so it
- * goes on from the same byte after a break, and after the app or the device was off. One runs at a
+ * goes on from the same byte after a break, and after the app or the device was off. The ticket goes only
+ * once the record and the media are on disk for good, so a power cut leaves one or the other. One runs at a
  * time, in the order they were asked for. This class does the work wherever the app happens to run;
  * `DownloadHost` gives the system a reason to let it.
  */
@@ -165,13 +169,28 @@ class DownloadManager(
         }.toMap()
         val waiting = files.filter { it.extension == TICKET }.mapNotNull { file ->
             read(file, DownloadTicket.serializer())?.takeIf { ticketFile(it.key) == file && it.key !in done }
-        }.sortedBy { it.addedAtMs }
+        }.filterNot { isWhole(it) && keep(it, partFile(it.key, it.record.item)) == Step.Finished }.sortedBy { it.addedAtMs }
         val parts = waiting.map { partFile(it.key, it.record.item) }.toSet()
         files.filter { (it.extension == PART && it !in parts) || (it.extension == TICKET && waiting.none { ticket -> ticketFile(ticket.key) == it }) }
             .filter { file -> _tickets.value.none { partFile(it.key, it.record.item) == file || ticketFile(it.key) == file } }
             .forEach(File::delete)
         _tickets.update { current -> waiting.filter { old -> current.none { it.key == old.key } } + current }
         _states.update { current -> done + waiting.associate { it.key to resting(it) } + current }
+    }
+
+    /** Whether all of [ticket]'s file is here, and only its record was not. What the power going may have taken is cut off the partial file. */
+    private fun isWhole(ticket: DownloadTicket): Boolean {
+        val part = partFile(ticket.key, ticket.record.item)
+        val media = mediaFile(ticket.key, ticket.record.item)
+        if (!part.isFile && media.isFile) media.renameTo(part)
+        val safe = ticket.safeBytes ?: return false
+        try {
+            if (part.length() > safe) RandomAccessFile(part, "rw").use { it.setLength(safe) }
+        } catch (_: IOException) {
+            // Going on behind bytes that may be missing would damage the film without a word.
+            part.delete()
+        }
+        return part.isFile && part.length() == ticket.file?.size
     }
 
     private fun <T> read(file: File, serializer: KSerializer<T>): T? = try {
@@ -419,10 +438,14 @@ class DownloadManager(
         val outcome = transfer.fetch(
             address, target, ticket.file, startsOver = !ticket.converts,
             onFile = { file ->
-                ticket = ticket.copy(file = file)
+                ticket = ticket.copy(file = file, safeBytes = 0)
                 save(ticket)
             },
             onBytes = { received, total -> _states.update { it + (key to DownloadState.Running(received, total)) } },
+            onSafe = { bytes ->
+                ticket = ticket.copy(safeBytes = bytes)
+                save(ticket)
+            },
         )
         return when (outcome) {
             FileTransfer.Outcome.Whole -> keep(ticket, target)
@@ -458,11 +481,11 @@ class DownloadManager(
         val (key, _, item) = ticket.record
         val media = mediaFile(key, item)
         try {
-            metadataFile(key).writeText(PlexJson.encodeToString(DownloadRecord.serializer(), ticket.record))
+            metadataFile(key).replaceDurably(PlexJson.encodeToString(DownloadRecord.serializer(), ticket.record))
+            part.renameDurably(media)
         } catch (e: IOException) {
             return Step.Over(ticket, UNWRITABLE, e.message)
         }
-        if (!part.renameTo(media)) return Step.Over(ticket, UNWRITABLE)
         ticketFile(key).delete()
         _tickets.update { all -> all.filterNot { it.key == key } }
         _states.update { it + (key to DownloadState.Done(ticket.record, media)) }
@@ -487,13 +510,11 @@ class DownloadManager(
         if (!isWanted(ticket)) return true
         _tickets.update { all -> all.map { if (it.key == ticket.key) ticket else it } }
         val file = ticketFile(ticket.key)
-        val draft = File(file.parentFile, "${file.name}.tmp")
         return try {
             file.parentFile?.mkdirs()
-            draft.writeText(PlexJson.encodeToString(DownloadTicket.serializer(), ticket))
-            draft.renameTo(file)
+            file.replaceDurably(PlexJson.encodeToString(DownloadTicket.serializer(), ticket))
+            true
         } catch (_: IOException) {
-            draft.delete()
             false
         }
     }

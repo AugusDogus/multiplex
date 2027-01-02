@@ -39,7 +39,8 @@ class FileTransfer(private val client: OkHttpClient) {
 
     /**
      * Asks for what is missing in [part] of the file [known] from before, or for all of it. A file that
-     * has changed meanwhile starts over, unless [startsOver] is off.
+     * has changed meanwhile starts over, unless [startsOver] is off. [onSafe] says how many bytes are
+     * sure to be there after the power goes: [part] itself can then be longer, with nothing in its end.
      */
     suspend fun fetch(
         url: String,
@@ -48,6 +49,7 @@ class FileTransfer(private val client: OkHttpClient) {
         startsOver: Boolean = true,
         onFile: suspend (RemoteFile) -> Unit = {},
         onBytes: (received: Long, total: Long?) -> Unit = { _, _ -> },
+        onSafe: (bytes: Long) -> Unit = {},
     ): Outcome {
         val size = known?.size
         // Bytes of a file nothing is known about, or more of them than it has, are of no use.
@@ -65,12 +67,12 @@ class FileTransfer(private val client: OkHttpClient) {
         try {
             call.execute().use { response ->
                 return when {
-                    response.code == HTTP_PARTIAL && from > 0 && known != null && response.goesOn(from, known) -> receive(response, part, from, known, onBytes)
-                    response.code == HTTP_PARTIAL || response.code == HTTP_RANGE -> startOver(url, part, startsOver, onFile, onBytes)
+                    response.code == HTTP_PARTIAL && from > 0 && known != null && response.goesOn(from, known) -> receive(response, part, from, known, onBytes, onSafe)
+                    response.code == HTTP_PARTIAL || response.code == HTTP_RANGE -> startOver(url, part, startsOver, onFile, onBytes, onSafe)
                     response.isSuccessful && from > 0 && !startsOver -> Outcome.OnlyFromTheStart
                     response.isSuccessful -> response.file().let { file ->
                         onFile(file)
-                        receive(response, part, 0, file, onBytes)
+                        receive(response, part, 0, file, onBytes, onSafe)
                     }
                     response.code >= HTTP_SERVER_ERROR || response.code == HTTP_TIMEOUT || response.code == HTTP_BUSY -> Outcome.Broken("HTTP ${response.code}")
                     else -> Outcome.Refused(response.code)
@@ -84,10 +86,10 @@ class FileTransfer(private val client: OkHttpClient) {
         }
     }
 
-    private suspend fun startOver(url: String, part: File, allowed: Boolean, onFile: suspend (RemoteFile) -> Unit, onBytes: (Long, Long?) -> Unit): Outcome {
+    private suspend fun startOver(url: String, part: File, allowed: Boolean, onFile: suspend (RemoteFile) -> Unit, onBytes: (Long, Long?) -> Unit, onSafe: (Long) -> Unit): Outcome {
         if (!allowed) return Outcome.OnlyFromTheStart
         if (part.exists() && !part.delete()) return Outcome.Unwritable("could not replace ${part.name}")
-        return fetch(url, part, null, startsOver = false, onFile, onBytes)
+        return fetch(url, part, null, startsOver = false, onFile, onBytes, onSafe)
     }
 
     private fun request(url: String, from: Long, known: RemoteFile?): Request = Request.Builder().url(url).apply {
@@ -99,7 +101,7 @@ class FileTransfer(private val client: OkHttpClient) {
         }
     }.build()
 
-    private suspend fun receive(response: Response, part: File, from: Long, file: RemoteFile, onBytes: (Long, Long?) -> Unit): Outcome {
+    private suspend fun receive(response: Response, part: File, from: Long, file: RemoteFile, onBytes: (Long, Long?) -> Unit, onSafe: (Long) -> Unit): Outcome {
         val output = try {
             FileOutputStream(part, from > 0)
         } catch (e: IOException) {
@@ -107,11 +109,20 @@ class FileTransfer(private val client: OkHttpClient) {
         }
         output.use {
             onBytes(from, file.size)
-            val received = copy(response.body.byteStream(), output, from) { onBytes(it, file.size) }
+            val settle = {
+                output.fd.sync()
+                onSafe(part.length())
+            }
+            val received = try {
+                copy(response.body.byteStream(), output, from, settle) { onBytes(it, file.size) }
+            } catch (e: IOException) {
+                settle()
+                throw e
+            }
             if (received is Copied.Unwritable) return Outcome.Unwritable(received.details)
             val bytes = (received as? Copied.Here)?.bytes ?: 0
             try {
-                output.fd.sync()
+                settle()
             } catch (e: IOException) {
                 return Outcome.Unwritable(e.message ?: "could not save ${part.name}")
             }
@@ -126,20 +137,25 @@ class FileTransfer(private val client: OkHttpClient) {
         data class Unwritable(val details: String) : Copied
     }
 
-    private suspend fun copy(input: InputStream, output: FileOutputStream, from: Long, onStep: (Long) -> Unit): Copied {
+    private suspend fun copy(input: InputStream, output: FileOutputStream, from: Long, settle: () -> Unit, onStep: (Long) -> Unit): Copied {
         val buffer = ByteArray(BUFFER_BYTES)
         var received = from
         var reported = from
+        var settled = from
         while (true) {
             currentCoroutineContext().ensureActive()
             val read = input.read(buffer)
             if (read < 0) return Copied.Here(received)
             try {
                 output.write(buffer, 0, read)
+                received += read
+                if (received - settled >= SETTLE_BYTES) {
+                    settled = received
+                    settle()
+                }
             } catch (e: IOException) {
                 return Copied.Unwritable(e.message ?: "could not write")
             }
-            received += read
             if (received - reported >= STEP_BYTES) {
                 reported = received
                 onStep(received)
@@ -171,5 +187,8 @@ class FileTransfer(private val client: OkHttpClient) {
         const val HTTP_SERVER_ERROR = 500
         const val BUFFER_BYTES = 64 * 1024
         const val STEP_BYTES = 512 * 1024L
+
+        /** What has to come again at most after the power went. */
+        const val SETTLE_BYTES = 16 * 1024 * 1024L
     }
 }

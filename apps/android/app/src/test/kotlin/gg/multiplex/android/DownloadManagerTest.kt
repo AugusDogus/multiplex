@@ -12,6 +12,7 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.Part
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.net.PlexResult
 import gg.multiplex.core.offline.DownloadFailure
 import gg.multiplex.core.offline.DownloadKey
@@ -186,6 +187,88 @@ class DownloadManagerTest {
         app.work()
         assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
         assertEquals(listOf<String?>("bytes=$kept-"), ranges())
+    }
+
+    /** What is on disk of the film. */
+    private val part = File(root, "owner/server-a/42.mkv.part")
+    private val media = File(root, "owner/server-a/42.mkv")
+    private val record = File(root, "owner/server-a/42.json")
+    private val waiting = File(root, "owner/server-a/42.ticket")
+
+    /** The power went while the film was being finished: all of it is here, and the ticket is not gone yet. */
+    private suspend fun cutWhileFinishing() {
+        halfway()
+        part.writeBytes(bytes)
+        val ticket = PlexJson.decodeFromString(DownloadTicket.serializer(), waiting.readText())
+        waiting.writeText(PlexJson.encodeToString(DownloadTicket.serializer(), ticket.copy(safeBytes = bytes.size.toLong())))
+        online.value = false
+    }
+
+    private suspend fun isThere() {
+        val app = app()
+        app.restore().join()
+        assertArrayEquals(bytes, app.local(key)?.file?.readBytes())
+        assertTrue("without asking the server", asked.isEmpty())
+        assertEquals(listOf("owner/server-a/42.json", "owner/server-a/42.mkv"), files())
+        val later = app()
+        later.restore().join()
+        assertEquals("Film 42", later.local(key)?.item?.title)
+    }
+
+    @Test
+    fun `after a power cut a film whose record is empty, torn or missing is there and plays`() = check {
+        for (left in listOf("", "{\"key\":{\"profileUuid\":\"ow", null)) {
+            online.value = true
+            cutWhileFinishing()
+            part.renameTo(media)
+            if (left == null) record.delete() else record.writeText(left)
+            isThere()
+            app().delete(key)
+        }
+    }
+
+    @Test
+    fun `after a power cut a film whose record came first is there and plays`() = check {
+        cutWhileFinishing()
+        record.writeText(PlexJson.encodeToString(DownloadRecord.serializer(), DownloadRecord(key, "Den", item("42"))))
+        isThere()
+    }
+
+    @Test
+    fun `after a power cut nothing is taken for the film that never reached the disk`() = check {
+        val safe = halfway()
+        part.appendBytes(ByteArray(bytes.size - safe.toInt()))
+        val app = app()
+        app.restore().join()
+        assertEquals(DownloadState.Waiting(Why.Turn, safe, bytes.size.toLong()), app.states.value[key])
+        app.work()
+        assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+        assertEquals(listOf<String?>("bytes=$safe-"), ranges())
+    }
+
+    @Test
+    fun `a ticket torn while it was written again leaves the one before`() = check {
+        val kept = halfway()
+        File(root, "owner/server-a/42.ticket.tmp").writeText("{\"record\":")
+        val app = app()
+        app.work()
+        assertArrayEquals(bytes, app.until<DownloadState.Done>(key).file.readBytes())
+        assertEquals(listOf<String?>("bytes=$kept-"), ranges())
+        assertEquals(listOf("owner/server-a/42.json", "owner/server-a/42.mkv"), files())
+    }
+
+    @Test
+    fun `a film is not finished before its record is on disk`() = check {
+        record.mkdirs()
+        val app = app()
+        app.start(key, "Den", item("42"))
+        app.until<DownloadState.Failed>(key)
+        assertTrue(waiting.isFile)
+        assertArrayEquals(bytes, part.readBytes())
+        record.delete()
+        online.value = false
+        asked.clear()
+        isThere()
     }
 
     /** The rest that the server sends is of another file, so nothing of the first may be left. */
