@@ -9,7 +9,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,23 +23,26 @@ import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.ImageResolver
 import gg.multiplex.android.ui.primitives.LocalImages
-import gg.multiplex.android.ui.screens.ABOUT
-import gg.multiplex.android.ui.screens.PLAYBACK
-import gg.multiplex.android.ui.screens.SETTINGS
+import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaItem
+import gg.multiplex.core.media.MediaKind
 
-/** The screens behind the navigation bar. You is not one of them: it opens a drawer over whichever is showing. */
+/** The places behind the navigation bar, each with something to watch. What finds or sets things is in the top bar. */
 enum class Destination(val label: String) {
     Home("Home"),
     Library("Library"),
-    Search("Search"),
-}
+    LiveTv("Live TV"),
+    Downloads("Downloads"),
+    ;
 
-/** The bar's last item, a button rather than a destination. */
-const val YOU = "You"
+    companion object {
+        /** What the bar has, in order. Live TV is there only [withLiveTv]. */
+        fun places(withLiveTv: Boolean): List<Destination> = entries.filter { it != LiveTv || withLiveTv }
+    }
+}
 
 /** A page opened from a destination, on top of it. */
 internal sealed interface Page {
@@ -65,24 +67,15 @@ internal sealed interface Page {
         override val key = "lobby"
     }
 
-    /** Settings and the pages behind it, which need no server. */
-    sealed interface Setting : Page {
-        val title: String
+    /** What the top bar opens from any place. It belongs to none of them. */
+    sealed interface Tool : Page
+
+    data object Search : Tool {
+        override val key = "search"
     }
 
-    data object Settings : Setting {
-        override val key = "settings"
-        override val title = SETTINGS
-    }
-
-    data object Playback : Setting {
-        override val key = "playback"
-        override val title = PLAYBACK
-    }
-
-    data object About : Setting {
-        override val key = "about"
-        override val title = ABOUT
+    data object Watchlist : Tool {
+        override val key = "watchlist"
     }
 }
 
@@ -105,20 +98,29 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         private set
     override var playerOpen by mutableStateOf(playerOpen)
     var sheet by mutableStateOf<ItemSheet?>(null)
-    var youOpen by mutableStateOf(false)
+
+    /** What the account drawer shows while it is open. */
+    var drawer by mutableStateOf<Drawer?>(null)
     var switcherOpen by mutableStateOf(false)
     var musicOpen by mutableStateOf(false)
 
     /** What is typed into Search. */
     val words = TextFieldState()
 
-    /** Counts presses of the tab that is open already, which Search answers with its keyboard. */
-    var presses by mutableIntStateOf(0)
-        private set
+    /** Set when Search was just opened to type in it, until its keyboard is up. Coming back to it is not that. */
+    var wantsToType by mutableStateOf(false)
 
     /** The library picked since launch; until then the Library tab reopens the last one used. */
-    var library by mutableStateOf<LibrarySource?>(null)
+    var library by mutableStateOf<LibrarySource.OnServer?>(null)
         private set
+
+    /** The server whose Live TV was picked, where several have it. */
+    var liveTv by mutableStateOf<LibrarySource.OnServer?>(null)
+
+    private class Origin(val destination: Destination, val pages: List<Page>, val library: LibrarySource.OnServer?)
+
+    /** Where something other than the bar led away from, which Back returns to. */
+    private var origin by mutableStateOf<Origin?>(null)
 
     override var enteredRoom by mutableStateOf(enteredRoom)
     override val inLobby: Boolean get() = page == Page.Lobby
@@ -128,14 +130,32 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
 
     val page: Page? get() = pages.lastOrNull()
 
-    /** Whether the Library tab itself is on screen, whose bar is its own. */
-    val showsLibrary: Boolean get() = page == null && destination == Destination.Library
+    /** The place the bar marks. None while Search or the Watchlist is open, or something found there. */
+    val place: Destination? get() = destination.takeIf { pages.none { it is Page.Tool } }
+
+    val canGoBack: Boolean get() = pages.isNotEmpty() || destination != Destination.Home || origin != null
 
     /** Goes to [next], leaving any page open over the current destination. */
     fun select(next: Destination) {
-        if (next == destination && pages.isEmpty()) presses++
+        origin = null
         pages = emptyList()
         destination = next
+    }
+
+    /** Goes to [next] from a button that is not on the bar, with a way back to what is open now. */
+    private fun lead(next: Destination) {
+        val from = Origin(destination, pages, library)
+        select(next)
+        if (from.destination != next || from.pages.isNotEmpty()) origin = from
+    }
+
+    fun openDownloads() = lead(Destination.Downloads)
+
+    /** A new search, with the keyboard up. */
+    fun openSearch() {
+        if (Page.Search !in pages) words.clearText()
+        wantsToType = true
+        push(Page.Search)
     }
 
     fun push(next: Page) {
@@ -144,7 +164,15 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
     }
 
     fun back() {
-        pages = pages.dropLast(1)
+        if (pages.isNotEmpty()) {
+            pages = pages.dropLast(1)
+            return
+        }
+        val from = origin
+        select(from?.destination ?: Destination.Home)
+        if (from == null) return
+        pages = from.pages
+        library = from.library
     }
 
     /** Goes on from where the viewer got while [waiting] for the server, which then starts over. */
@@ -152,26 +180,26 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         if (waiting.isUntouched) return
         destination = waiting.destination
         pages = waiting.pages
-        youOpen = waiting.youOpen
+        drawer = waiting.drawer
         words.setTextAndPlaceCursorAtEnd(waiting.words.text.toString())
         waiting.destination = Destination.Home
         waiting.pages = emptyList()
-        waiting.youOpen = false
+        waiting.drawer = null
         waiting.words.clearText()
     }
 
-    private val isUntouched: Boolean get() = destination == Destination.Home && pages.isEmpty() && !youOpen && words.text.isEmpty()
+    private val isUntouched: Boolean get() = destination == Destination.Home && pages.isEmpty() && drawer == null && words.text.isEmpty()
 
     fun closeSheets() {
         sheet = null
-        youOpen = false
+        drawer = null
         switcherOpen = false
         musicOpen = false
     }
 
     override fun openLobby() {
         sheet = null
-        youOpen = false
+        drawer = null
         push(Page.Lobby)
     }
 
@@ -196,19 +224,26 @@ internal class Navigator(private val viewModel: AppViewModel, destination: Desti
         if (item.type != "track" && item.type != "photo") playerOpen = true
     }
 
-    fun openLibrary(source: LibrarySource) {
+    fun openLibrary(source: LibrarySource.OnServer) {
+        if (source.kind == MediaKind.LiveTv) {
+            liveTv = source
+            return lead(Destination.LiveTv)
+        }
+        lead(Destination.Library)
         library = source
-        if (source is LibrarySource.OnServer) viewModel.lastLibrary = source.ref
-        select(Destination.Library)
+        viewModel.lastLibrary = source.ref
     }
 
     companion object {
-        /** Survives a recreated activity: the tab, the player, the room already entered, and the words searched for. */
+        /** Survives a recreated activity: the place, Search and the Watchlist, the player, the room already entered, and the words searched for. */
         fun saver(viewModel: AppViewModel): Saver<Navigator, Any> = listSaver(
-            save = { listOf(it.destination.name, it.playerOpen, it.enteredRoom, it.words.text.toString()) },
-            restore = { (destination, player, room, typed) ->
+            save = { listOf(it.destination.name, it.playerOpen, it.enteredRoom, it.words.text.toString(), it.pages.filterIsInstance<Page.Tool>().joinToString(" ") { page -> page.key }) },
+            restore = { (destination, player, room, typed, tools) ->
                 Navigator(viewModel, Destination.entries.firstOrNull { it.name == destination } ?: Destination.Home, player == true, room as? String)
-                    .apply { words.setTextAndPlaceCursorAtEnd(typed as? String ?: "") }
+                    .apply {
+                        words.setTextAndPlaceCursorAtEnd(typed as? String ?: "")
+                        pages = (tools as? String).orEmpty().split(' ').mapNotNull { key -> listOf(Page.Search, Page.Watchlist).firstOrNull { it.key == key } }
+                    }
             },
         )
     }

@@ -59,7 +59,6 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.ItemSheet
-import gg.multiplex.android.ui.YOU
 import gg.multiplex.android.ui.screens.ABOUT
 import gg.multiplex.android.ui.screens.INVITE_FRIENDS
 import gg.multiplex.android.ui.screens.ItemAction

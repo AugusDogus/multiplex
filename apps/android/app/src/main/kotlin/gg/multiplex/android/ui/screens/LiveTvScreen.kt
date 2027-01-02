@@ -44,11 +44,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
+import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.LiveTv
 import gg.multiplex.android.Opening
 import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.BusySpinner
@@ -96,9 +98,19 @@ internal fun rememberGuide(server: VerifiedServer, now: Long, load: suspend () -
     return guide
 }
 
+/** The Live TV of [source]'s server. Without one it is still being found out who has it, or nobody does. */
+@Composable
+internal fun LiveTvPlace(source: LibrarySource.OnServer?, isLooking: Boolean, viewModel: AppViewModel) {
+    when {
+        source != null -> ServerScope(viewModel, source.server) { LiveTvScreen(viewModel) }
+        isLooking -> GuideSkeleton("Loading the guide")
+        else -> Message("None of your servers has a Live TV tuner or DVR set up.")
+    }
+}
+
 /** Live TV as a time grid: channels down the side, hours across the top, and a line at the present. */
 @Composable
-internal fun LiveTvScreen(viewModel: AppViewModel) {
+private fun LiveTvScreen(viewModel: AppViewModel) {
     val server = LocalServer.current
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -141,7 +153,7 @@ private val SKELETON_SLOTS = listOf(2, 1, 3, 2)
 
 /** Channels and programs in the places they will have, down past the bottom of the window. */
 @Composable
-private fun GuideSkeleton(label: String) {
+internal fun GuideSkeleton(label: String) {
     val spacing = Multiplex.spacing
     val size = guideSize()
     Box(Modifier.fillMaxSize().padding(start = spacing.gutter, end = spacing.gutter, top = LocalChromePadding.current.calculateTopPadding() + size.headerHeight)) {

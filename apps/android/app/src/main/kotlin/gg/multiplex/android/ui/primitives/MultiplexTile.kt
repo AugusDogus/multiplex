@@ -157,19 +157,29 @@ internal fun TileProgress(progress: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** Share of a phone's width a poster takes: two and the edge of a third, as on mobile Web. */
-private const val COMPACT_POSTER_FRACTION = 0.41f
+/** The least posters a page held upright has side by side. */
+private const val MIN_COLUMNS = 3
 
-/** Where a poster stops growing, so a tablet held upright shows more of them instead of larger ones. */
-private val MaxCompactPoster = 180.dp
+/** How wide a poster is at least on a tablet held upright, which shows more of them instead of larger ones. */
+private val LeastTabletPoster = 132.dp
 
-/** Poster width for shelves: [COMPACT_POSTER_FRACTION] of a phone, the tier's poster on wide screens. */
+/** Posters side by side on a page held upright: three on phones, and as many as fit on a tablet. */
+@Composable
+internal fun portraitColumns(): Int {
+    val gap = Multiplex.spacing.half
+    return maxOf(MIN_COLUMNS, ((Multiplex.viewport.width - Multiplex.spacing.gutter * 2 + gap) / (LeastTabletPoster + gap)).toInt())
+}
+
+/** Share of a phone's width a still or a photo takes, which needs more than a poster to be as legible. */
+private const val WIDE_TILE_FRACTION = 0.574f
+private val MaxWideTile = 252.dp
+
+/** The one width of posters, in shelves as in grids: on a page held upright whole columns, so that a shelf shows the edge of one more, and the tier's poster on wide screens. */
 @Composable
 fun posterWidth(aspect: MultiplexAspect = MultiplexTokens.Primitive.TilePoster): Dp {
     val viewport = Multiplex.viewport
-    if (!viewport.isExpanded) return minOf(viewport.width * COMPACT_POSTER_FRACTION, MaxCompactPoster) * if (aspect.ratio > 1f) WIDE_TILE_SCALE else 1f
-    return viewport.logical(Multiplex.env.caps.posterHeight) * aspect.ratio
+    if (viewport.isExpanded) return viewport.logical(Multiplex.env.caps.posterHeight) * aspect.ratio
+    if (aspect.ratio > 1f) return minOf(viewport.width * WIDE_TILE_FRACTION, MaxWideTile)
+    val columns = portraitColumns()
+    return (viewport.width - Multiplex.spacing.gutter * 2 - Multiplex.spacing.half * (columns - 1)) / columns
 }
-
-/** Stills and photos need more width than a poster to be as legible. */
-private const val WIDE_TILE_SCALE = 1.4f

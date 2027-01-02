@@ -23,7 +23,7 @@ data class LibraryRef(val machineIdentifier: String, val section: String) {
     }
 }
 
-/** Something the Library destination can open. */
+/** Something the Library and Live TV places can open. */
 sealed interface LibrarySource {
     val title: String
 
@@ -37,12 +37,6 @@ sealed interface LibrarySource {
 
         /** Plex's sidebar entry for this library; Live TV has none it can be matched to. */
         val pin: PinnedSource? get() = if (kind == MediaKind.LiveTv) null else PinnedSource.of(server, section)
-    }
-
-    /** Copies kept on this device, which play without a server. */
-    data object Downloads : LibrarySource {
-        override val title = "Downloads"
-        override val place = "On this device"
     }
 
     companion object {

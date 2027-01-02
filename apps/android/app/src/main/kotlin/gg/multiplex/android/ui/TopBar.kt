@@ -1,6 +1,8 @@
 package gg.multiplex.android.ui
 
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,9 +23,13 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,40 +45,87 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.screens.Avatar
+import gg.multiplex.android.ui.screens.Drawer
+import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.auth.PlexUser
 
 /** Height of the top bar's row, under the status bar. Large text makes it taller. */
-private val BarHeight: Dp = 60.dp
+internal val BarHeight: Dp = 48.dp
 private val LogoSize: Dp = 22.dp
-private val HairlineHeight = 1.dp
-private const val HAIRLINE_ALPHA = 0.1f
+
+/** How much of the page the fade behind the bar covers, at the clock and at the bar's lower edge. */
+private const val FADE_TOP_ALPHA = 0.94f
+private const val FADE_EDGE_ALPHA = 0.8f
 
 /** One step of the path to a page. The last one is the page itself and leads nowhere. */
 internal data class Crumb(val label: String, val onClick: (() -> Unit)? = null)
 
+/** The top bar over every screen. What is behind it shows through [TopFade]. */
+@Composable
+internal fun TopBar(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    Box(modifier.fillMaxWidth().statusBarsPadding().heightIn(min = BarHeight), contentAlignment = Alignment.CenterStart) { content() }
+
 /**
- * The top bar over every screen, with a hairline under it. [clear] fades it out while a page's
- * artwork is behind it. One that is [tall] keeps to the height of what is in it.
+ * Softens the page under the clock and the bar, down to [edge] px and a little further. [clear]
+ * takes it away while a page's artwork is behind it.
  */
 @Composable
-internal fun TopBar(clear: Boolean, modifier: Modifier = Modifier, tall: Boolean = false, content: @Composable () -> Unit) {
-    val palette = Multiplex.palette
-    val shown by animateFloatAsState(if (clear) 0f else 1f, Multiplex.liftSpec(), label = "topBar")
-    Column(modifier.fillMaxWidth().drawBehind { drawRect(palette.canvas, alpha = shown.coerceIn(0f, 1f)) }.statusBarsPadding()) {
-        Box(Modifier.fillMaxWidth().heightIn(min = if (tall) Dp.Unspecified else BarHeight), contentAlignment = Alignment.CenterStart) { content() }
-        Box(Modifier.fillMaxWidth().height(HairlineHeight).drawBehind { drawRect(palette.textPrimary, alpha = HAIRLINE_ALPHA * shown.coerceIn(0f, 1f)) })
+internal fun TopFade(clear: Boolean, edge: () -> Float, modifier: Modifier = Modifier) {
+    val canvas = Multiplex.palette.canvas
+    val tail = Multiplex.spacing.gutter
+    val shown by animateFloatAsState(if (clear) 0f else 1f, Multiplex.liftSpec(), label = "topFade")
+    Canvas(modifier.fillMaxSize()) {
+        val solid = edge()
+        val height = solid + tail.toPx()
+        val fade = Brush.verticalGradient(0f to canvas.copy(alpha = FADE_TOP_ALPHA), solid / height to canvas.copy(alpha = FADE_EDGE_ALPHA), 1f to canvas.copy(alpha = 0f), endY = height)
+        drawRect(fade, size = Size(size.width, height), alpha = shown.coerceIn(0f, 1f))
     }
 }
+
+/**
+ * The bar of a place: its [name] at the left and the tools at the right, which are the same
+ * everywhere. It goes up with the page and comes back with it.
+ */
+@Composable
+internal fun PlaceBar(nav: Navigator, user: PlexUser?, name: @Composable () -> Unit) {
+    val title = LocalTitleScroll.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = BarHeight).onSizeChanged { title.height = it.height }.graphicsLayer { alpha = 1f + title.shift() / title.height.coerceAtLeast(1) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { name() }
+        IconButton(onClick = { nav.push(Page.Watchlist) }) { Icon(Icons.Outlined.BookmarkBorder, WATCHLIST, Modifier.size(NavIconSize)) }
+        IconButton(onClick = nav::openSearch) { Icon(Icons.Default.Search, SEARCH, Modifier.size(NavIconSize)) }
+        // The picture stands on the gutter, and its button reaches past it.
+        IconButton(onClick = { nav.drawer = Drawer.Account }, Modifier.padding(end = (Multiplex.spacing.gutter - (BarHeight - AccountPicture) / 2).coerceAtLeast(0.dp)).semantics { contentDescription = ACCOUNT }) {
+            Avatar(user?.title.orEmpty(), user?.thumb, AccountPicture)
+        }
+    }
+}
+
+private val AccountPicture = 28.dp
+
+internal const val SEARCH = "Search"
+internal const val ACCOUNT = "Account"
 
 /** The mark and name on Home. */
 @Composable
@@ -86,17 +141,33 @@ internal fun Wordmark() {
     }
 }
 
+/** The name of a place, as large as a library's. */
 @Composable
-internal fun BarTitle(title: String) {
+internal fun PlaceTitle(title: String) = Text(
+    title,
+    style = MaterialTheme.typography.headlineMedium,
+    color = Multiplex.palette.textPrimary,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    modifier = Modifier.padding(start = Multiplex.spacing.gutter).semantics { heading() },
+)
+
+/** The name of a page and the way back from it. */
+@Composable
+internal fun BarTitle(title: String, onBack: () -> Unit) = Row(Modifier.padding(start = (Multiplex.spacing.gutter - ArrowMargin).coerceAtLeast(0.dp)), verticalAlignment = Alignment.CenterVertically) {
+    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
     Text(
         title,
-        style = MaterialTheme.typography.bodyLarge,
+        style = MaterialTheme.typography.titleLarge,
         color = Multiplex.palette.textPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() },
+        modifier = Modifier.padding(end = Multiplex.spacing.gutter).semantics { heading() },
     )
 }
+
+/** Between the edge of an icon button and its glyph. */
+private val ArrowMargin = 12.dp
 
 /** `Movies › First Light`. A long path scrolls and starts at its end, where the page is named. */
 @Composable
@@ -129,22 +200,41 @@ internal fun Breadcrumbs(crumbs: List<Crumb>) {
 
 private const val MAX_CRUMB_FRACTION = 0.6f
 
-/** How far the page of a library is scrolled, which takes the library's name along and leaves its tabs. */
+/** How far the row with a place's name is up behind the clock. It goes with the page, and comes back as soon as the page is scrolled up. */
 @Stable
-internal class TitleScroll {
+internal class TitleScroll : NestedScrollConnection {
     /** How tall the row with the name is, in px. */
     var height by mutableIntStateOf(0)
 
     /** How far the open page is from its top, in px. */
     var page by mutableStateOf<(() -> Int)?>(null)
 
-    /** Where the bar is for it. Read it while drawing, so that scrolling does no more than that. */
-    fun shift(): Float = -(page?.invoke() ?: 0).coerceIn(0, height).toFloat()
+    private var hidden by mutableFloatStateOf(0f)
+
+    /** Where the bar is. Never further up than the page is, which would leave a gap. Read it while drawing, so that scrolling does no more than that. */
+    fun shift(): Float = 0f - hidden.coerceIn(0f, (page?.invoke() ?: 0).coerceIn(0, height).toFloat())
+
+    /** For a page that was not scrolled yet, or is come back to. */
+    fun show() {
+        hidden = 0f
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        hidden = (hidden - consumed.y).coerceIn(0f, height.toFloat())
+        return Offset.Zero
+    }
+
+    /** It never stays halfway. */
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        val from = 0f - shift()
+        if (from > 0f && from < height) animate(from, if (from > height / 2f) height.toFloat() else 0f) { at, _ -> hidden = at }
+        return Velocity.Zero
+    }
 }
 
 internal val LocalTitleScroll = staticCompositionLocalOf { TitleScroll() }
 
-/** Has the name of the open library scroll away with what [scrolled] counts. */
+/** Has the name of the open place scroll away with what [scrolled] counts. */
 @Composable
 internal fun TitleFollows(state: Any, scrolled: () -> Int) {
     val title = LocalTitleScroll.current
@@ -166,36 +256,35 @@ internal fun TitleFollows(state: LazyListState) = TitleFollows(state) {
 
 private val ChevronDisc = 28.dp
 
-/** The open library's name and server, which open the switcher. */
+/** The name and server of what is open in a place, which open the list to switch to another. [what] that is, for TalkBack. */
 @Composable
-internal fun LibraryTitle(source: LibrarySource, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LibraryTitle(title: String, place: String, what: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Column(
         modifier
-            .padding(start = spacing.gutter - spacing.half, end = spacing.gutter - spacing.half, top = spacing.half)
+            .padding(start = spacing.gutter - spacing.half)
+            .heightIn(min = BarHeight)
             .clip(Multiplex.tileShape)
-            .clickable(role = Role.DropdownList, onClickLabel = "Switch library", onClick = onClick)
+            .clickable(role = Role.DropdownList, onClickLabel = "Switch $what", onClick = onClick)
             .padding(horizontal = spacing.half),
+        verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
-            Text(source.title, Modifier.weight(1f, fill = false).semantics { heading() }, style = MaterialTheme.typography.displayMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, Modifier.weight(1f, fill = false).semantics { heading() }, style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Box(Modifier.size(ChevronDisc).background(palette.surface3, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(ChevronDisc - spacing.half), tint = palette.textPrimary)
             }
         }
-        Text(source.place, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(place, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-private const val NAME_FRACTION = 0.4f
+private const val NAME_FRACTION = 0.6f
 
 /** A library's name and server while neither is known. */
 @Composable
-internal fun TitleSkeleton(modifier: Modifier = Modifier) {
-    val spacing = Multiplex.spacing
-    Column(modifier.padding(start = spacing.gutter, end = spacing.gutter, top = spacing.half)) {
-        SkeletonLine(MaterialTheme.typography.displayMedium, Modifier.fillMaxWidth(NAME_FRACTION))
-        SkeletonLine(MaterialTheme.typography.bodySmall, Modifier.fillMaxWidth(NAME_FRACTION / 2))
-    }
+internal fun TitleSkeleton() = Column(Modifier.padding(start = Multiplex.spacing.gutter)) {
+    SkeletonLine(MaterialTheme.typography.headlineMedium, Modifier.fillMaxWidth(NAME_FRACTION))
+    SkeletonLine(MaterialTheme.typography.bodySmall, Modifier.fillMaxWidth(NAME_FRACTION / 2))
 }

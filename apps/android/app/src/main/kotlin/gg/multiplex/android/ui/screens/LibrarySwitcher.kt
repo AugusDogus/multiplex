@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -50,9 +49,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
-import gg.multiplex.android.LocalNetwork
-import gg.multiplex.android.Home
 import gg.multiplex.android.LibrarySource
+import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.PinnedLibraries
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
@@ -70,7 +68,7 @@ private val RowHeight = 48.dp
  * server's. Pins are Plex's own, so pinning here pins in every Plex app.
  */
 @Composable
-internal fun LibrarySwitcher(home: Home, viewModel: AppViewModel, shelves: List<ServerShelf>, current: LibrarySource?, onDismiss: () -> Unit) {
+internal fun LibrarySwitcher(viewModel: AppViewModel, shelves: List<ServerShelf>, current: LibrarySource.OnServer?, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
     val pins by viewModel.pinnedLibraries.collectAsStateWithLifecycle()
     val pinned = LibrarySource.pinned(ServerShelf.libraries(shelves), pins.sources)
@@ -78,7 +76,7 @@ internal fun LibrarySwitcher(home: Home, viewModel: AppViewModel, shelves: List<
     var all by remember { mutableStateOf(pinned.isEmpty()) }
     val spacing = Multiplex.spacing
     val palette = Multiplex.palette
-    val open: (LibrarySource) -> Unit = { source ->
+    val open: (LibrarySource.OnServer) -> Unit = { source ->
         onDismiss()
         nav.openLibrary(source)
     }
@@ -97,14 +95,29 @@ internal fun LibrarySwitcher(home: Home, viewModel: AppViewModel, shelves: List<
                 pinned.forEach { SourceRow(it, it == current, pins, viewModel, open) }
             } else {
                 shelves.forEach { shelf -> Shelf(shelf, current, pins, viewModel, open) }
-                if (downloadedItems(home, viewModel).isNotEmpty() || unfinishedDownloads(home, viewModel).isNotEmpty()) {
-                    ServerHeading(LibrarySource.Downloads.place)
-                    SourceRow(LibrarySource.Downloads, current == LibrarySource.Downloads, pins, viewModel, open)
-                }
             }
         }
         if (!all) {
             FilledTonalButton(onClick = { all = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.gutter, vertical = spacing.half)) { Text("See All Libraries") }
+        }
+    }
+}
+
+/** Which server's Live TV is open, for a viewer who has several. */
+@Composable
+internal fun LiveTvSwitcher(sources: List<LibrarySource.OnServer>, current: LibrarySource.OnServer?, onDismiss: () -> Unit) {
+    val nav = LocalNavigator.current
+    val spacing = Multiplex.spacing
+    MultiplexSheet(onDismiss) {
+        Text(MediaKind.LiveTv.label, Modifier.padding(horizontal = spacing.gutter).padding(bottom = spacing.half).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
+        HorizontalDivider(color = Multiplex.palette.surface4)
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(spacing.half)) {
+            sources.forEach { source ->
+                SourceRow(source.place, glyph(source.kind), source == current, Modifier.fillMaxWidth()) {
+                    onDismiss()
+                    nav.liveTv = source
+                }
+            }
         }
     }
 }
@@ -118,8 +131,9 @@ private fun ServerHeading(name: String, trailing: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun Shelf(shelf: ServerShelf, current: LibrarySource?, pins: PinnedLibraries, viewModel: AppViewModel, onOpen: (LibrarySource) -> Unit) {
-    val libraries = shelf.libraries
+private fun Shelf(shelf: ServerShelf, current: LibrarySource.OnServer?, pins: PinnedLibraries, viewModel: AppViewModel, onOpen: (LibrarySource.OnServer) -> Unit) {
+    // Live TV has its own place.
+    val libraries = shelf.libraries.let { all -> if (all is Remote.Loaded) Remote.Loaded(all.value.filter { it.kind != MediaKind.LiveTv }) else all }
     ServerHeading(shelf.name) {
         when (libraries) {
             Remote.Idle, Remote.Loading -> BusySpinner(Modifier.size(RowGlyph).semantics { contentDescription = "Connecting to ${shelf.name}" })
@@ -146,45 +160,46 @@ private fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = Multiplex.palette.textSecondary, modifier = Modifier.padding(horizontal = Multiplex.spacing.half, vertical = Multiplex.spacing.quarter))
 }
 
-private fun glyph(source: LibrarySource): ImageVector = when (source) {
-    LibrarySource.Downloads -> Icons.Default.DownloadDone
-    is LibrarySource.OnServer -> when (source.kind) {
-        MediaKind.Movies -> Icons.Default.Movie
-        MediaKind.Tv -> Icons.Default.Tv
-        MediaKind.Music -> Icons.Default.MusicNote
-        MediaKind.Photos -> Icons.Default.PhotoLibrary
-        MediaKind.LiveTv -> Icons.Default.LiveTv
-    }
+private fun glyph(kind: MediaKind): ImageVector = when (kind) {
+    MediaKind.Movies -> Icons.Default.Movie
+    MediaKind.Tv -> Icons.Default.Tv
+    MediaKind.Music -> Icons.Default.MusicNote
+    MediaKind.Photos -> Icons.Default.PhotoLibrary
+    MediaKind.LiveTv -> Icons.Default.LiveTv
 }
 
 @Composable
-private fun SourceRow(source: LibrarySource, open: Boolean, pins: PinnedLibraries, viewModel: AppViewModel, onOpen: (LibrarySource) -> Unit) {
-    val palette = Multiplex.palette
-    val spacing = Multiplex.spacing
+private fun SourceRow(source: LibrarySource.OnServer, open: Boolean, pins: PinnedLibraries, viewModel: AppViewModel, onOpen: (LibrarySource.OnServer) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .weight(1f)
-                .heightIn(min = RowHeight)
-                .clip(Multiplex.tileShape)
-                .then(if (open) Modifier.background(palette.surface3) else Modifier)
-                .semantics { selected = open }
-                .clickable(role = Role.Button) { onOpen(source) }
-                .padding(horizontal = spacing.half),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
-        ) {
-            Icon(glyph(source), null, Modifier.size(RowGlyph), tint = palette.textPrimary)
-            Text(source.title, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        val pin = (source as? LibrarySource.OnServer)?.pin
+        SourceRow(source.title, glyph(source.kind), open, Modifier.weight(1f)) { onOpen(source) }
+        val pin = source.pin
         if (pin == null) {
             Box(Modifier.size(RowHeight))
         } else {
             val isPinned = pins.isPinned(pin.identity)
             IconButton(onClick = { viewModel.togglePinnedLibrary(source) }, enabled = !pins.isSaving(pin.identity)) {
-                Icon(if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, if (isPinned) "Unpin ${source.title}" else "Pin ${source.title}", Modifier.size(RowGlyph), tint = palette.textSecondary)
+                Icon(if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, if (isPinned) "Unpin ${source.title}" else "Pin ${source.title}", Modifier.size(RowGlyph), tint = Multiplex.palette.textSecondary)
             }
         }
+    }
+}
+
+@Composable
+private fun SourceRow(name: String, icon: ImageVector, open: Boolean, modifier: Modifier, onOpen: () -> Unit) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Row(
+        modifier
+            .heightIn(min = RowHeight)
+            .clip(Multiplex.tileShape)
+            .then(if (open) Modifier.background(palette.surface3) else Modifier)
+            .semantics { selected = open }
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = spacing.half),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
+    ) {
+        Icon(icon, null, Modifier.size(RowGlyph), tint = palette.textPrimary)
+        Text(name, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

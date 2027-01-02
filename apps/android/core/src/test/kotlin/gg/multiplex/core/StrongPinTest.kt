@@ -48,7 +48,7 @@ class StrongPinTest {
         return PlexAuth(context, PlexHttp(OkHttpClient.Builder().addInterceptor(network).build(), context.identity), clock = { now })
     }
 
-    private fun wait(auth: PlexAuth = auth()) = runBlocking { auth.waitForStrongToken(pin, intervalMs = 1, checkNow = Channel()) { closed } }
+    private fun wait(auth: PlexAuth = auth()) = runBlocking { auth.waitForStrongToken(pin, intervalMs = 1, checkNow = Channel(), isBack = { closed }) { true } }
 
     @Test
     fun `the page's address carries the app and the code, and never an address to return to`() {
@@ -105,7 +105,7 @@ class StrongPinTest {
     fun `being told to check asks Plex at once`() = runBlocking {
         answers = listOf(PENDING, LINKED)
         val checks = Channel<Unit>(Channel.CONFLATED)
-        val token = async { auth().waitForStrongToken(pin, intervalMs = Long.MAX_VALUE, checkNow = checks) { false } }
+        val token = async { auth().waitForStrongToken(pin, intervalMs = Long.MAX_VALUE, checkNow = checks, isBack = { false }) { true } }
         while (sent.isEmpty()) delay(1)
         checks.send(Unit)
         assertEquals(PlexResult.ok("token"), token.await())

@@ -1,6 +1,5 @@
 package gg.multiplex.android.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -61,10 +60,10 @@ import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
 import gg.multiplex.android.ui.screens.ErrorScreen
 import gg.multiplex.android.ui.screens.LocalPhotoOrigin
-import gg.multiplex.android.ui.screens.OfflineLibrary
 import gg.multiplex.android.ui.screens.ProfileSheet
 import gg.multiplex.android.ui.screens.ReachScreen
 import gg.multiplex.android.ui.screens.SignInScreen
+import gg.multiplex.android.ui.screens.SignOutSheet
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.reach.Reaching
 
@@ -151,7 +150,6 @@ private fun Screens(viewModel: AppViewModel) {
         is Phase.SignIn -> SignInScreen(
             p.step,
             onStart = viewModel::startLink,
-            onOpenPage = viewModel::openSignInPage,
             onReturn = viewModel::signInReturned,
             onCancel = viewModel::cancelLink,
         )
@@ -188,37 +186,39 @@ internal fun PictureScope(viewModel: AppViewModel, content: @Composable () -> Un
 private fun ReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiting: Navigator) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
-    var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     var choosing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     var switching by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
+    var leaving by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     val loaded by viewModel.profiles.collectAsStateWithLifecycle()
     val profiles = (loaded as? Remote.Loaded)?.value.orEmpty()
-    val offline = browsing && copies.isNotEmpty()
+    val hasCard = reaching.state.hasCard
+    // The card gives way to the one place that needs no server, and is back behind it.
+    val offline = waiting.destination == Destination.Downloads && copies.isNotEmpty()
     // Without its card and its profiles, as after a restart, there is no list to hold anything for.
-    val isSwitching = switching && reaching.state.hasCard && profiles.size > 1
-    HoldReaching(viewModel, offline || choosing || isSwitching)
+    val isSwitching = switching && hasCard && profiles.size > 1
+    val playback by viewModel.engine.status.collectAsStateWithLifecycle()
+    HoldReaching(viewModel, (offline && (hasCard || playback is PlaybackStatus.Active)) || choosing || isSwitching || (leaving && hasCard))
     val chrome = LocalBottomChrome.current
     DisposableEffect(offline) {
         chrome.saysUnreachable = !offline
         onDispose { chrome.saysUnreachable = false }
     }
-    if (!offline) {
-        if (!reaching.state.hasCard) return WaitingShell(viewModel, waiting, reaching.state.connecting, reaching.state.server, reaching.profile)
+    if (hasCard && !offline) {
+        // It has no player, for what was begun in Downloads.
+        LaunchedEffect(Unit) { viewModel.stopPlayback() }
         ReachScreen(
             viewModel,
             reaching.state,
             choosing,
             { choosing = it },
             onProfiles = { switching = true }.takeIf { reaching.state.canSwitchProfile(profiles.size) },
-            onOffline = { browsing = true }.takeIf { copies.isNotEmpty() },
+            onOffline = waiting::openDownloads.takeIf { copies.isNotEmpty() },
+            onSignOut = { leaving = true },
         )
         if (isSwitching) ProfileSheet(reaching.offlineProfile, viewModel, profiles) { switching = false }
+        if (leaving) SignOutSheet(reaching.offlineProfile, viewModel) { leaving = false }
         return
     }
-    val back = { viewModel.stopPlayback(); browsing = false }
-    BackHandler(onBack = back)
-    OfflineLibrary(viewModel, copies, back) {
-        MiniPlayerSlot(viewModel, onOpenMusic = viewModel::stopPlayback)
-    }
-    PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() }, onMinimize = viewModel::stopPlayback, onLeaveRoom = viewModel::leaveRoom)
+    WaitingShell(viewModel, waiting, reaching.state.connecting, reaching.state.server, reaching.profile, copies)
+    if (offline) PlayerSlot(viewModel, together = null, onClose = { viewModel.stopPlayback() }, onMinimize = viewModel::stopPlayback, onLeaveRoom = viewModel::leaveRoom)
 }

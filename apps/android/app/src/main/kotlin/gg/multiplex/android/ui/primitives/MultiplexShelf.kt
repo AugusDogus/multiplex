@@ -67,11 +67,11 @@ fun <T> MultiplexShelf(
 ) {
     if (items.isEmpty()) return
     val spacing = Multiplex.spacing
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+    Column(modifier) {
         Column(
             modifier = Modifier
                 .then(if (onHeaderClick != null) Modifier.clickable(onClick = onHeaderClick) else Modifier)
-                .padding(horizontal = spacing.gutter),
+                .padding(horizontal = spacing.gutter, vertical = spacing.quarter),
             verticalArrangement = Arrangement.spacedBy(spacing.quarter / 2),
         ) {
             Row(
@@ -80,7 +80,7 @@ fun <T> MultiplexShelf(
             ) {
                 Text(
                     title,
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     color = Multiplex.palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

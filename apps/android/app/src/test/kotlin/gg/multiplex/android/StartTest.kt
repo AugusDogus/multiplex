@@ -10,16 +10,27 @@ import gg.multiplex.android.playback.PlaybackService
 import gg.multiplex.android.ui.Destination
 import gg.multiplex.android.ui.Navigator
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PlexAuth
+import gg.multiplex.core.discover.WatchlistItem
+import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexHttp
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,12 +40,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
-import java.net.URI
 
 /** The app's own start, with a network on which nothing answers. */
 @RunWith(RobolectricTestRunner::class)
@@ -124,15 +129,91 @@ class StartTest {
     fun whatWasOpenedWhileWaitingStaysOpenOnceTheServerAnswers() {
         val model = start { saveIdentity("test-token") }
         val waiting = Navigator(model)
-        waiting.select(Destination.Search)
+        waiting.select(Destination.Downloads)
+        waiting.openSearch()
         waiting.words.setTextAndPlaceCursorAtEnd("silo")
-        waiting.push(Page.Settings)
+        waiting.drawer = Drawer.Playback
         val nav = Navigator(model, Destination.Library)
         nav.takeOver(waiting)
-        assertEquals(Triple(Destination.Search, Page.Settings, "silo"), Triple(nav.destination, nav.page, nav.words.text.toString()))
+        assertEquals(Triple(Destination.Downloads, Page.Search, "silo"), Triple(nav.destination, nav.page, nav.words.text.toString()))
+        assertEquals(Drawer.Playback, nav.drawer)
         assertEquals("the next wait begins on Home", Triple(Destination.Home, null, ""), Triple(waiting.destination, waiting.page, waiting.words.text.toString()))
         nav.takeOver(waiting)
-        assertEquals("nothing was opened this time", Destination.Search, nav.destination)
+        assertEquals("nothing was opened this time", Destination.Downloads, nav.destination)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aWayThatIsNotOnTheBarLeadsBackToWhereItBegan() {
+        val model = start { saveIdentity("test-token") }
+        val nav = Navigator(model)
+        nav.select(Destination.Library)
+        nav.push(Page.Watchlist)
+        assertNull("the Watchlist belongs to no place", nav.place)
+        nav.openDownloads()
+        assertEquals(Triple(Destination.Downloads, Destination.Downloads, null), Triple(nav.destination, nav.place, nav.page))
+        nav.back()
+        assertEquals(Destination.Library to Page.Watchlist, nav.destination to nav.page)
+        nav.back()
+        assertEquals(Destination.Library to null, nav.destination to nav.page)
+        nav.back()
+        assertEquals(Destination.Home, nav.destination)
+        assertFalse(nav.canGoBack)
+
+        nav.openDownloads()
+        nav.select(Destination.Library)
+        nav.back()
+        assertEquals("the bar starts over", Destination.Home, nav.destination)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun searchOpensEmptyAndAsksForTheKeyboardOnce() {
+        val model = start { saveIdentity("test-token") }
+        val nav = Navigator(model)
+        nav.openSearch()
+        assertTrue(nav.wantsToType)
+        nav.wantsToType = false
+        nav.words.setTextAndPlaceCursorAtEnd("silo")
+        nav.push(Page.Watchlist)
+        nav.back()
+        assertEquals("coming back to it keeps the words and no keyboard", "silo" to false, nav.words.text.toString() to nav.wantsToType)
+        nav.back()
+        nav.openSearch()
+        assertEquals("", nav.words.text.toString())
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun liveTvIsOnTheBarFromTheStartForAProfileThatHadIt() {
+        AppPreferences(app, Endpoints.Live).liveTv = setOf(LiveTvServer("robin", "den"))
+        val model = start { saveIdentity("test-token", "robin") }
+        assertTrue("before any server answered", model.hasLiveTv.value)
+        model.viewModelScope.cancel()
+        val later = start { saveIdentity("test-token", "sam") }
+        assertFalse("another profile has none", later.hasLiveTv.value)
+        later.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aServerWithoutLiveTvAnyMoreIsForgottenAndOneThatIsSilentIsNot() {
+        fun shelf(id: String, libraries: Remote<List<LibrarySource.OnServer>>) = ServerShelf(id, id, libraries)
+        fun live(id: String) = Remote.Loaded(LibrarySource.of(VerifiedServer(id, id, "https://$id", "t", local = true, relay = false), emptyList(), hasLiveTv = true))
+        val known = setOf(LiveTvServer("robin", "den"), LiveTvServer("sam", "den"))
+        assertEquals("silent", known, LiveTvServer.after(known, "robin", listOf(shelf("den", Remote.Loading))))
+        assertEquals(setOf(LiveTvServer("sam", "den")), LiveTvServer.after(known, "robin", listOf(shelf("den", Remote.Loaded(emptyList())))))
+        assertEquals(setOf(LiveTvServer("sam", "den"), LiveTvServer("robin", "cabin")), LiveTvServer.after(known, "robin", listOf(shelf("cabin", live("cabin")))))
+    }
+
+    @Test
+    fun aWatchlistTitleKeepsThePictureItWasFirstDrawnWith() {
+        val model = start { saveIdentity("test-token") }
+        val owned = MediaItem("7", "/library/metadata/7", "movie", "Ronin", thumb = "/library/metadata/7/thumb/1")
+        val late = WatchlistItem("a", "movie", "Ronin", thumb = "https://pictures.example/a.jpg")
+        val known = late.copy(ratingKey = "b")
+        assertEquals(late.thumb, model.watchlistPicture(late, owned = null))
+        assertEquals("found in a library afterwards", late.thumb, model.watchlistPicture(late, owned))
+        assertEquals("known from the first frame", owned.thumb, model.watchlistPicture(known, owned))
         model.viewModelScope.cancel()
     }
 

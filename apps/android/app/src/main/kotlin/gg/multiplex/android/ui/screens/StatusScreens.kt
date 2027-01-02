@@ -40,7 +40,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -99,37 +102,38 @@ private fun LogoCard(content: @Composable ColumnScope.() -> Unit) {
 
 private val CardWidth = 420.dp
 
-internal const val FINISH_SIGN_IN = "Finish signing in on Plex"
-internal const val OPEN_SIGN_IN = "Open Plex sign-in"
+internal const val SIGN_IN = "Sign in with Plex"
 internal const val WAITING_FOR_SIGN_IN = "Waiting for Plex sign-in"
 
-/** Client-direct sign-in on Plex's own page. Against the emulator the user types the short code instead. */
+/**
+ * Client-direct sign-in on Plex's own page. The card stays as it is from the first press to the end:
+ * only its button turns into a spinner, and back for a viewer who returns without having signed in.
+ * Against the emulator the user types the short code instead.
+ */
 @Composable
-fun SignInScreen(step: SignInStep, onStart: () -> Unit, onOpenPage: (String) -> Unit, onReturn: () -> Unit, onCancel: () -> Unit) = LogoCard {
+fun SignInScreen(step: SignInStep, onStart: () -> Unit, onReturn: () -> Unit, onCancel: () -> Unit) = LogoCard {
     val palette = Multiplex.palette
+    // Whoever closed the page, or came back from it, may be signed in already.
+    var wasAway by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { wasAway = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (wasAway) onReturn()
+        wasAway = false
+    }
     Text("Welcome to Multiplex", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary, textAlign = TextAlign.Center)
     when (step) {
-        SignInStep.Idle, SignInStep.Requesting -> {
-            val requesting = step == SignInStep.Requesting
+        SignInStep.Idle, SignInStep.Requesting, is SignInStep.Browser -> {
+            val busy = step == SignInStep.Requesting || (step as? SignInStep.Browser)?.isOpen == true
+            val colors = MaterialTheme.colorScheme
             Text("Sign in with your Plex account to continue", style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
-            Button(onClick = onStart, Modifier.fillMaxWidth(), enabled = !requesting) {
+            Button(onClick = onStart, Modifier.fillMaxWidth(), enabled = !busy, colors = ButtonDefaults.buttonColors(disabledContainerColor = colors.primary, disabledContentColor = colors.onPrimary)) {
                 Box(contentAlignment = Alignment.Center) {
                     // The hidden label keeps the button's size while the spinner stands in for it.
-                    Text("Sign in with Plex", Modifier.alpha(if (requesting) 0f else 1f))
-                    if (requesting) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = "Connecting to Plex" })
+                    Text(SIGN_IN, Modifier.alpha(if (busy) 0f else 1f))
+                    if (busy) BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = WAITING_FOR_SIGN_IN })
                 }
             }
             LegalLines(Modifier.padding(top = Multiplex.spacing.gutter))
-        }
-        is SignInStep.Browser -> {
-            // Whoever closed the page, or came back from it, may be signed in already.
-            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { onReturn() }
-            Text(FINISH_SIGN_IN, style = MaterialTheme.typography.bodyLarge, color = palette.textSecondary, textAlign = TextAlign.Center)
-            Button(onClick = { onOpenPage(step.page) }, Modifier.fillMaxWidth()) { Text(OPEN_SIGN_IN) }
-            TextButton(onClick = onCancel, colors = ButtonDefaults.textButtonColors(contentColor = palette.textSecondary)) { Text("Cancel") }
-            CompositionLocalProvider(LocalContentColor provides palette.textSecondary) {
-                BusySpinner(Modifier.size(ButtonDefaults.IconSize).semantics { contentDescription = WAITING_FOR_SIGN_IN })
-            }
         }
         is SignInStep.Code -> {
             val context = LocalContext.current
@@ -184,7 +188,7 @@ internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = LogoCard {
  * profiles when there is another.
  */
 @Composable
-internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onProfiles: (() -> Unit)?, onOffline: (() -> Unit)?) {
+internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onProfiles: (() -> Unit)?, onOffline: (() -> Unit)?, onSignOut: () -> Unit) {
     if (choosing) {
         ServerChoices(viewModel, state) { onChoosing(false) }
         return
@@ -208,7 +212,7 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
         if (onOffline != null) FilledTonalButton(onClick = onOffline, wide) { Text(OPEN_DOWNLOADS) }
         if (state.hasServers) OutlinedButton(onClick = { onChoosing(true) }, wide) { Text("Choose Server") }
         if (onProfiles != null) OutlinedButton(onClick = onProfiles, wide) { Text(SWITCH_PROFILE) }
-        TextButton(onClick = viewModel::signOut, wide) { Text("Sign Out") }
+        TextButton(onClick = onSignOut, wide) { Text(SIGN_OUT) }
     }
 }
 

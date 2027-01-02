@@ -36,6 +36,7 @@ import gg.multiplex.core.media.Library
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaInfo
+import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Part
@@ -177,8 +178,8 @@ sealed interface SignInStep {
     data object Requesting : SignInStep
     data class Code(val code: String, val linkUrl: String) : SignInStep
 
-    /** Plex's own sign-in [page] is open in the browser, or was. */
-    data class Browser(val page: String) : SignInStep
+    /** Plex's own sign-in [page] is waited for. It no longer [isOpen] once the viewer is back from it, as far as the app can tell. */
+    data class Browser(val page: String, val isOpen: Boolean = true) : SignInStep
 }
 
 sealed interface Phase {
@@ -382,6 +383,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _watchlist = MutableStateFlow<Remote<Watchlist>>(Remote.Idle)
     val watchlist: StateFlow<Remote<Watchlist>> = _watchlist.asStateFlow()
     private var watchlistJob: Job? = null
+    private val watchlistPictures = mutableMapOf<String, String?>()
 
     /** Playlists by server; the current server's load with its libraries, others once asked for. */
     private val _playlists = MutableStateFlow<Map<String, Remote<List<Playlist>>>>(emptyMap())
@@ -391,6 +393,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _shelves = MutableStateFlow<List<ServerShelf>>(emptyList())
     val shelves: StateFlow<List<ServerShelf>> = _shelves.asStateFlow()
     private var unreachable: List<UnreachableServer> = emptyList()
+
+    /** The profiles that have Live TV, or had it when their servers were asked last. */
+    private val liveTvProfiles = MutableStateFlow(graph.preferences.liveTv.map { it.profile }.toSet())
 
     private val homeLoader = HomeLoader(graph.library, graph.sidebarPins)
     private val opener = AccountOpener(graph.auth, graph.discovery, homeLoader)
@@ -714,10 +719,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         browserSignIn?.pageClosed()
     }
 
-    fun openSignInPage(page: String) {
-        _signInPages.trySend(SignInPage.Open(page))
-    }
-
     /** Stores a plex.tv token and connects with it. Also the debug-build `mpx_debug_token` entry point. */
     fun signInWithToken(token: String) {
         browserSignIn?.stop()
@@ -765,6 +766,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _pinnedLibraries.value = PinnedLibraries.None
         watchlistJob?.cancel()
         _watchlist.value = Remote.Idle
+        watchlistPictures.clear()
         _playlists.value = emptyMap()
         _shelves.value = emptyList()
         unreachable = emptyList()
@@ -1058,6 +1060,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryWatchlist() {
+        session?.let(::loadWatchlist)
+    }
+
+    /** The picture of [entry] as long as its account is open: that of its [owned] title if it is known by then, and never another one later. */
+    fun watchlistPicture(entry: WatchlistItem, owned: MediaItem?): String? = watchlistPictures.getOrPut(entry.ratingKey) { owned?.let(MediaFacts::poster) ?: entry.thumb }
+
     /** Finds which Watchlist titles the current server has, so their tiles open them. Home is already on screen. */
     private suspend fun findWatchlistTitles(guids: Set<String>) {
         val h = home ?: return
@@ -1203,6 +1212,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // Libraries on every server
 
+    /** Whether a server of the profile has Live TV, which is known from the last time before any answers. Once it was there it stays until the app starts again, so that the bar holds still. */
+    val hasLiveTv: StateFlow<Boolean> = combine(_phase, liveTvProfiles) { _, profiles -> graph.credentials.profileUuid in profiles }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, graph.credentials.profileUuid in liveTvProfiles.value)
+
+    private fun noteLiveTv() {
+        val profile = home?.session?.user?.uuid ?: return
+        val known = LiveTvServer.after(graph.preferences.liveTv, profile, _shelves.value)
+        graph.preferences.liveTv = known
+        liveTvProfiles.update { it + known.map(LiveTvServer::profile) }
+    }
+
     /** Lists each server's libraries for the switcher. The current server's are already here; the others load beside Home. */
     private fun loadShelves() {
         val h = home ?: return
@@ -1211,12 +1231,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _shelves.value = listOf(ServerShelf(h.server.machineIdentifier, h.server.name, Remote.Loaded(current))) +
             others.map { other -> ServerShelf(other.machineIdentifier, other.name, _shelves.value.firstOrNull { it.id == other.machineIdentifier }?.libraries as? Remote.Loaded ?: Remote.Loading) } +
             unreachable.map { ServerShelf.failed(it.resource.clientIdentifier, it.resource.name, it.error) }
+        noteLiveTv()
         others.forEach { server -> accountLoads.launch { loadShelf(server) } }
         unreachable.filter { it.late }.forEach { retryShelf(it.resource.clientIdentifier) }
     }
 
     private fun setShelf(shelf: ServerShelf) {
         _shelves.value = _shelves.value.map { if (it.id == shelf.id) shelf else it }
+        noteLiveTv()
     }
 
     private suspend fun loadShelf(server: VerifiedServer) {

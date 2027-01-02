@@ -5,11 +5,12 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,9 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -59,10 +59,9 @@ import gg.multiplex.android.LibraryBrowser
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.LibraryTab
 import gg.multiplex.android.Remote
-import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.ui.LibraryTitle
-import gg.multiplex.android.ui.LocalNavigator
-import gg.multiplex.android.ui.LocalTitleScroll
+import gg.multiplex.android.ui.Navigator
+import gg.multiplex.android.ui.PlaceBar
 import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.TitleSkeleton
@@ -72,15 +71,13 @@ import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.StayAtStart
-import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
-import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.tokens.MultiplexTokens
@@ -92,35 +89,19 @@ fun sectionPlaylists(kind: MediaKind, playlists: Remote<List<Playlist>>): Remote
     return if (playlists is Remote.Loaded) Remote.Loaded(playlists.value.filter { it.type == type }) else playlists
 }
 
-/** The open library: Live TV's guide, this device's downloads, or one Plex library on its current tab. */
+/** One Plex library on its current tab. */
 @Composable
-internal fun LibraryScreen(source: LibrarySource?, home: Home, viewModel: AppViewModel) {
-    when (source) {
-        null -> {
-            val shelves by viewModel.shelves.collectAsStateWithLifecycle()
-            if (shelves.any { it.libraries is Remote.Loading }) Shelves("Loading libraries") else Message("No libraries on ${home.server.name} yet.")
-        }
-        LibrarySource.Downloads -> DownloadsGrid(home, viewModel)
-        is LibrarySource.OnServer -> ServerScope(viewModel, source.server) {
-            if (source.kind == MediaKind.LiveTv) LiveTvScreen(viewModel) else SectionScreen(source, viewModel)
-        }
-    }
+internal fun LibraryScreen(source: LibrarySource.OnServer?, home: Home, viewModel: AppViewModel) {
+    if (source != null) return ServerScope(viewModel, source.server) { SectionScreen(source, viewModel) }
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    if (shelves.any { it.libraries is Remote.Loading }) Shelves("Loading libraries") else Message("No libraries on ${home.server.name} yet.")
 }
 
-/** The library's name, which opens the switcher, over its tabs. Without a [source] yet it has the shape of both. */
+/** The library's name, which opens the switcher, beside the tools and over its tabs. Without a [source] yet it has the shape of both. */
 @Composable
-internal fun LibraryBar(source: LibrarySource?, viewModel: AppViewModel, onSwitch: () -> Unit) {
-    val title = LocalTitleScroll.current
-    val named = Modifier.onSizeChanged { title.height = it.height }.graphicsLayer { alpha = 1f + title.shift() / title.height.coerceAtLeast(1) }
-    Column(Modifier.fillMaxWidth()) {
-        if (source == null) {
-            TitleSkeleton(named)
-            TabsSkeleton()
-        } else {
-            LibraryTitle(source, onSwitch, named)
-            if (source is LibrarySource.OnServer && source.kind != MediaKind.LiveTv) SectionTabs(source, viewModel) else Spacer(Modifier.height(Multiplex.spacing.half))
-        }
-    }
+internal fun LibraryBar(nav: Navigator, user: PlexUser?, source: LibrarySource.OnServer?, viewModel: AppViewModel) = Column(Modifier.fillMaxWidth()) {
+    PlaceBar(nav, user) { if (source == null) TitleSkeleton() else LibraryTitle(source.title, source.place, "library", onClick = { nav.switcherOpen = true }) }
+    if (source == null) TabsSkeleton() else SectionTabs(source, viewModel)
 }
 
 @Composable
@@ -134,6 +115,12 @@ private val TabHeight = 48.dp
 
 /** The line under the open tab. */
 private val TabLine = 3.dp
+
+/** How tall the ground of a pressed tab is, which leaves air to the line under the open one. */
+private val TabGround = 32.dp
+
+/** Half of the air between the grounds of two tabs. */
+private val TabGap = 3.dp
 
 /** How far the words of a tab are from the next one's, on either side. */
 private val tabMargin: Dp @Composable get() = Multiplex.spacing.half
@@ -162,11 +149,18 @@ internal fun LibraryTabs(selected: LibraryTab, onSelect: (LibraryTab) -> Unit) {
     ) {
         LibraryTab.entries.forEach { tab ->
             val open = tab == selected
+            val press = remember { MutableInteractionSource() }
+            val margin = with(LocalDensity.current) { tabMargin.toPx() }
+            // All of it takes the finger, and only the ground inside shows it.
             Box(
-                Modifier.clip(Multiplex.tileShape).selectable(open, role = Role.Tab, onClick = { onSelect(tab) }).heightIn(min = TabHeight)
-                    .padding(horizontal = tabMargin).onPlaced { places[tab] = Offset(it.positionInParent().x, it.size.width.toFloat()) },
+                Modifier.selectable(open, press, indication = null, role = Role.Tab, onClick = { onSelect(tab) }).heightIn(min = TabHeight)
+                    .onPlaced { places[tab] = Offset(it.positionInParent().x + margin, it.size.width - margin * 2) },
                 contentAlignment = Alignment.Center,
-            ) { Text(tab.label, style = MaterialTheme.typography.titleSmall, color = if (open) palette.textPrimary else palette.textTertiary, maxLines = 1) }
+            ) {
+                Box(Modifier.padding(horizontal = TabGap).clip(Multiplex.tileShape).indication(press, ripple()).heightIn(min = TabGround).padding(horizontal = tabMargin - TabGap), contentAlignment = Alignment.Center) {
+                    Text(tab.label, style = MaterialTheme.typography.titleSmall, color = if (open) palette.textPrimary else palette.textTertiary, maxLines = 1)
+                }
+            }
         }
     }
 }
@@ -238,11 +232,9 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
 @Composable
 private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> Unit, viewModel: AppViewModel, asItem: (T) -> MediaItem) {
     val width = gridTileWidth()
-    val tiles = gridSkeletonTiles()
-    val skeleton = @Composable { PosterGrid(isWaiting = true) { items(tiles) { TileSkeleton(width) } } }
     when (remote) {
-        Remote.Idle, Remote.Loading -> skeleton()
-        is Remote.Failed -> Message(remote.error, onRetry, skeleton)
+        Remote.Idle, Remote.Loading -> PosterSkeletons()
+        is Remote.Failed -> Message(remote.error, onRetry) { PosterSkeletons() }
         is Remote.Loaded -> if (remote.value.isEmpty()) {
             Message(empty)
         } else {
@@ -294,42 +286,5 @@ private fun CategoryTile(category: LibraryCategory, onClick: () -> Unit) {
         MultiplexArtwork(url, aspect, contentDescription = null, modifier = Modifier.matchParentSize())
         Box(Modifier.matchParentSize().background(scrim.canvas.copy(alpha = CATEGORY_SCRIM)))
         Text(category.title, style = MaterialTheme.typography.titleLarge, color = scrim.textPrimary, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = Multiplex.spacing.half))
-    }
-}
-
-/** A finished download: the server it came from, and what its file takes on this device. */
-internal data class LocalCopy(val server: VerifiedServer, val item: MediaItem, val bytes: Long) {
-    /** What stands under its title: the year, or the episode, and the size. */
-    val lines: List<String> get() = linesWith(item, MediaReport.fileSize(bytes))
-}
-
-/** This profile's finished downloads from every connected server. */
-@Composable
-internal fun downloadedItems(home: Home, viewModel: AppViewModel): List<LocalCopy> {
-    val states by viewModel.downloads.collectAsStateWithLifecycle()
-    return remember(states, home.servers) {
-        DownloadManager.completed(states, home.session.user.uuid).mapNotNull { copy ->
-            home.servers.firstOrNull { it.machineIdentifier == copy.record.key.serverMachineId }?.let { LocalCopy(it, copy.item, copy.file.length()) }
-        }
-    }
-}
-
-/** What is on its way, then the finished downloads; they play from the copy on this device. */
-@Composable
-private fun DownloadsGrid(home: Home, viewModel: AppViewModel) {
-    val nav = LocalNavigator.current
-    val width = gridTileWidth()
-    val copies = downloadedItems(home, viewModel)
-    val unfinished = unfinishedDownloads(home, viewModel)
-    if (copies.isEmpty() && unfinished.isEmpty()) return Message("Nothing downloaded yet. Choose Download in a movie or episode's menu to keep it on this device.")
-    PosterGrid(first = unfinished.firstOrNull()?.let { (ticket, _) -> "unfinished/${ticket.key}" } ?: copies.firstOrNull()?.let { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) {
-        items(unfinished, key = { (ticket, _) -> "unfinished/${ticket.key}" }) { (ticket, state) ->
-            ServerScope(viewModel, home.servers.firstOrNull { it.machineIdentifier == ticket.key.serverMachineId } ?: storedServer(ticket.record)) {
-                UnfinishedDownload(ticket, state, width, onResume = { viewModel.retryDownload(ticket) }, onCancel = { viewModel.cancelDownload(ticket.key) })
-            }
-        }
-        items(copies, key = { "${it.server.machineIdentifier}/${it.item.ratingKey}" }) { copy ->
-            ServerScope(viewModel, copy.server) { ItemTile(copy.item, viewModel, width = width, lines = copy.lines, onClick = { nav.play(copy.server, copy.item) }) }
-        }
     }
 }

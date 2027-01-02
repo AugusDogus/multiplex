@@ -79,7 +79,7 @@ private fun Titled(title: String?, content: @Composable () -> Unit) {
 
 @Composable
 private fun ContentsHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.headlineMedium, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() })
+    Text(title, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter).semantics { heading() })
 }
 
 /** The summary, on phones. */
@@ -147,7 +147,7 @@ private fun ContentsSkeleton(item: MediaItem) {
     val label = "Loading ${item.title}"
     if (item.type == "show") ShelvesSkeleton(label) else Column(verticalArrangement = Arrangement.spacedBy(spacing.half)) {
         // A collection and a playlist say how much they hold at the top of the page.
-        if (item.type != "collection" && item.type != "playlist") SkeletonLine(MaterialTheme.typography.headlineMedium, Modifier.padding(horizontal = spacing.gutter).width(posterWidth()))
+        if (item.type != "collection" && item.type != "playlist") SkeletonLine(MaterialTheme.typography.titleLarge, Modifier.padding(horizontal = spacing.gutter).width(posterWidth()))
         ContentsRows(item, label)
     }
 }

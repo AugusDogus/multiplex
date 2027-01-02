@@ -1,5 +1,8 @@
 package gg.multiplex.android
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,17 +15,24 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
@@ -31,20 +41,26 @@ import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.PageReach
 import gg.multiplex.android.ui.PageReachScope
+import gg.multiplex.android.ui.TitleScroll
 import gg.multiplex.android.ui.UpNextCard
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexShelf
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.pastEdge
+import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.screens.AccountDrawer
+import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
+import gg.multiplex.android.ui.screens.NoDownloads
 import gg.multiplex.android.ui.screens.PersonRow
 import gg.multiplex.android.ui.screens.PosterGrid
 import gg.multiplex.android.ui.screens.RecentSearches
 import gg.multiplex.android.ui.screens.RoomPanel
+import gg.multiplex.android.ui.screens.SIGN_OUT_GOES
 import gg.multiplex.android.ui.screens.SignInScreen
+import gg.multiplex.android.ui.screens.SignOutQuestion
 import gg.multiplex.android.ui.screens.SongControls
 import gg.multiplex.android.ui.screens.SongPlayer
 import gg.multiplex.android.ui.screens.hubShelves
@@ -59,6 +75,7 @@ import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.PersonHit
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.playback.MediaTrack
+import gg.multiplex.core.playback.PlaybackSetting
 import gg.multiplex.core.reach.ReachWhy
 import gg.multiplex.core.reach.Reaching
 import gg.multiplex.core.reach.Unreached
@@ -74,6 +91,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Real phone composables, laid out with what servers really send. */
 @RunWith(RobolectricTestRunner::class)
@@ -213,14 +231,24 @@ class PhoneScreensTest {
     }
 
     @Test
-    fun `while Plex's page is open, the phone offers it again and a way out, and no code`() {
+    fun `signing in, the card keeps its words and its height, and only the button waits`() {
+        var step by mutableStateOf<SignInStep>(SignInStep.Idle)
         val pressed = mutableListOf<String>()
-        compose.setContent { MultiplexTheme { SignInScreen(SignInStep.Browser("page"), {}, { pressed += it }, { pressed += "back" }, { pressed += "cancel" }) } }
-        compose.onNodeWithText("Finish signing in on Plex").assertExists()
-        compose.onNodeWithContentDescription("Waiting for Plex sign-in").assertExists()
-        compose.onNodeWithText("Open Plex sign-in").performClick()
-        compose.onNodeWithText("Cancel").performClick()
-        assertEquals("being back in front asks Plex first", listOf("back", "page", "cancel"), pressed)
+        compose.setContent { MultiplexTheme { SignInScreen(step, { pressed += "start" }, { pressed += "back" }, { pressed += "cancel" }) } }
+        fun button() = compose.onNode(hasClickAction() and hasAnyDescendant(hasText("Sign in with Plex")), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        fun terms() = compose.onNodeWithText("Multiplex is not affiliated with or endorsed by Plex.").getUnclippedBoundsInRoot()
+        val before = button() to terms()
+        compose.onNodeWithText("Sign in with Plex").performClick()
+        for (waits in listOf(SignInStep.Requesting, SignInStep.Browser("page"))) {
+            step = waits
+            compose.onNodeWithText("Sign in with your Plex account to continue").assertExists()
+            compose.onNodeWithContentDescription("Waiting for Plex sign-in", useUnmergedTree = true).assertExists()
+            assertEquals("$waits", before, button() to terms())
+        }
+        step = SignInStep.Browser("page", isOpen = false)
+        compose.onAllNodesWithContentDescription("Waiting for Plex sign-in", useUnmergedTree = true).assertCountEquals(0)
+        compose.onNodeWithText("Sign in with Plex").performClick()
+        assertEquals("nobody came back, as nobody left", listOf("start", "start"), pressed)
     }
 
     @Test
@@ -285,10 +313,10 @@ class PhoneScreensTest {
 
     @Test
     fun `the account drawer has a row for profiles and servers only when there are more of them`() {
-        val pressed = mutableListOf<String>()
+        val opened = mutableListOf<Drawer>()
         var profiles by mutableIntStateOf(1)
         var server by mutableStateOf<String?>(null)
-        compose.setContent { MultiplexTheme { AccountDrawer(robin, profiles, server, { pressed += "profiles" }, { pressed += "servers" }, { pressed += "settings" }, { pressed += "out" }) } }
+        compose.setContent { MultiplexTheme { AccountDrawer(robin, profiles, server) { opened += it } } }
         compose.onNodeWithText("Lifetime Plex Pass").assertExists()
         compose.onNodeWithText("robin@example.invalid").assertDoesNotExist()
         compose.onNodeWithText("Switch Profile").assertDoesNotExist()
@@ -299,7 +327,89 @@ class PhoneScreensTest {
         compose.onNodeWithText("Den").performClick()
         compose.onNodeWithText("Settings").performClick()
         compose.onNodeWithText("Sign Out").performClick()
-        assertEquals(listOf("profiles", "servers", "settings", "out"), pressed)
+        assertEquals(listOf(Drawer.Profiles, Drawer.Servers, Drawer.Settings, Drawer.SignOut), opened)
+    }
+
+    @Test
+    fun `everything the drawer opens leads back to the drawer`() {
+        val all = listOf(Drawer.Profiles, Drawer.Servers, Drawer.Settings, Drawer.Playback, Drawer.Choices(PlaybackSetting.entries.first()), Drawer.About, Drawer.SignOut)
+        all.forEach { opened -> assertEquals("$opened", Drawer.Account, generateSequence<Drawer>(opened) { it.up }.last()) }
+    }
+
+    @Test
+    fun `signing out asks first, and says what goes and what stays`() {
+        val pressed = mutableListOf<String>()
+        var downloads by mutableIntStateOf(3)
+        compose.setContent { MultiplexTheme { SignOutQuestion(downloads, { pressed += "back" }, { pressed += "out" }) } }
+        compose.onNodeWithText(SIGN_OUT_GOES).assertExists()
+        compose.onNodeWithText("Your 3 downloads. They are hidden until you sign back in.").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals("nothing happens before it is confirmed", listOf("back"), pressed)
+        compose.onNodeWithText("Sign Out").performClick()
+        assertEquals(listOf("back", "out"), pressed)
+        downloads = 0
+        compose.onAllNodesWithText("download", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp")
+    fun `a poster is as wide in a shelf as in a grid, and the shelf shows the edge of a fourth on a small phone`() = posters()
+
+    @Test
+    @Config(qualifiers = "w448dp-h997dp")
+    fun `a poster is as wide in a shelf as in a grid, and the shelf shows the edge of a fourth on a large phone`() = posters()
+
+    private fun posters() {
+        compose.setContent {
+            MultiplexTheme {
+                Column {
+                    Box(Modifier.height(300.dp)) { PosterGrid { items(films, key = { "grid ${it.ratingKey}" }) { Text("Grid ${it.ratingKey}", Modifier.fillMaxWidth()) } } }
+                    MultiplexShelf("Shelf", films, key = { it.ratingKey }) { Text("Shelf ${it.ratingKey}", Modifier.width(posterWidth())) }
+                }
+            }
+        }
+        for (film in 1..3) assertEquals("film $film", leftOf("Grid $film"), leftOf("Shelf $film"), 1f)
+        val screen = compose.onRoot().getUnclippedBoundsInRoot().right.value
+        assertEquals("the fourth begins a little before the edge", screen - 10f, leftOf("Shelf 4"), 4f)
+    }
+
+    @Test
+    fun `a place's name goes up with the page, and is back as soon as the page is scrolled up`() {
+        val title = TitleScroll().apply { height = 100 }
+        var page = 0
+        title.page = { page }
+        fun scroll(by: Int) {
+            page += by
+            title.onPostScroll(Offset(0f, -by.toFloat()), Offset.Zero, NestedScrollSource.UserInput)
+        }
+        scroll(40)
+        assertEquals(-40f, title.shift())
+        scroll(900)
+        assertEquals(-100f, title.shift())
+        scroll(-30)
+        assertEquals("far down the page", -70f, title.shift())
+        scroll(-100)
+        assertEquals(0f, title.shift())
+        scroll(500)
+        page = 0
+        assertEquals("a page at its top leaves no gap", 0f, title.shift())
+    }
+
+    @Test
+    fun `a library tab takes the finger at full height, and its ground touches neither its neighbour nor the line`() {
+        compose.setContent { MultiplexTheme { LibraryTabs(LibraryTab.Library) {} } }
+        val tabs = listOf("Recommended", "Library", "Collections").map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        tabs.forEach { assertTrue("$it", (it.bottom - it.top).value >= 48f) }
+        val words = listOf("Recommended", "Library", "Collections").map { compose.onNodeWithText(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
+        // The ground reaches past the words by less than half of what is between them.
+        assertTrue(words.zipWithNext().all { (one, next) -> (next.left - one.right).value >= 15f })
+    }
+
+    @Test
+    fun `without a download the page says how to get one`() {
+        compose.setContent { MultiplexTheme { NoDownloads() } }
+        compose.onNodeWithText("No Downloads").assertExists()
+        compose.onNodeWithText("choose Download", substring = true).assertExists()
     }
 
     @Test

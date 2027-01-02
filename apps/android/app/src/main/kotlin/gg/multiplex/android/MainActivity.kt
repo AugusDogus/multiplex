@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
                         signInPage.launch(page.intent(this@MainActivity))
                     } catch (_: ActivityNotFoundException) {
                         viewModel.notify(NO_BROWSER)
+                        viewModel.signInPageClosed()
                     }
                     SignInPage.Close -> if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) SignInPage.close(this@MainActivity)
                 }

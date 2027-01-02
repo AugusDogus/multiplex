@@ -208,7 +208,7 @@ private val AvatarSize = 28.dp
 private val AvatarOverlap = 8.dp
 private val AvatarRing = 1.5.dp
 
-/** `Together`, or `In room` in the sync color for the room this device is in. */
+/** `In room` in the sync color for the room this device is in. The others have only the glyph, beside their menu. */
 @Composable
 private fun RoomBadge(joined: Boolean) {
     val palette = Multiplex.palette
@@ -224,7 +224,7 @@ private fun RoomBadge(joined: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Default.Groups, contentDescription = null, tint = content, modifier = Modifier.size(BadgeIconSize))
-        Text(if (joined) "In room" else "Together", style = MaterialTheme.typography.labelSmall, color = content, maxLines = 1, softWrap = false)
+        if (joined) Text("In room", style = MaterialTheme.typography.labelSmall, color = content, maxLines = 1, softWrap = false)
     }
 }
 

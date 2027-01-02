@@ -3,18 +3,17 @@ package gg.multiplex.android
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import gg.multiplex.android.ui.Destination
-import gg.multiplex.android.ui.NavItemCount
 import gg.multiplex.android.ui.itemAt
-import gg.multiplex.android.ui.settledOn
 import gg.multiplex.android.ui.selectorBounds
+import gg.multiplex.android.ui.settledOn
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FloatingNavBarTest {
     private val row = Size(400f, 56f)
-    private val tabs = NavItemCount
+    private val places = Destination.places(withLiveTv = true)
+    private val tabs = places.size
 
     private fun bounds(position: Float, rtl: Boolean = false, press: Float = 0f, speed: Float = 0f): Rect =
         selectorBounds(row, tabs, position, rtl, press, speed, swell = 2f, stretch = 8f, squash = 2f)
@@ -42,10 +41,10 @@ class FloatingNavBarTest {
     }
 
     @Test
-    fun `a scrub selects the nearest destination, and You is a button, never a destination`() {
-        assertEquals(listOf(Destination.Home, Destination.Home, Destination.Library, Destination.Search), listOf(-0.2f, 0.4f, 0.6f, 2.3f).map(::settledOn))
-        assertNull(settledOn(2.6f))
-        assertNull(settledOn(3.4f))
+    fun `a scrub selects the nearest place, past the ends too, with and without Live TV`() {
+        val all = listOf(Destination.Home, Destination.Home, Destination.Library, Destination.LiveTv, Destination.Downloads, Destination.Downloads)
+        assertEquals(all, listOf(-0.2f, 0.4f, 0.6f, 2.3f, 2.6f, 3.4f).map { settledOn(it, places) })
+        assertEquals(Destination.Downloads, settledOn(2.3f, Destination.places(withLiveTv = false)))
     }
 
     @Test
