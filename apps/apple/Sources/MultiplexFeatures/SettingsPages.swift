@@ -13,39 +13,49 @@ enum AppVersion {
 }
 
 #if os(iOS)
-/// Settings in a sheet of their own, whose pages open inside it.
-struct SettingsSheet<Page: View>: View {
-    @ViewBuilder let page: () -> Page
-    @Environment(\.multiplexTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
+/// The settings, a page each.
+enum SettingsPlace: Hashable {
+    case all, playback, about
+    case choices(PlaybackSetting)
+
+    var title: String {
+        switch self {
+        case .all: AppleScreenCopy.settings
+        case .playback: AppleScreenCopy.playback
+        case .about: AppleScreenCopy.about
+        case let .choices(setting): setting.rawValue
+        }
+    }
+}
+
+/// One page of the settings, in the drawer they are opened from.
+struct SettingsPlaceView: View {
+    let place: SettingsPlace
+    let open: (SettingsPlace) -> Void
+    let back: () -> Void
 
     var body: some View {
-        NavigationStack {
-            page().toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+        switch place {
+        case .all: SettingsView(open: open)
+        case .playback: PlaybackSettingsView(open: open)
+        case .about: AboutView()
+        case let .choices(setting): PlaybackChoicesView(setting: setting, back: back)
         }
-        .tint(theme.palette.textPrimary.color)
-        // Not the height of the drawer it takes over from.
-        .presentationSizing(.form)
-        .presentationBackground(theme.palette.canvas.color)
-        .presentationDragIndicator(.visible)
     }
 }
 
 /// How the app plays, what it is, and the pages Plex itself has for the account.
-struct SettingsView: View {
+private struct SettingsView: View {
+    let open: (SettingsPlace) -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         SettingsPage(note: nil) {
             SettingsCard {
-                NavigationLink { PlaybackSettingsView() } label: { SettingRow(title: AppleScreenCopy.playback, symbol: "chevron.right") }
+                Button { open(.playback) } label: { SettingRow(title: AppleScreenCopy.playback, symbol: "chevron.right") }
                 SettingDivider()
-                NavigationLink { AboutView() } label: { SettingRow(title: AppleScreenCopy.about, symbol: "chevron.right") }
+                Button { open(.about) } label: { SettingRow(title: AppleScreenCopy.about, symbol: "chevron.right") }
             }
             .multiplexPressStyle()
             VStack(alignment: .leading, spacing: theme.gap / 2) {
@@ -70,7 +80,6 @@ struct SettingsView: View {
                 .multiplexPressStyle()
             }
         }
-        .navigationTitle(AppleScreenCopy.settings)
     }
 
     private func link(_ title: String, _ detail: String?, _ url: URL) -> some View {
@@ -81,6 +90,7 @@ struct SettingsView: View {
 
 /// What every video starts with.
 private struct PlaybackSettingsView: View {
+    let open: (SettingsPlace) -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -89,9 +99,7 @@ private struct PlaybackSettingsView: View {
         SettingsPage(note: PlaybackSetting.note) {
             SettingsCard {
                 ForEach(PlaybackSetting.allCases) { setting in
-                    NavigationLink {
-                        PlaybackChoicesView(setting: setting)
-                    } label: {
+                    Button { open(.choices(setting)) } label: {
                         SettingRow(title: setting.rawValue, detail: setting.value(in: player.defaults), symbol: "chevron.right")
                     }
                     .multiplexPressStyle()
@@ -104,16 +112,15 @@ private struct PlaybackSettingsView: View {
                 .padding(theme.gap * 0.8)
             }
         }
-        .navigationTitle(AppleScreenCopy.playback)
     }
 }
 
 /// What one of them can be set to.
 private struct PlaybackChoicesView: View {
     let setting: PlaybackSetting
+    let back: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let choices = setting.choices(from: app.player.defaults)
@@ -122,7 +129,7 @@ private struct PlaybackChoicesView: View {
                 ForEach(choices) { choice in
                     Button {
                         app.player.defaults = choice.result
-                        dismiss()
+                        back()
                     } label: {
                         HStack {
                             Text(choice.label).font(theme.font(.caption))
@@ -139,7 +146,6 @@ private struct PlaybackChoicesView: View {
                 }
             }
         }
-        .navigationTitle(setting.rawValue)
     }
 }
 
@@ -169,7 +175,6 @@ private struct AboutView: View {
                 link("Plex's Privacy Policy", "plex.tv", PlexAccountPage.privacy)
             }
         }
-        .navigationTitle(AppleScreenCopy.about)
     }
 
     @ViewBuilder private func link(_ title: String, _ detail: String, _ url: URL?) -> some View {
@@ -231,35 +236,23 @@ struct SettingDivider: View {
 
 /// Rows that belong together.
 struct SettingsCard<Content: View>: View {
-    /// What sets it off from the ground it is on.
-    var fill: Color?
     @ViewBuilder let content: () -> Content
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content() }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(fill ?? theme.palette.surface2.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+            .background(theme.palette.surface3.color, in: RoundedRectangle(cornerRadius: theme.sheetRadius))
     }
 }
 
-/// A page of cards, with `note` under them. An iPad keeps the rows short enough to read across.
+/// Cards, with `note` under them.
 private struct SettingsPage<Content: View>: View {
     let note: String?
     @ViewBuilder let content: () -> Content
     @Environment(\.multiplexTheme) private var theme
 
-    private static var maxWidth: CGFloat { 640 }
-
     var body: some View {
-        ScrollView { rows }
-        .contentMargins(.vertical, theme.gap / 2, for: .scrollContent)
-        .navigationBarTitleDisplayMode(.inline)
-        // The system's own behind a page that is opened from another has the color of the cards.
-        .containerBackground(theme.palette.canvas.color, for: .navigation)
-    }
-
-    private var rows: some View {
         VStack(alignment: .leading, spacing: theme.gap) {
             content()
             if let note {
@@ -269,9 +262,6 @@ private struct SettingsPage<Content: View>: View {
                     .padding(.horizontal, theme.gap * 0.8)
             }
         }
-        .frame(maxWidth: Self.maxWidth)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, theme.edgeInset)
     }
 }
 #else

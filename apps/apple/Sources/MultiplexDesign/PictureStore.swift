@@ -28,6 +28,10 @@ public final class PictureStore: Sendable {
         var onFailure: (@Sendable (URL) -> Void)?
         /// Goes up when everything is forgotten.
         var life = 0
+        /// Until when pictures on the device are drawn along with the page they are on.
+        var drawsAtOnceUntil: ContinuousClock.Instant?
+        /// Those fetched before they are scrolled to, by name.
+        var ahead: [String: Task<Outcome, Never>] = [:]
     }
 
     /// `NSCache` may be used from any thread.
@@ -94,10 +98,60 @@ public final class PictureStore: Sendable {
     /// What can be drawn at once.
     func held(_ name: String) -> UIImage? { memory.pictures.object(forKey: name as NSString) }
 
+    /// For a start: the first page comes with its pictures, and not before them.
+    public func drawAtOnce(for time: Duration) { servers.withLock { $0.drawsAtOnceUntil = ContinuousClock.now + time } }
+
+    public func drawn(_ url: URL, pixels: CGSize) -> UIImage? { drawn(name(of: url, pixels: pixels), pixels: pixels) }
+
+    /// What can be drawn at once, which during a start is also what the device has.
+    func drawn(_ name: String, pixels: CGSize) -> UIImage? {
+        if let held = held(name) { return held }
+        guard servers.withLock({ $0.drawsAtOnceUntil.map { $0 > ContinuousClock.now } ?? false }), let data = files.readNow(name) else { return nil }
+        return Self.draw(data, pixels).map { hold($0, name) }
+    }
+
+    /// Fetches pictures before they are scrolled to, a few at a time, in the size their addresses say.
+    public func fetchAhead(_ urls: [URL]) async {
+        await withTaskGroup(of: Void.self) { group in
+            var left = urls.filter { url in url.pictureSize.map { held(name(of: url, pixels: $0)) == nil } ?? false }[...]
+            var underWay = 0
+            while underWay > 0 || !left.isEmpty, !Task.isCancelled {
+                if underWay < Self.ahead, let url = left.popFirst() {
+                    underWay += 1
+                    group.addTask { await self.fetchAhead(url) }
+                } else {
+                    await group.next()
+                    underWay -= 1
+                }
+            }
+        }
+    }
+
+    private static let ahead = 3
+
+    private func fetchAhead(_ url: URL) async {
+        guard let pixels = url.pictureSize else { return }
+        let name = name(of: url, pixels: pixels)
+        let task: Task<Outcome, Never>? = servers.withLock { servers in
+            guard servers.ahead[name] == nil else { return nil }
+            let task = Task(priority: .utility) { await self.load(url, pixels: pixels, name: name) }
+            servers.ahead[name] = task
+            return task
+        }
+        guard let task else { return }
+        _ = await task.value
+        servers.withLock { $0.ahead[name] = nil }
+    }
+
     /// - Parameter pixels: How large it is shown. It is made that large and no larger.
     public func picture(_ url: URL, pixels: CGSize) async -> Outcome {
         let name = name(of: url, pixels: pixels)
         if let held = held(name) { return .picture(held) }
+        if let ahead = servers.withLock({ $0.ahead[name] }), case let .picture(image) = await ahead.value { return .picture(image) }
+        return await load(url, pixels: pixels, name: name)
+    }
+
+    private func load(_ url: URL, pixels: CGSize, name: String) async -> Outcome {
         if let data = await files.read(name), let image = await Self.decode(data, pixels) { return .picture(hold(image, name)) }
         guard !Task.isCancelled else { return .failed }
         let (isAway, life) = servers.withLock { ($0.away == Self.origin(url), $0.life) }
@@ -127,7 +181,9 @@ public final class PictureStore: Sendable {
 
     /// Draws the picture ahead, away from the main thread, just large enough to fill `pixels`.
     @concurrent
-    private static func decode(_ data: Data, _ pixels: CGSize) async -> UIImage? {
+    private static func decode(_ data: Data, _ pixels: CGSize) async -> UIImage? { draw(data, pixels) }
+
+    private static func draw(_ data: Data, _ pixels: CGSize) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let about = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = about[kCGImagePropertyPixelWidth] as? CGFloat, let height = about[kCGImagePropertyPixelHeight] as? CGFloat,
@@ -157,6 +213,8 @@ public struct Picture<Shown: View, Placeholder: View>: View {
     private let shownAs: (UIImage) -> Shown
     private let placeholder: () -> Placeholder
     @State private var loaded: Loaded?
+    /// Whose picture is known not to come, for now or ever.
+    @State private var missing: String?
     @Environment(\.pictureRound) private var round
 
     private struct Loaded {
@@ -190,9 +248,10 @@ public struct Picture<Shown: View, Placeholder: View>: View {
     public var body: some View {
         let name = url.map { PictureStore.shared.name(of: $0, pixels: pixels) }
         ZStack {
-            if let name, let image = loaded?.name == name ? loaded?.image : PictureStore.shared.held(name) {
+            if let name, let image = loaded?.name == name ? loaded?.image : PictureStore.shared.drawn(name, pixels: pixels) {
                 shownAs(image)
-            } else {
+            } else if name == nil || missing == name {
+                // Not while it is only on its way: that would be one picture turning into another.
                 placeholder()
             }
         }
@@ -210,8 +269,10 @@ public struct Picture<Shown: View, Placeholder: View>: View {
                 return
             case let .stand(image):
                 if !Task.isCancelled { loaded = Loaded(name: name, image: image, isStandIn: true) }
-            case .missing: return
-            case .failed: if Task.isCancelled { return }
+            case .missing: return missing = name
+            case .failed:
+                if Task.isCancelled { return }
+                missing = name
             }
         }
     }

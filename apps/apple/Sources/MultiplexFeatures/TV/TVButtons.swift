@@ -170,10 +170,11 @@ struct TVItemActions: View {
                     Task { await app.toggleWatchlist(item) }
                 }
             }
-            Menu { MediaItemMenu(app: app, item: item, onOwnPage: true) } label: {
-                Label("More", systemImage: "ellipsis")
+            let menu = MediaItemMenu(app: app, item: item, place: .ownPage)
+            if !menu.isEmpty {
+                Menu { menu } label: { Label("More", systemImage: "ellipsis") }
+                    .accessibilityLabel("More actions")
             }
-            .accessibilityLabel("More actions")
         }
         .buttonStyle(TVActionStyle())
         .focusSection()

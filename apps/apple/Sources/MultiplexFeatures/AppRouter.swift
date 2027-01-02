@@ -104,6 +104,12 @@ enum AppRoute: Hashable, Sendable {
     #if os(tvOS)
     /// A library opened from All Libraries.
     case library(LibraryRef)
+    #else
+    case watchlist
+    /// What a library of the current server has in one category.
+    case category(LibrarySection, LibraryCategory)
+    case downloads
+    case liveTV
     #endif
 }
 
@@ -124,7 +130,6 @@ enum AppSheet: Hashable, Identifiable, Sendable {
     /// The account's servers, to open another.
     case switchServer
     #else
-    case settings
     /// The song that plays, large, and what follows it.
     case queue
     #endif
@@ -163,6 +168,17 @@ public final class AppRouter {
         case .library: library.append(route)
         case .search: search.append(route)
         }
+    }
+
+    /// Opens a place that belongs to no tab over where the viewer is, unless they are there.
+    func show(_ place: AppRoute) {
+        sheet = nil
+        let last = switch tab {
+        case .home, .you: home.last
+        case .library: library.last
+        case .search: search.last
+        }
+        if last != place { push(place) }
     }
 
     /// The app model made `ref` the current library: shows it.

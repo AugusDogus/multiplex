@@ -32,13 +32,11 @@ public struct MultiplexRootView<Ready: View>: View {
                     #endif
             case .restoring:
                 Color.clear
-            case .signedOut, .signingIn(page: nil):
+            case .signedOut, .signingIn:
                 SignInView(isBusy: app.phase != .signedOut)
                     // At the bottom of the screen, clear of the card.
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottom) { NoticeBanner() }
-            case let .signingIn(page?):
-                FinishSignInView(page: page)
             case let .reaching(state):
                 ReachView(state: state)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -61,11 +59,13 @@ public struct MultiplexRootView<Ready: View>: View {
     }
 }
 
+/// The card that is there until somebody is signed in. Only its button changes while Plex's page is being asked for or
+/// open; a press then opens that page again.
 struct SignInView: View {
-    /// The press waits for Plex to answer.
     var isBusy = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         SignInCard {
@@ -79,7 +79,7 @@ struct SignInView: View {
                     .foregroundStyle(theme.palette.textSecondary.color)
             }
             .multilineTextAlignment(.center)
-            Button { app.beginSignIn() } label: {
+            Button(action: press) {
                 Text(AppleScreenCopy.signInButton)
                     #if os(iOS)
                     .frame(maxWidth: .infinity)
@@ -89,10 +89,9 @@ struct SignInView: View {
                     #endif
                     // The hidden label keeps the button's size while the spinner stands in for it.
                     .opacity(isBusy ? 0 : 1)
-                    .overlay { if isBusy { ProgressView().accessibilityLabel(AppleScreenCopy.signInRequesting) } }
+                    .overlay { if isBusy { ProgressView().tint(theme.palette.onAccent.color).accessibilityLabel(waiting) } }
             }
             .multiplexButton(prominent: true)
-            .disabled(isBusy)
             #if os(iOS)
             VStack(spacing: theme.gap / 4) {
                 Text("By signing in, you agree to [Plex's Terms of Service](\(PlexAccountPage.terms.absoluteString)) and [Plex's Privacy Policy](\(PlexAccountPage.privacy.absoluteString)).")
@@ -103,6 +102,45 @@ struct SignInView: View {
             .tint(theme.palette.textPrimary.color)
             .multilineTextAlignment(.center)
             #endif
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { app.signInReturned() }
+        }
+    }
+
+    private var waiting: String {
+        if case .signingIn(page: _?) = app.phase { AppleScreenCopy.signInWaiting } else { AppleScreenCopy.signInRequesting }
+    }
+
+    private func press() {
+        switch app.phase {
+        #if os(iOS)
+        case let .signingIn(page?): app.openSignInPage(page)
+        #endif
+        case .signingIn: break
+        default: app.beginSignIn()
+        }
+    }
+}
+
+extension View {
+    /// Asks before signing out, and says what that takes along.
+    func asksToSignOut(_ isAsking: Binding<Bool>) -> some View { modifier(SignOutQuestion(isAsking: isAsking)) }
+}
+
+private struct SignOutQuestion: ViewModifier {
+    @Binding var isAsking: Bool
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content.alert(AppleScreenCopy.signOutQuestion, isPresented: $isAsking) {
+            Button(AppleScreenCopy.signOut, role: .destructive) {
+                app.router.sheet = nil
+                app.signOut()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(AppleScreenCopy.signOutDetail(user: app.signedIn?.user.title))
         }
     }
 }
@@ -126,38 +164,6 @@ struct SignInCard<Content: View>: View {
         .background(theme.palette.surface1.color, in: shape)
         .overlay { shape.strokeBorder(theme.hairlineColor, lineWidth: CGFloat(theme.capabilities.minStrokePx)) }
         .padding(theme.edgeInset)
-    }
-}
-
-/// Under Plex's sign-in page, and what an app that was stopped with the page open comes back to.
-struct FinishSignInView: View {
-    let page: URL
-    @Environment(AppModel.self) private var app
-    @Environment(\.multiplexTheme) private var theme
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        SignInCard {
-            Text(AppleScreenCopy.finishSignIn)
-                .font(theme.font(.title))
-                .foregroundStyle(theme.palette.textPrimary.color)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-            ProgressView()
-                .accessibilityLabel(AppleScreenCopy.signInWaiting)
-            #if os(iOS)
-            Button { app.openSignInPage(page) } label: {
-                Text(AppleScreenCopy.openSignIn)
-                    .frame(maxWidth: .infinity)
-            }
-            .multiplexButton(prominent: true)
-            #endif
-            Button("Cancel", role: .cancel) { app.cancelSignIn() }
-                .multiplexButton()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { app.signInReturned() }
-        }
     }
 }
 
@@ -207,6 +213,7 @@ struct LinkCodeView: View {
 struct FailureView: View {
     let problem: Problem
     @State private var showsDetails = false
+    @State private var isSigningOut = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -221,11 +228,12 @@ struct FailureView: View {
             HStack(spacing: theme.gap) {
                 Button("Try Again") { Task { await app.start() } }
                 if problem.details != nil { DetailsButton(isOpen: $showsDetails) }
-                Button("Sign Out", role: .destructive) { app.signOut() }
+                Button(AppleScreenCopy.signOut, role: .destructive) { isSigningOut = true }
             }
             .multiplexButton()
             if showsDetails, let details = problem.details { DetailsText(details) }
         }
+        .asksToSignOut($isSigningOut)
         .padding(theme.edgeInset)
     }
 }

@@ -2147,6 +2147,11 @@ public struct SearchHub: Codable, Sendable, Equatable, Identifiable {
         return [".continue", ".inprogress", "home.ondeck"].contains { hubIdentifier.contains($0) }
     }
 
+    /// Whether this lists playlists, which have a place of their own in their library.
+    public var isPlaylists: Bool {
+        type == "playlist" || hubIdentifier?.hasPrefix("home.playlists") == true || !items.isEmpty && items.allSatisfy { $0.type == "playlist" }
+    }
+
     public var id: String { hubIdentifier ?? "\(type ?? "hub"):\(title)" }
 
     public var kind: MediaKind? {

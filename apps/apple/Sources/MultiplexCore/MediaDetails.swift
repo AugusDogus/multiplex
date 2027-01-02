@@ -193,6 +193,37 @@ public struct MediaVersion: Sendable, Hashable, Identifiable {
         public let path: String?
         public let facts: [MediaFact]
         public let streams: [Track]
+
+        /// The tracks of one kind together, which fold into a line each.
+        public var groups: [TrackGroup] {
+            TrackGroup.Kind.allCases.compactMap { kind in
+                let tracks = streams.filter { $0.group == kind }
+                return tracks.isEmpty ? nil : TrackGroup(kind: kind, tracks: tracks)
+            }
+        }
+    }
+
+    public struct TrackGroup: Sendable, Hashable, Identifiable {
+        public enum Kind: String, Sendable, CaseIterable {
+            case video = "Video", audio = "Audio", subtitles = "Subtitles"
+        }
+
+        public let kind: Kind
+        public let tracks: [Track]
+        public var id: Kind { kind }
+        /// A file has one picture, and as many others as somebody put in.
+        public var folds: Bool { kind != .video }
+
+        /// `English, Japanese`, and `34 languages` once naming them fills more than a line.
+        public var summary: String {
+            var languages: [String] = []
+            for language in tracks.compactMap(\.language) where !languages.contains(language) { languages.append(language) }
+            switch languages.count {
+            case 0: return MediaFormat.count(tracks.count, "track") ?? ""
+            case 1, 2: return languages.joined(separator: ", ")
+            default: return "\(languages.count) languages"
+            }
+        }
     }
 
     public struct Track: Sendable, Hashable, Identifiable {
@@ -201,6 +232,8 @@ public struct MediaVersion: Sendable, Hashable, Identifiable {
         public let kind: String
         public let title: String
         public let facts: [MediaFact]
+        let group: TrackGroup.Kind
+        let language: String?
     }
 
     public let id: Int
@@ -239,9 +272,10 @@ extension MediaVersion.Track {
     init?(_ stream: MediaStream) {
         let kind: String
         let facts: [(String, String?)]
+        let group: MediaVersion.TrackGroup.Kind
         switch stream.kind {
         case .video:
-            kind = "Video"
+            (kind, group) = ("Video", .video)
             facts = [
                 ("Codec", stream.codec.map(MediaFormat.codec)),
                 ("Resolution", MediaFormat.dimensions(stream.width, stream.height)),
@@ -251,7 +285,7 @@ extension MediaVersion.Track {
                 ("Bitrate", MediaFormat.bitrate(kbps: stream.bitrate)),
             ]
         case .audio:
-            kind = "Audio"
+            (kind, group) = ("Audio", .audio)
             facts = [
                 ("Codec", stream.codec.map(MediaFormat.codec)),
                 ("Channels", stream.audioChannelLayout ?? stream.channels.map(String.init)),
@@ -261,7 +295,7 @@ extension MediaVersion.Track {
                 ("Default", stream.isDefault ? "Yes" : nil),
             ]
         case .subtitle:
-            kind = "Subtitle"
+            (kind, group) = ("Subtitle", .subtitles)
             facts = [
                 ("Codec", stream.codec.map(MediaFormat.codec)),
                 ("Language", stream.language),
@@ -272,7 +306,7 @@ extension MediaVersion.Track {
         case .other:
             return nil
         }
-        self.init(id: stream.id, kind: kind, title: stream.label, facts: MediaFact.list(facts))
+        self.init(id: stream.id, kind: kind, title: stream.label, facts: MediaFact.list(facts), group: group, language: stream.language)
     }
 }
 

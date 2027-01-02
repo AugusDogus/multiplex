@@ -82,6 +82,8 @@ private final class Tries {
         await settle()
     }
 
+    func progressed() { link?.progressed() }
+
     func hold(_ on: Bool) async {
         link?.hold(on)
         await settle()
@@ -115,6 +117,17 @@ struct ReconnectTests {
         #expect(tries.ends == ["opened Haus"])
         await tries.advance(600)
         #expect(tries.count == 7 && !tries.state.slow)
+    }
+
+    @Test func partOfAnAnswerIsNoSilence() async {
+        let tries = await Tries()
+        await tries.advance(5)
+        tries.progressed()
+        await tries.advance(5)
+        #expect(!tries.state.slow)
+        await tries.advance(1)
+        #expect(tries.state.slow)
+        tries.end(from: 0)
     }
 
     @Test func aFirstTryWithoutAnAnswerIsCalledSlowAfterSixSeconds() async {

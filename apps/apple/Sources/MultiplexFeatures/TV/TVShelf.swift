@@ -309,7 +309,7 @@ struct TVItemTile: View {
             if let item, item.isWatched, item.tracksWatchedState { TVWatchedMark() }
         }
         .contextMenu {
-            if let item, MediaItemMenu.applies(to: item), source == nil || source == app.server {
+            if let item, source == nil || source == app.server {
                 MediaItemMenu(app: app, item: item)
             }
         }

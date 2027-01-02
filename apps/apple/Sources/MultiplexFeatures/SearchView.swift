@@ -167,9 +167,7 @@ struct SearchView: View {
                                 .padding(.horizontal, theme.edgeInset)
                                 .accessibilityAddTraits(.isHeader)
                             CategoryGrid(categories: library.categories.value?.toBrowse(), look: .foot, columns: columns, expected: Self.tiles) { category in
-                                guard let server = app.server else { return }
-                                library.open(category)
-                                app.openLibrary(.section(server: server.machineIdentifier, key: library.section.key))
+                                app.router.push(.category(library.section, category))
                             }
                         }
                         .padding(.bottom, theme.gap / 2)

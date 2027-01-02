@@ -43,6 +43,9 @@ struct PersonPage: View {
             }
             .padding(.vertical, theme.gap)
         }
+        .refreshable {
+            if let next = await app.appearances(of: person).value { found = .loaded(next) }
+        }
         .navigationTitle("Cast & Crew")
         .navigationBarTitleDisplayMode(.inline)
         // Watched marks may have changed on a page opened from here. What is on screen stays meanwhile.

@@ -20,6 +20,9 @@ public actor FileCache {
         return data
     }
 
+    /// Reads on the caller's own thread, for the few files that the first picture on screen waits for.
+    public nonisolated func readNow(_ name: String) -> Data? { try? Data(contentsOf: folder.appendingPathComponent(name, isDirectory: false)) }
+
     /// Keeps `data`, unless it is too large to share the space with anything else.
     /// - Parameter isWanted: Asked last of all, so that nothing is kept that was wiped in the meantime.
     public func write(_ data: Data, as name: String, isWanted: @Sendable () -> Bool = { true }) {

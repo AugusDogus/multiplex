@@ -10,6 +10,7 @@ struct ReachView: View {
     private enum Choice { case server, profile }
     @State private var choosing: Choice?
     @State private var offlineDownloadsVisible = false
+    @State private var isSigningOut = false
     #if os(tvOS)
     private enum Stop: Hashable { case tryAgain, choice(Choice) }
     @FocusState private var focus: Stop?
@@ -44,7 +45,8 @@ struct ReachView: View {
         // Nothing is left to choose.
         .onChange(of: state.offersServers) { _, offers in if !offers, choosing == .server { choosing = nil } }
         // Nothing may move away under someone choosing a server or a profile, or using a download.
-        .onChange(of: choosing != nil || offlineDownloadsVisible, initial: true) { _, isBusy in app.holdReaching(isBusy) }
+        .asksToSignOut($isSigningOut)
+        .onChange(of: choosing != nil || offlineDownloadsVisible || isSigningOut, initial: true) { _, isBusy in app.holdReaching(isBusy) }
         .fullScreenCover(isPresented: $offlineDownloadsVisible) {
             OfflineDownloadsCover(dismiss: { offlineDownloadsVisible = false })
                 .environment(app)
@@ -148,7 +150,7 @@ struct ReachView: View {
             Button { offlineDownloadsVisible = true } label: { ReachLabel(ReachCopy.offlineDownloads) }
                 .multiplexButton()
         }
-        Button(role: .destructive) { app.signOut() } label: { ReachLabel(ReachCopy.signOut) }
+        Button(role: .destructive) { isSigningOut = true } label: { ReachLabel(ReachCopy.signOut) }
             .multiplexButton()
     }
 }
@@ -234,7 +236,7 @@ private struct ProfileChoices: View {
             .foregroundStyle(theme.palette.textPrimary.color)
             .accessibilityAddTraits(.isHeader)
         #if os(iOS)
-        SettingsCard(fill: theme.palette.surface3.color) { HomeProfileRows { pinTarget = $0 } }
+        SettingsCard { HomeProfileRows { pinTarget = $0 } }
         back
         #else
         VStack(spacing: theme.gap * 1.5) {

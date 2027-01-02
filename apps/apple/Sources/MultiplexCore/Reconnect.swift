@@ -55,11 +55,21 @@ public final class Reconnect<Value: Sendable> {
 
     public func start() {
         onChange(state)
+        bePatient()
+        run()
+    }
+
+    /// Part of the answer is here, so whoever is asked is not silent: patience begins anew.
+    public func progressed() {
+        if running != nil, !state.slow, state.failure == nil { bePatient() }
+    }
+
+    private func bePatient() {
+        cancelPatience?()
         cancelPatience = timer.after(ReconnectTiming.patience) { [weak self] in
             guard let self, state.failure == nil else { return }
             change { $0.slow = true }
         }
-        run()
     }
 
     /// Tries now. `restart` also gives up on a try under way, such as one from before the network was back.

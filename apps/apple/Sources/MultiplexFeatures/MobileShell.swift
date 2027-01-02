@@ -30,7 +30,7 @@ public struct MultiplexMobileShell: View {
                 Label {
                     Text("You")
                 } icon: {
-                    if let profileIcon {
+                    if let profileIcon = profileIcon ?? ProfilePhoto.tabIconNow(app.profilePhoto(app.session?.user.thumb)) {
                         Image(uiImage: profileIcon)
                     } else {
                         Image(systemName: "person.crop.circle.fill")
@@ -43,6 +43,8 @@ public struct MultiplexMobileShell: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
+        // One press is enough to type.
+        .tabViewSearchActivation(.searchTabSelection)
         .opensInsteadOfTab(at: 2) { router.select(.you) }
         .keepsStatusBarRoom()
         .task(id: app.session?.user.thumb) {
@@ -79,6 +81,7 @@ public struct MultiplexMobileShell: View {
 /// One tab's pages. Banners and the mini player belong to each page, so the page makes room for
 /// them and pushed pages keep them.
 private struct PageStack<Root: View>: View {
+    @Environment(AppModel.self) private var app
     @Binding var path: [AppRoute]
     /// The root puts the notices under a header of its own.
     var hasOwnHeader = false
@@ -101,6 +104,10 @@ private struct PageStack<Root: View>: View {
         case let .curated(list): CuratedListView(list: list)
         case let .person(person): PersonPage(person: person)
         case .lobby: LobbyView()
+        case .watchlist: WatchlistPage()
+        case let .category(section, category): CategoryPage(section: section, category: category, app: app)
+        case .downloads: DownloadsView()
+        case .liveTV: LiveTVView()
         }
     }
 }

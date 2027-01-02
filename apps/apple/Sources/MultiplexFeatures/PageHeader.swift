@@ -83,8 +83,12 @@ struct PagePoster: View {
 struct ListActions: View {
     let list: PlayList
     let isLoading: Bool
+    /// Songs can be mixed, which the buttons say before the songs are here.
+    var holdsSongs = false
     let title: String
     let link: URL?
+    /// What was pressed before the list was here.
+    @State private var wanted: Wanted?
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -92,16 +96,17 @@ struct ListActions: View {
     var body: some View {
         HStack(spacing: theme.gap / 2) {
             if isLoading || list.first != nil {
-                Button { app.play(list) } label: {
-                    ActionLabel(list.playVerb, "play.fill").frame(maxWidth: CardLayout.isCompact(sizeClass) ? .infinity : nil)
+                Button { press(.play) } label: {
+                    ActionLabel(list.playVerb, "play.fill", isBusy: wanted == .play).frame(maxWidth: CardLayout.isCompact(sizeClass) ? .infinity : nil)
                 }
                 .multiplexButton(prominent: true)
-                .disabled(list.first == nil)
             }
-            if !list.shuffles.isEmpty {
-                Button { app.play(list, shuffled: true) } label: { Image(systemName: "shuffle") }
-                    .multiplexButton(shape: .circle)
-                    .accessibilityLabel("Shuffle")
+            if !list.shuffles.isEmpty || isLoading && holdsSongs {
+                Button { press(.shuffle) } label: {
+                    if wanted == .shuffle { ButtonSpinner() } else { Image(systemName: "shuffle") }
+                }
+                .multiplexButton(shape: .circle)
+                .accessibilityLabel("Shuffle")
             }
             if let link {
                 ShareLink(item: link, subject: Text(title)) { ActionLabel("Share", "square.and.arrow.up") }
@@ -109,6 +114,18 @@ struct ListActions: View {
             }
         }
         .font(theme.font(.caption).weight(.medium))
+        .onChange(of: isLoading) { _, isLoading in
+            if !isLoading, let wanted { start(wanted) }
+        }
+    }
+
+    private enum Wanted { case play, shuffle }
+
+    private func press(_ button: Wanted) { if isLoading, list.first == nil { wanted = button } else { start(button) } }
+
+    private func start(_ button: Wanted) {
+        wanted = nil
+        app.play(list, shuffled: button == .shuffle)
     }
 }
 #endif

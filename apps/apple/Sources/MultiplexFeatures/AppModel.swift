@@ -31,7 +31,6 @@ public final class AppModel {
     /// there is more to say than that, a card takes its place.
     var isWaiting: Bool {
         switch phase {
-        case .restoring: hasSignIn
         case let .reaching(state): !state.hasCard
         default: false
         }
@@ -39,13 +38,10 @@ public final class AppModel {
     /// What a skeleton waits for, for a screen reader.
     var skeletonLabel: String {
         switch phase {
-        case .restoring: remembered.connecting
         case let .reaching(state): state.connecting
         default: watch.away == nil ? "Loading" : "Not here yet"
         }
     }
-    /// Whether a sign-in was saved when the app started.
-    @ObservationIgnored private let hasSignIn: Bool
     public private(set) var session: PlexSession?
     /// Who plex.tv says is signed in, and the servers it lists for them, while none of those has opened.
     private var arriving: PlexSession?
@@ -78,6 +74,8 @@ public final class AppModel {
     /// The account's Plex Discover Watchlist. Loads beside Home and never blocks it; stays
     /// empty when Discover cannot be reached.
     public private(set) var watchlist: [WatchlistItem] = []
+    /// Whether anybody said what is on it.
+    private(set) var isWatchlistKnown = false
     /// The Discover key whose Watchlist change is being saved.
     public private(set) var watchlistChangeInFlight: String?
     /// Changes whenever watched state or progress does, so pages holding their own items reload.
@@ -257,7 +255,6 @@ public final class AppModel {
         #else
         let hasStoredCredential = store.load() != nil
         #endif
-        hasSignIn = hasStoredCredential && startupError == nil
         if hasStoredCredential {
             let savedProfile = UserDefaults.standard.string(forKey: "gg.multiplex.activeProfileUUID:\(endpoints.credentialScope)")
             let savedServer = UserDefaults.standard.string(forKey: Self.selectedServerDefaultsKey)
@@ -373,7 +370,11 @@ public final class AppModel {
         opensDownloads = phase != .ready
         guard phase == .ready else { return }
         uncoverPages()
+        #if os(iOS)
+        router.show(.downloads)
+        #else
         openLibrary(.downloads)
+        #endif
     }
 
     /// Finds the title a link names on its own server, then hands both to `open`.
@@ -460,8 +461,8 @@ public final class AppModel {
 
     // MARK: What was here last time
 
-    /// Opens Home as it was, without waiting for plex.tv or the server, and has both read again behind it.
-    /// Returns whether there was anything to open.
+    /// Opens Home as it was, without waiting for plex.tv or the server, and has both read again behind it. Only
+    /// what Home itself shows is waited for. Returns whether there was anything to open.
     private func openLastTime(token: String) async -> Bool {
         guard phase == .restoring, let kept = accountStore.load(), let last = kept.server,
               kept.user.uuid == UserDefaults.standard.string(forKey: activeProfileDefaultsKey)
@@ -470,7 +471,6 @@ public final class AppModel {
         let home: HomeLoad
         do throws(PlexError) {
             home = try await Self.loadHome(lastTime, last, token: token, keeping: [])
-            await home.settle()
         } catch {
             return false
         }
@@ -481,6 +481,7 @@ public final class AppModel {
         servers = kept.servers
         server = last
         sidebarPins = kept.pins
+        homeUsers = kept.profiles ?? []
         downloads.setScope(profileUUID: kept.user.uuid, serverMachineIdentifier: last.machineIdentifier)
         // Only now: another profile's servers are dropped with the scope.
         downloads.servers = kept.servers
@@ -491,27 +492,38 @@ public final class AppModel {
         usePictures()
         guard let scope = serverScope else { return false }
         homeLoads += 1
-        await apply(home, load: homeLoads, scope: scope, from: .lastTime)
-        if case let .success(items) = await Self.loadWatchlist(lastTime, token: token) {
-            await findWatchlistTitles(for: items, from: .lastTime)
-            watchlist = items
-        }
+        let load = homeLoads
+        await applyRows(home, load: load, scope: scope, from: .lastTime)
         serverLibraries = servers.map { ServerLibraries(server: $0) }
-        for server in servers {
-            guard let catalog = try? await LibraryClient.catalog(lastTime, server) else { continue }
-            setLibraries(.loaded(sections: catalog.sections, hasLiveTV: catalog.hasLiveTV), on: server)
-        }
+        PictureStore.shared.drawAtOnce(for: .seconds(1))
         phase = .ready
         watchServer()
         lookUpAccount(token: token)
-        for server in servers { reloadLibraries(on: server) }
         Task {
+            await applyRest(home, load: load, scope: scope)
+            await openLibrariesOfLastTime()
+            for server in servers { reloadLibraries(on: server) }
+            async let extras: Void = refreshAccountExtras()
             await refresh()
-            await refreshAccountExtras()
+            await extras
         }
         if opensDownloads { showDownloads() }
         Task { await consumePendingDeepLink() }
         return true
+    }
+
+    /// Which libraries each server had, and the Watchlist, for the pages behind Home.
+    private func openLibrariesOfLastTime() async {
+        guard let scope = accountScope else { return }
+        for server in servers {
+            guard let catalog = try? await LibraryClient.catalog(lastTime, server), accountScope == scope else { continue }
+            setLibraries(.loaded(sections: catalog.sections, hasLiveTV: catalog.hasLiveTV), on: server)
+        }
+        guard case let .success(items) = await Self.loadWatchlist(lastTime, token: scope.token), accountScope == scope, !isWatchlistKnown else { return }
+        await findWatchlistTitles(for: items, from: .lastTime)
+        guard accountScope == scope, !isWatchlistKnown else { return }
+        watchlist = items
+        isWatchlistKnown = true
     }
 
     /// Asks plex.tv who is signed in and where the servers are now, until it says so.
@@ -560,7 +572,9 @@ public final class AppModel {
     /// Remembers who is signed in and where, for the next start.
     private func keepAccount() {
         guard let session, let server, reachingAccount?.persist != false, store.load() == session.token else { return }
-        accountStore.save(KeptAccount(user: session.user, servers: servers, current: server.machineIdentifier, pins: sidebarPins))
+        accountStore.save(KeptAccount(
+            user: session.user, servers: servers, current: server.machineIdentifier, pins: sidebarPins, profiles: homeUsers.isEmpty ? nil : homeUsers
+        ))
     }
 
     private func usePictures() {
@@ -595,6 +609,7 @@ public final class AppModel {
         if let browserSignIn { return browserSignIn.start() }
         #endif
         linkTask?.cancel()
+        phase = .signingIn(page: nil)
         linkTask = Task {
             do throws(PlexError) {
                 let pin = try await PlexAuth.createPin(context)
@@ -698,6 +713,7 @@ public final class AppModel {
         friends = []
         watchlistTask?.cancel()
         watchlist = []
+        isWatchlistKnown = false
         clearServerState()
     }
 
@@ -797,18 +813,25 @@ public final class AppModel {
             tries: tries,
             onSignedIn: { session in
                 arriving = session
+                reconnect?.progressed()
                 guard persist else { return }
                 UserDefaults.standard.set(session.user.uuid, forKey: activeProfileDefaultsKey)
                 downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: server)
             },
-            onFound: { foundServers = $0.choices },
+            onFound: {
+                foundServers = $0.choices
+                reconnect?.progressed()
+            },
             load: { session, server, servers async throws(PlexError) in
                 await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: servers)
                 keeper.use(profile: session.user.uuid, servers: servers, token: session.token)
                 let isShown = self.session?.token == token && self.server?.machineIdentifier == server.machineIdentifier
+                let rooms = Task { await room.refreshRooms(of: session) }
                 let home = try await Self.loadHome(context, server, token: session.token, keeping: isShown ? libraries : [])
                 // Home opens complete, and a server that goes quiet here still counts as slow.
                 await home.settle()
+                // They stand above everything else, but Home does not wait long for them.
+                await rooms.wait(atMost: .seconds(2))
                 return home
             }
         )
@@ -841,7 +864,7 @@ public final class AppModel {
         homeLoads += 1
         let load = homeLoads
         Task {
-            await apply(opened.home, load: load, scope: scope)
+            await applyRows(opened.home, load: load, scope: scope)
             // A newer sign-in or profile switch owns the phase now.
             guard accountScope == scope.account, reconnect == nil else { return }
             phase = .ready
@@ -850,6 +873,7 @@ public final class AppModel {
             if opensDownloads { showDownloads() }
             loadServerLibraries()
             refreshWatchlistInBackground()
+            await applyRest(opened.home, load: load, scope: scope)
             await refreshGuide()
             await refreshAccountExtras()
             await consumePendingDeepLink()
@@ -931,7 +955,9 @@ public final class AppModel {
         guard let token = signedIn?.token else { return }
         do throws(PlexError) {
             let users = try await PlexHomeClient.users(context, token: token)
-            if signedIn?.token == token { homeUsers = users }
+            guard signedIn?.token == token, homeUsers != users else { return }
+            homeUsers = users
+            keepAccount()
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
             if signedIn?.token == token { homeUsers = [] }
         } catch {
@@ -1074,6 +1100,11 @@ public final class AppModel {
         }
     }
 
+    /// Opens the page of a title of which only the number is known, as of the show an episode belongs to.
+    func open(ratingKey: String) async {
+        if let item = await metadata(for: ratingKey) { open(item) }
+    }
+
     /// Opens everything somebody search found is in, on the server they were found on.
     func open(_ person: PersonResult) {
         if activate(person.server) { Task { await refresh() } }
@@ -1112,6 +1143,8 @@ public final class AppModel {
 
     private var lastLibrary: LibraryRef? = UserDefaults.standard.data(forKey: AppModel.lastLibraryDefaultsKey)
         .flatMap { try? JSONDecoder().decode(LibraryRef.self, from: $0) }
+        // Until 2027 Downloads was one of the libraries.
+        .flatMap { $0 == .downloads ? nil : $0 }
 
     /// Shows `ref` in the Library tab and remembers it. A library on another server makes that
     /// server current.
@@ -1183,10 +1216,8 @@ public final class AppModel {
         let libraries: [Library]
         let parts: HomeParts
 
-        /// Waits until every part has answered or failed.
-        func settle() async {
-            _ = await (parts.pins.value, parts.playlists.value, parts.hubs.value, parts.continueWatching.value, parts.liveTV.value)
-        }
+        /// Waits until every row of Home has answered or failed.
+        func settle() async { _ = await (parts.hubs.value, parts.continueWatching.value) }
     }
 
     private struct HomeParts: Sendable {
@@ -1212,18 +1243,33 @@ public final class AppModel {
         token: String,
         keeping known: [Library]
     ) async throws(PlexError) -> HomeLoad {
+        // What Home shows is asked for first: a server answers a few requests at a time.
+        let hubs = Task { await loadHomeHubs(context, server) }
+        let continueWatching = Task { await loadContinueWatching(context, server) }
+        let libraries = Task { await loadLibraries(context, server, keeping: known) }
         let parts = HomeParts(
             pins: Task { await loadSidebarPins(context, token: token) },
             playlists: Task { await loadPlaylists(context, server) },
-            hubs: Task { await loadHomeHubs(context, server) },
-            continueWatching: Task { await loadContinueWatching(context, server) },
+            hubs: hubs,
+            continueWatching: continueWatching,
             liveTV: Task { await loadLiveTV(context, server) }
         )
-        do throws(PlexError) {
-            return HomeLoad(libraries: try await LibraryClient.libraries(context, server, keeping: known), parts: parts)
-        } catch {
+        switch await libraries.value {
+        case let .success(libraries):
+            return HomeLoad(libraries: libraries, parts: parts)
+        case let .failure(error):
             parts.cancel()
             throw error
+        }
+    }
+
+    nonisolated private static func loadLibraries(
+        _ context: PlexContext, _ server: VerifiedServer, keeping known: [Library]
+    ) async -> Result<[Library], PlexError> {
+        do throws(PlexError) {
+            return .success(try await LibraryClient.libraries(context, server, keeping: known))
+        } catch {
+            return .failure(error)
         }
     }
 
@@ -1242,18 +1288,21 @@ public final class AppModel {
         await refreshGuide()
     }
 
-    /// Shows `home` part by part. `load` is its number among `homeLoads`.
+    /// Shows `home`. `load` is its number among `homeLoads`.
     private func apply(_ home: HomeLoad, load: Int, scope: ServerScope, from source: Source = .server) async {
-        guard let server, serverScope == scope else { return }
-        libraries = home.libraries
-        Task { await findWatchlistTitles(for: watchlist) }
-        applyLoadedSidebarPins(await home.parts.pins.value, scope: scope.account)
-        applyLoadedPlaylists(await home.parts.playlists.value, scope: scope)
+        await applyRows(home, load: load, scope: scope, from: source)
+        await applyRest(home, load: load, scope: scope)
+    }
+
+    /// The rows of Home, all at once.
+    private func applyRows(_ home: HomeLoad, load: Int, scope: ServerScope, from source: Source = .server) async {
+        guard serverScope == scope else { return }
         let hubs = await home.parts.hubs.value
-        applyLoadedHomeHubs(hubs, scope: scope)
-        // Something newer asked since, perhaps after a watched change this answer may be missing.
         let resuming = await home.parts.continueWatching.value
         guard serverScope == scope else { return }
+        libraries = home.libraries
+        applyLoadedHomeHubs(hubs, scope: scope)
+        // Something newer asked since, perhaps after a watched change this answer may be missing.
         if homeLoads == load {
             applyLoadedContinueWatching(resuming, scope: scope)
         } else {
@@ -1264,6 +1313,14 @@ public final class AppModel {
         case .success where source == .server, .failure(.httpStatus(_, _, 404)): hasHomeAnswered = true
         case .success, .failure: break
         }
+    }
+
+    /// What came with it for other pages.
+    private func applyRest(_ home: HomeLoad, load: Int, scope: ServerScope) async {
+        guard let server, serverScope == scope else { return }
+        Task { await findWatchlistTitles(for: watchlist) }
+        applyLoadedSidebarPins(await home.parts.pins.value, scope: scope.account)
+        applyLoadedPlaylists(await home.parts.playlists.value, scope: scope)
         var liveTV = await home.parts.liveTV.value
         if homeLoads != load { liveTV = await Self.loadLiveTV(context, server) }
         guard serverScope == scope else { return }
@@ -1464,6 +1521,11 @@ public final class AppModel {
 
     /// Reloads the Watchlist without blocking the caller. A failure keeps the last known list
     /// and is only logged: Home never waits on Discover.
+    public func refreshWatchlist() async {
+        refreshWatchlistInBackground()
+        await watchlistTask?.value
+    }
+
     public func refreshWatchlistInBackground() {
         guard let scope = accountScope else { return }
         watchlistTask?.cancel()
@@ -1476,6 +1538,7 @@ public final class AppModel {
                 await self.findWatchlistTitles(for: items)
                 guard !Task.isCancelled, self.accountScope == scope else { return }
                 self.watchlist = items
+                self.isWatchlistKnown = true
             case let .failure(error):
                 Self.log.error("Watchlist unavailable: \(error.description, privacy: .public)")
             }
@@ -1538,7 +1601,7 @@ public final class AppModel {
         await setWatchlisted(!isOnWatchlist(item), entry: entry)
     }
 
-    /// Removes a Watchlist entry shown on Home.
+    /// Removes an entry from the Watchlist's page.
     public func removeFromWatchlist(_ entry: WatchlistItem) async {
         await setWatchlisted(false, entry: entry)
     }
@@ -1751,7 +1814,8 @@ public final class AppModel {
     }
 
     /// What Play starts for `item`: itself, or the next episode of a show or season.
-    func playTarget(for item: MediaItem, from source: Source = .server) async -> NextEpisode.Target? {
+    /// - Parameter known: The seasons of a show, when its page has just read them.
+    func playTarget(for item: MediaItem, seasons known: [MediaItem] = [], from source: Source = .server) async -> NextEpisode.Target? {
         if item.playable != nil { return NextEpisode.Target(episode: item, season: []) }
         let result: Result<NextEpisode.Target?, PlexError> = await fetch(from: source) { ctx, server throws(PlexError) in
             switch item.type {
@@ -1759,7 +1823,7 @@ public final class AppModel {
                 let episodes = try await LibraryClient.children(ctx, server, of: item.ratingKey)
                 return NextEpisode.pick(from: episodes).map { NextEpisode.Target(episode: $0, season: episodes) }
             case "show":
-                let seasons = try await LibraryClient.children(ctx, server, of: item.ratingKey, includeMarkers: false)
+                let seasons = known.isEmpty ? try await LibraryClient.children(ctx, server, of: item.ratingKey, includeMarkers: false) : known
                 return try await NextEpisode.target(inShowSeasons: seasons) { season throws(PlexError) in
                     try await LibraryClient.children(ctx, server, of: season.ratingKey)
                 }
@@ -2091,6 +2155,18 @@ public final class AppModel {
             return
         }
         seek(to: marker.endTimeOffset)
+    }
+}
+
+extension Task where Success == Void, Failure == Never {
+    /// Waits until this is done, or until `limit` is over. It goes on either way.
+    @MainActor fileprivate func wait(atMost limit: Duration) async {
+        let (ends, end) = AsyncStream.makeStream(of: Void.self)
+        let work = Task<Void, Never> { await value; end.finish() }
+        let clock = Task<Void, Never> { try? await Task<Never, Never>.sleep(for: limit); end.finish() }
+        for await _ in ends {}
+        work.cancel()
+        clock.cancel()
     }
 }
 #endif

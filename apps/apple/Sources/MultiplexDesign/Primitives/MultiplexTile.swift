@@ -83,7 +83,7 @@ public struct MultiplexTile: View {
     }
 
     /// Shelf tile width. Wide shapes (stills, channels) span two poster columns plus the gap.
-    /// Compact portrait iPhones size posters so two fit across with a quiet peek of the third.
+    /// Compact portrait iPhones size posters so three fit across with the edge of a fourth, as in a grid.
     public static func width(for shape: Shape, theme: MultiplexTheme, isCompact: Bool = false) -> CGFloat {
         let poster = isCompact ? theme.compactPosterWidth : theme.posterWidth
         let gap = isCompact ? theme.compactGap : theme.gap
@@ -136,6 +136,9 @@ public struct MultiplexTileArt: View {
     let badge: MultiplexTile.Badge?
     let activity: String?
     @Environment(\.multiplexTheme) private var theme
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     public init(
         artwork: URL?,
@@ -181,6 +184,14 @@ public struct MultiplexTileArt: View {
             }
     }
 
+    private var isCompact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
     private var activityOverlay: some View {
         ZStack {
             if activity != nil {
@@ -199,8 +210,11 @@ public struct MultiplexTileArt: View {
             if badge == .together {
                 Image(systemName: "person.2")
             }
-            Text(badge == .live ? "LIVE" : "Together")
-                .lineLimit(1)
+            // A phone's poster has no room for the word beside its menu, and its row says it.
+            if badge == .live || !isCompact {
+                Text(badge == .live ? "LIVE" : "Together")
+                    .lineLimit(1)
+            }
         }
         .font(theme.font(.overline))
         .foregroundStyle(badge == .live ? theme.palette.onState.color : MultiplexTokens.dark.textPrimary.color)

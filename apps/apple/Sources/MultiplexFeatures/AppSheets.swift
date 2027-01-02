@@ -25,7 +25,6 @@ struct AppSheetView: View {
         case let .info(item): MediaInfoSheet(item: item, dismiss: close)
         case let .playlist(item): AddToPlaylistSheet(item: item, dismiss: close)
         case .queue: MusicPlayer(dismiss: close).modifier(FittedDrawer())
-        case .settings: SettingsSheet { SettingsView() }
         case .servers: ServerSheet(dismiss: close).modifier(FittedDrawer())
         }
     }
@@ -101,62 +100,56 @@ struct SheetHeader: View {
 
 // MARK: You
 
-/// The account drawer: who is signed in, the way to other profiles, servers and settings, and signing out. Lists
-/// open inside it.
+/// The account drawer: who is signed in, the places that belong to no tab, and the way to other profiles, servers and
+/// settings, which open inside it. It keeps one size whatever is on it.
 private struct AccountDrawer: View {
     @State private var path: [Page] = []
-    @State private var sizes: [Page?: Size] = [:]
+    @State private var isSigningOut = false
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
     private enum Page: Hashable {
         case profiles, servers
         case pin(HomeUser)
+        case settings(SettingsPlace)
     }
 
-    /// How tall a page is, and the bar with the way back over it.
-    private struct Size { var content: CGFloat = 0, bar: CGFloat = 0 }
-
     var body: some View {
-        let size = sizes[path.last] ?? sizes[nil] ?? Size(content: 320)
-        let height = size.content + size.bar
         NavigationStack(path: $path) {
-            page(nil) { menu }
+            page { menu }
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: Page.self) { next in
                     switch next {
                     case .profiles:
-                        page(next) { SettingsCard(fill: theme.palette.surface3.color) { HomeProfileRows { path.append(.pin($0)) } } }
-                        .navigationTitle(AppleScreenCopy.switchProfile)
+                        page { SettingsCard { HomeProfileRows { path.append(.pin($0)) } } }
+                            .navigationTitle(AppleScreenCopy.switchProfile)
                     case .servers:
-                        page(next) { SettingsCard(fill: theme.palette.surface3.color) { ServerRows { app.router.sheet = nil } } }
-                        .navigationTitle(AppleScreenCopy.server)
+                        page { SettingsCard { ServerRows { app.router.sheet = nil } } }
+                            .navigationTitle(AppleScreenCopy.server)
                     case let .pin(user):
                         // Nothing left to go back to once the other profile is open.
-                        page(next) { HomePinForm(user: user) { if !path.isEmpty { path.removeLast() } } }
+                        page { HomePinForm(user: user) { if !path.isEmpty { path.removeLast() } } }
+                    case let .settings(place):
+                        page { SettingsPlaceView(place: place) { path.append(.settings($0)) } back: { if !path.isEmpty { path.removeLast() } } }
+                            .navigationTitle(place.title)
                     }
                 }
         }
         .tint(theme.palette.textPrimary.color)
-        .frame(idealHeight: height)
-        .presentationDetents([.height(height)])
-        // An iPad centers a form instead of using detents; it fits its content too.
-        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+        .phoneDetents([.fraction(0.62), .large])
+        .presentationSizing(.form)
         .presentationDragIndicator(.visible)
+        .asksToSignOut($isSigningOut)
     }
 
-    /// One page of the drawer, which is as tall as what is on it and scrolls when that is taller than the screen.
-    private func page(_ page: Page?, @ViewBuilder content: () -> some View) -> some View {
+    /// One page of the drawer, which scrolls when it is longer.
+    private func page(@ViewBuilder content: () -> some View) -> some View {
         ScrollView {
             content()
                 .padding(.horizontal, theme.gap * 1.2)
-                .padding(.top, page == nil ? theme.gap * 1.6 : theme.gap / 2)
-                // A phone adds the room for its home indicator.
-                .padding(.bottom, UIDevice.current.userInterfaceIdiom == .pad ? theme.gap * 1.2 : theme.gap / 2)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sizes[page, default: Size()].content = $0 }
+                .padding(.top, path.isEmpty ? theme.gap * 1.6 : theme.gap / 2)
+                .padding(.bottom, theme.gap * 1.2)
         }
-        // The first page has no bar, though it says so only once another was on it.
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { sizes[page, default: Size()].bar = page == nil ? 0 : $0 }
         .scrollBounceBehavior(.basedOnSize)
         .navigationBarTitleDisplayMode(.inline)
         .containerBackground(theme.palette.surface2.color, for: .navigation)
@@ -165,7 +158,16 @@ private struct AccountDrawer: View {
     private var menu: some View {
         VStack(alignment: .leading, spacing: theme.gap) {
             account
-            SettingsCard(fill: theme.palette.surface3.color) {
+            SettingsCard {
+                if app.hasLiveTV {
+                    Button { app.router.show(.liveTV) } label: { row(MediaKind.liveTV.label, MediaKind.liveTV.systemImage) }
+                    SettingDivider()
+                }
+                Button { app.router.show(.downloads) } label: {
+                    row(AppleScreenCopy.downloads, "arrow.down.circle", value: app.downloads.entries.isEmpty ? nil : "\(app.downloads.entries.count)")
+                }
+            }
+            SettingsCard {
                 if app.homeUsers.count > 1 {
                     Button { path = [.profiles] } label: {
                         row(AppleScreenCopy.switchProfile, "person.2", value: "\(app.homeUsers.count) profiles")
@@ -176,14 +178,11 @@ private struct AccountDrawer: View {
                     Button { path = [.servers] } label: { row(AppleScreenCopy.server, "server.rack", value: app.server?.name) }
                     SettingDivider()
                 }
-                Button { app.router.sheet = .settings } label: { row(AppleScreenCopy.settings, "gearshape") }
+                Button { path = [.settings(.all)] } label: { row(AppleScreenCopy.settings, "gearshape") }
             }
-            SettingsCard(fill: theme.palette.surface3.color) {
-                Button {
-                    app.router.sheet = nil
-                    app.signOut()
-                } label: {
-                    row("Sign Out", "rectangle.portrait.and.arrow.right", leads: false)
+            SettingsCard {
+                Button { isSigningOut = true } label: {
+                    row(AppleScreenCopy.signOut, "rectangle.portrait.and.arrow.right", leads: false)
                 }
             }
         }
@@ -293,11 +292,9 @@ private struct LibrarySwitcher: View {
                 ForEach(app.serverLibraries) { libraries in
                     serverGroup(libraries)
                 }
-                if !app.downloads.entries.isEmpty {
-                    group("On this device") {
-                        LibraryRow(title: "Downloads", detail: nil, symbol: "arrow.down.circle", isCurrent: app.currentLibrary == .downloads) {
-                            app.openLibrary(.downloads)
-                        }
+                group("On this device") {
+                    LibraryRow(title: AppleScreenCopy.downloads, detail: nil, symbol: "arrow.down.circle", isCurrent: false) {
+                        app.router.show(.downloads)
                     }
                 }
             }
@@ -630,19 +627,49 @@ private struct MediaInfoSheet: View {
                     .textSelection(.enabled)
             }
             FactGrid(facts: file.facts)
-            ForEach(file.streams) { stream in
-                PageCard {
-                    VStack(alignment: .leading, spacing: theme.gap / 2) {
-                        HStack(spacing: theme.gap / 2) {
-                            BadgeLabel(text: stream.kind)
-                            Text(stream.title)
-                                .font(theme.font(.overline).weight(.medium))
-                                .foregroundStyle(theme.palette.textPrimary.color)
-                        }
-                        FactGrid(facts: stream.facts)
-                    }
-                }
+            ForEach(file.groups) { group in
+                PageCard { if group.folds { FoldedTracks(group: group) } else { ForEach(group.tracks) { TrackFacts(track: $0) } } }
             }
+        }
+    }
+}
+
+/// The tracks of one kind as a line that opens.
+private struct FoldedTracks: View {
+    let group: MediaVersion.TrackGroup
+    @State private var isOpen = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isOpen) {
+            LazyVStack(alignment: .leading, spacing: theme.gap) { ForEach(group.tracks) { TrackFacts(track: $0) } }
+                .padding(.top, theme.gap)
+        } label: {
+            HStack(spacing: theme.gap / 2) {
+                Text(group.kind.rawValue).foregroundStyle(theme.palette.textPrimary.color)
+                Spacer(minLength: 0)
+                Text(group.summary).foregroundStyle(theme.palette.textSecondary.color)
+            }
+            .font(theme.font(.caption).weight(.medium))
+            .contentShape(Rectangle())
+        }
+        .tint(theme.palette.textSecondary.color)
+    }
+}
+
+private struct TrackFacts: View {
+    let track: MediaVersion.Track
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: theme.gap / 2) {
+            HStack(spacing: theme.gap / 2) {
+                BadgeLabel(text: track.kind)
+                Text(track.title)
+                    .font(theme.font(.overline).weight(.medium))
+                    .foregroundStyle(theme.palette.textPrimary.color)
+            }
+            FactGrid(facts: track.facts)
         }
     }
 }

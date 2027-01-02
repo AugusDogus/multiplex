@@ -107,8 +107,11 @@ public struct KeptAccount: Codable, Sendable, Equatable {
     /// Machine identifier of the server that was open.
     public let current: String
     private let sidebar: JSONValue?
+    /// The profiles of the Plex Home; `nil` when nobody had asked yet.
+    public let profiles: [HomeUser]?
 
-    public init(user: PlexUser, servers: [VerifiedServer], current: String, pins: SidebarPins?) {
+    public init(user: PlexUser, servers: [VerifiedServer], current: String, pins: SidebarPins?, profiles: [HomeUser]? = nil) {
+        self.profiles = profiles
         self.user = user
         self.servers = servers
         self.current = current

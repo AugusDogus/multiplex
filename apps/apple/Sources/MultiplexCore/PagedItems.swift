@@ -11,6 +11,8 @@ public final class PagedItems {
     public private(set) var isLoading = false
     /// Whether the server itself said what is here, and not only what was kept of it.
     public private(set) var isAnswered = false
+    /// Whether `items` and `total` are of the list before, while the first of another one is on its way.
+    public private(set) var isOutdated = false
     /// Where the next page starts, which counts titles that could not be read.
     private var next = 0
     @ObservationIgnored private var generation = 0
@@ -19,7 +21,7 @@ public final class PagedItems {
 
     public init() {}
 
-    public var hasMore: Bool { total.map { next < $0 } ?? true }
+    public var hasMore: Bool { isOutdated || total.map { next < $0 } ?? true }
 
     public func reset() {
         generation += 1
@@ -29,6 +31,18 @@ public final class PagedItems {
         failure = nil
         isLoading = false
         isAnswered = false
+        isOutdated = false
+    }
+
+    /// Goes over to another list. What is here stays until the first of that comes.
+    public func renew() {
+        let isShowing = total != nil
+        generation += 1
+        next = 0
+        failure = nil
+        isLoading = false
+        isAnswered = false
+        isOutdated = isShowing
     }
 
     /// Shows what was here `lastTime` until the server answers, or else loads the next page.
@@ -36,18 +50,18 @@ public final class PagedItems {
         lastTime: (Int) async -> Result<LibraryPage, PlexError>, server: (Int) async -> Result<LibraryPage, PlexError>
     ) async {
         guard !isAnswered else { return await loadNext(server) }
-        if items.isEmpty { await loadNext(lastTime) }
-        if !items.isEmpty, await refresh(server) { return }
-        let shown = items.count
+        if items.isEmpty || isOutdated { await loadNext(lastTime) }
+        if !items.isEmpty, !isOutdated, await refresh(server) { return }
+        let shown = isOutdated ? 0 : items.count
         await loadNext(server)
-        if shown == 0, total != nil, failure == nil { isAnswered = true }
+        if shown == 0, total != nil, failure == nil, !isOutdated { isAnswered = true }
     }
 
     /// Loads the next page, and those after it while there is nothing in them to scroll to.
     public func loadNext(_ page: (Int) async -> Result<LibraryPage, PlexError>) async {
         guard !isLoading, hasMore else { return }
         let current = generation
-        let shown = items.count
+        let shown = isOutdated ? 0 : items.count
         isLoading = true
         failure = nil
         repeat {
@@ -55,12 +69,17 @@ public final class PagedItems {
             guard current == generation else { return }
             switch result {
             case let .success(loaded):
-                total = Self.append(loaded, to: &items)
+                var all = isOutdated ? [] : items
+                total = Self.append(loaded, to: &all)
+                items = all
+                isOutdated = false
                 next = loaded.next
             case .failure(.cancelled):
                 isLoading = false
                 return
             case let .failure(error):
+                // Tiles of the list before would read as the answer.
+                if isOutdated { (items, total, isOutdated) = ([], nil, false) }
                 failure = Problem(error)
                 isLoading = false
                 return
