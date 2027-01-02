@@ -152,6 +152,11 @@ export function usePage() {
     return { isOver: () => turn !== turns.current };
   }
 
+  /** Whoever leaves Search does not get the keyboard again as they come back to it. */
+  function leaveSearch(to: View, over: Stage) {
+    if (to.kind !== "Search" || over.kind !== "None") isSearchFocused.current = false;
+  }
+
   function cover(next: Stage) {
     latestStage.current = next;
     setStage(next);
@@ -172,7 +177,10 @@ export function usePage() {
     latestServer: () => latestServer.current,
     overlay,
     setOverlay,
-    /** What is typed into Search, and whether the phone's page for it has the focus. */
+    /**
+     * What is typed into Search, and whether the phone's page for it has the focus, which it keeps
+     * when it is drawn anew.
+     */
     search: { text: searchText, setText: setSearchText, isFocused: isSearchFocused },
     openPalette: () => {
       setSearchText("");
@@ -191,6 +199,7 @@ export function usePage() {
     place: (to: View, over: Stage, from: string) => {
       const on = serverOf(to, over, from);
       latestServer.current = on;
+      leaveSearch(to, over);
       cover(over);
       setView(to);
       setServer(on);
@@ -199,6 +208,7 @@ export function usePage() {
     /** Shows Home, on its own server, with nothing over it unless that is given. */
     toHome: (over: Stage = idle) => {
       latestServer.current = undefined;
+      leaveSearch(home, over);
       cover(over);
       setView(home);
       setServer(undefined);
@@ -207,6 +217,7 @@ export function usePage() {
     follow: (route: Route) => {
       latestStage.current = openingOf(route);
       latestServer.current = Route.server(route);
+      leaveSearch(viewOf(route), latestStage.current);
       setStage(latestStage.current);
       setView(viewOf(route));
       setServer(latestServer.current);
