@@ -31,6 +31,11 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 ### Better
 
 - **When your server is off**, the Android phone and TV apps open at once on what was here last time, with its pictures, and one notice says that the server cannot be reached and when it is tried again. Pages, search and posters that are missing fill in by themselves once it is back, and your downloads are one press away. Signing out removes all of it from the device.
+- Web: the app opens on the Home you left, with its posters, before your server has answered. A library, a title and the TV guide do the same. Going back to another profile shows its last Home too.
+- Web: what is on the screen stays where it is. A Watch Together room that starts meanwhile is a row further down until you open Home again, and a notice about your server lies over the page instead of pushing it down.
+- Web: the first start shows Home as soon as its rows are there, without waiting for Live TV or your watchlist.
+- Web: your watchlist and Live TV are one press away: in the sidebar, and at the top of the page on a phone. The watchlist is no longer a row on Home.
+- Web: a TV guide with many channels opens at once.
 - Web: while your server is still answering, the app is there already, with its tabs or sidebar and the outline of the page. Press a tab and it stays open once the server answers.
 - Web: Search on a phone is a page of its own, with your last five searches and the categories of your pinned film and show libraries to browse. On a wide window the search palette shows your last searches too.
 - Web: on a phone, the name of a library is its title, with its tabs as plain words under it. They stay at the top while you scroll, and the title makes room for the posters. On a wide window the name is larger and bolder than the words around it.

@@ -8,6 +8,7 @@ import type { Channel } from "../client/library";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 import { useStored } from "./kept";
+import { useNearViewport } from "./nearViewport";
 import { theGuide } from "./pageCache";
 import { runResult } from "./run";
 import { usePageCache } from "./warm";
@@ -317,6 +318,9 @@ function Row(props: {
   readonly onTune: (channel: Channel) => void;
 }) {
   const { guide, now, window } = props;
+  // A recorder can have hundreds of channels, each with a day of programs.
+  const [row, near] = useNearViewport<HTMLDivElement>();
+  if (!near) return <div ref={row} className={cn("border-t", rowHeight)} />;
   if (props.loading)
     return (
       <Skelly name="tv-guide-row" loading visual="shimmer">

@@ -15,16 +15,16 @@ const Airing = S.Struct({
 });
 /** A listing longer than this fills a channel without a guide; it is not a program. */
 const longestProgramMs = 24 * 60 * 60_000;
-const decodeProgram = Lenient.decoder(
-  S.Struct({
-    title: S.String,
-    grandparentTitle: S.optionalKey(S.String),
-    parentIndex: S.optionalKey(S.Int),
-    index: S.optionalKey(S.Int),
-    summary: S.optionalKey(S.String),
-    Media: S.optionalKey(S.Array(Airing)),
-  }),
-);
+const Listed = S.Struct({
+  title: S.String,
+  grandparentTitle: S.optionalKey(S.String),
+  parentIndex: S.optionalKey(S.Int),
+  index: S.optionalKey(S.Int),
+  summary: S.optionalKey(S.String),
+  Media: S.optionalKey(S.Array(Airing)),
+});
+type Listed = typeof Listed.Type;
+const decodeProgram = Lenient.decoder(Listed);
 const Listing = S.Struct({
   MediaContainer: S.Struct({ Metadata: S.optionalKey(S.Array(S.Unknown)) }),
 });
@@ -66,10 +66,10 @@ const namesOf = (channel: Channel) =>
   );
 
 /** Each channel's programs out of one guide's listings, in order and without repeats. */
-function programsOf(raw: readonly unknown[], channel: Channel): readonly Program[] {
+function programsOf(listed: readonly Listed[], channel: Channel): readonly Program[] {
   const names = namesOf(channel);
   const seen = new Set<number>();
-  return Lenient.each(decodeProgram, raw)
+  return listed
     .flatMap((program): readonly Program[] =>
       (program.Media ?? []).flatMap((airing) => {
         const here =
@@ -213,7 +213,10 @@ export const Guide = {
         const listed = new Map(
           results.map((result, index) => [
             guides[index],
-            Result.isSuccess(result) ? (result.success.MediaContainer.Metadata ?? []) : [],
+            // Once for all of its channels: a big guide has thousands of programs.
+            Result.isSuccess(result)
+              ? Lenient.each(decodeProgram, result.success.MediaContainer.Metadata)
+              : [],
           ]),
         );
         return Effect.succeed(
