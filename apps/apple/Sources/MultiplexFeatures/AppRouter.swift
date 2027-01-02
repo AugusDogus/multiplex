@@ -2,6 +2,7 @@
 import MultiplexCore
 import MultiplexDesign
 import Observation
+import UIKit
 
 /// Primary navigation tabs on iPhone/iPad (3 primary tabs + 1 detached Search tab). `you` is a
 /// button in the tab bar: it opens the account drawer and is never the selected tab.
@@ -166,7 +167,10 @@ public final class AppRouter {
         switch tab {
         case .home, .you: home.append(route)
         case .library: library.append(route)
-        case .search: search.append(route)
+        case .search:
+            // Coming back to a field that was left in use, the system would open the keyboard again.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            search.append(route)
         }
     }
 
