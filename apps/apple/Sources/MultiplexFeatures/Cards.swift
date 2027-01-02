@@ -308,8 +308,13 @@ struct SkeletonRows: View {
     }
 
     /// Numbers, names and lengths.
-    static func songs(_ theme: MultiplexTheme) -> SkeletonRows {
-        SkeletonRows(picture: CGSize(width: theme.gap * 1.3, height: theme.gap), lines: 1, spacing: 44 + theme.gap / 4 - theme.gap)
+    static func songs(_ theme: MultiplexTheme, heading: Font? = nil) -> SkeletonRows {
+        // A row can be pressed well above and below its words.
+        let air = (44 - theme.gap) / 2
+        return SkeletonRows(
+            picture: CGSize(width: theme.gap * 1.3, height: theme.gap), lines: 1, spacing: air * 2 + theme.gap / 4,
+            heading: heading.map { ($0, theme.gap / 2 + air) }
+        )
     }
 }
 #endif
