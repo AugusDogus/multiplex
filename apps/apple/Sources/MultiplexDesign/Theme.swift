@@ -174,6 +174,18 @@ public struct MultiplexTheme: Sendable, Equatable {
         )
     }
 
+    /// This theme for a page of its own `width`: an iPad's sidebar takes some of the window.
+    public func onPage(width: CGFloat) -> MultiplexTheme {
+        MultiplexTheme(
+            tier: tier,
+            prefersLight: palette == MultiplexTokens.palette(for: tier, prefersLight: true),
+            viewportHeight: viewportHeight,
+            viewportWidth: Double(width),
+            topSafeAreaInset: topSafeAreaInset,
+            dynamicTypeSize: dynamicTypeSize
+        )
+    }
+
     public static let fallback = MultiplexTheme(
         tier: .tier1,
         prefersLight: false,

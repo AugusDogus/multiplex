@@ -9,8 +9,6 @@ import SwiftUI
 struct SearchView: View {
     @State private var query = ""
     @State private var state = SearchState.idle
-    /// An iPad's sidebar takes some of the screen.
-    @State private var pageWidth: CGFloat = 0
     @FocusState private var isTyping: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
@@ -67,7 +65,6 @@ struct SearchView: View {
                 }
             }
             .padding(.vertical, theme.gap / 2)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         }
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Search")
@@ -204,7 +201,7 @@ struct SearchView: View {
     private var columns: [GridItem] {
         let count = isCompact
             ? (theme.dynamicTypeSize.isAccessibilitySize ? 1 : 2)
-            : (pageWidth / CGFloat(Self.tiles) >= theme.posterWidth * 1.1 ? Self.tiles : Self.tiles / 2)
+            : (theme.viewportWidth / CGFloat(Self.tiles) >= theme.posterWidth * 1.1 ? Self.tiles : Self.tiles / 2)
         return Array(repeating: GridItem(.flexible(), spacing: theme.compactGap), count: count)
     }
 

@@ -27,7 +27,7 @@ struct DownloadsView: View {
                                 .foregroundStyle(theme.palette.textSecondary.color)
                         }
                         LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
-                            ForEach(entries) { DownloadCard(entry: $0, width: grid.width ?? theme.posterWidth, isOffline: isOffline) }
+                            ForEach(entries) { DownloadCard(entry: $0, width: grid.width, isOffline: isOffline) }
                         }
                     }
                     .padding(.horizontal, theme.edgeInset)
