@@ -218,8 +218,9 @@ static MpxStatus vmu_write(void *ctx, const char *key, const uint8_t *data,
   return st == MPX_OK ? save_card(s) : st;
 }
 
-/* Signing out of the last server forgets its address too, and the settings are
- * all the file then holds. Without any it goes. */
+/* Without a sign-in nothing leads to a server, so its address and its libraries go
+ * with the last one. What is left is the viewer's own: settings, places and
+ * searches. Without any the file goes. */
 static MpxStatus vmu_delete(void *ctx, const char *key) {
   MpxDcVmuStorage *s = ctx;
   if (s == NULL)
@@ -237,8 +238,10 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
                                   strcmp(name, MPX_KV_MENU_KEY) != 0 &&
                                   strcmp(name, MPX_KV_SETTINGS_KEY) != 0);
   }
-  if (!credentials)
+  if (!credentials) {
     (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_LAST_SERVER_KEY);
+    (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_MENU_KEY);
+  }
   return save_card(s);
 }
 

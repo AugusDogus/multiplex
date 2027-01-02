@@ -52,15 +52,25 @@ static void check_vmu(void) {
   uint8_t out[64];
   size_t got;
   assert(put(MPX_KV_SETTINGS_KEY, "show never\n") == MPX_OK);
+  assert(put(MPX_KV_MENU_KEY, "live 1\n1 m100 Movies\n") == MPX_OK);
   assert(hal.delete_blob(hal.ctx, "acc_1") == MPX_OK);
   assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_OK);
   assert(hal.delete_blob(hal.ctx, "tok_1") == MPX_OK);
   assert(hal.read_blob(hal.ctx, MPX_KV_LAST_SERVER_KEY, out, sizeof(out),
                        &got) == MPX_ERR_NOT_FOUND);
+  assert(hal.read_blob(hal.ctx, MPX_KV_MENU_KEY, out, sizeof(out), &got) ==
+         MPX_ERR_NOT_FOUND);
   /* What titles start with is not the account's. */
   assert(hal.read_blob(hal.ctx, MPX_KV_SETTINGS_KEY, out, sizeof(out), &got) ==
          MPX_OK);
+  /* With nothing of the viewer's own left, neither is the file. */
+  assert(put("tok_1", "server-token") == MPX_OK);
+  assert(put(MPX_KV_MENU_KEY, "live 0\n") == MPX_OK);
+  assert(hal.delete_blob(hal.ctx, MPX_KV_SETTINGS_KEY) == MPX_OK);
+  assert(hal.delete_blob(hal.ctx, "tok_1") == MPX_OK);
+  (void)mpx_dc_vmu_encode(&store.ram, payload);
+  assert(payload[4] == 0);
 }
 
 static uint32_t accepted(uint32_t (*sample)(uint32_t)) {
