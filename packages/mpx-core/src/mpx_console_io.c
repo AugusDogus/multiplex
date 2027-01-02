@@ -310,7 +310,7 @@ MpxStatus mpx_kv_storage_init_ram(MpxKeyValueStorage *kv, MpxStorageHal *out) {
   if (!kv || !out)
     return MPX_ERR_INVALID_ARG;
   memset(kv, 0, sizeof(*kv));
-  *out = (MpxStorageHal){kv, kv_read, kv_write, kv_delete};
+  *out = (MpxStorageHal){kv, kv_read, kv_write, kv_delete, false};
   return MPX_OK;
 }
 
@@ -321,7 +321,9 @@ MpxStatus mpx_kv_storage_init_posix(MpxKeyValueStorage *kv, const char *dir,
   if (strlen(dir) >= sizeof(kv->dir))
     return MPX_ERR_BUFFER_TOO_SMALL;
   MpxStatus st = mpx_kv_storage_init_ram(kv, out);
-  if (st == MPX_OK)
+  if (st == MPX_OK) {
     memcpy(kv->dir, dir, strlen(dir) + 1);
+    out->roomy = true;
+  }
   return st;
 }

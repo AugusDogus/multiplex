@@ -213,6 +213,11 @@ MpxStatus mpx_px_read_item(bool xml, MpxStrSlice obj, MpxItemType assume,
         (void)path_text(false, image, "url", item.logo);
     }
 
+  if (item.type == MPX_ITEM_MOVIE || item.type == MPX_ITEM_SHOW) {
+    char guid[8];
+    read_text(xml, obj, "guid", guid, sizeof(guid));
+    item.on_plex = !strncmp(guid, "plex://", 7);
+  }
   item.duration_ms = number(xml, obj, "duration");
   item.view_offset_ms = number(xml, obj, "viewOffset");
   if (item.duration_ms)
@@ -701,6 +706,9 @@ MpxStatus mpx_plex_load_hubs(MpxPlexClient *c, const char *path, bool photos,
     read_text(arr.xml, obj, "key", key, sizeof(key));
     read_text(arr.xml, obj, "title", hub.title, sizeof(hub.title));
     if (key[0] != '/' || strlen(key) >= sizeof(hub.key) || !hub.title[0])
+      continue;
+    /* Every library has a tab for its playlists. Home does not repeat them. */
+    if (!strcmp(path, "/hubs") && type_of(type) == MPX_ITEM_PLAYLIST)
       continue;
     memcpy(hub.key, key, strlen(key) + 1);
     hubs[(*out_count)++] = hub;

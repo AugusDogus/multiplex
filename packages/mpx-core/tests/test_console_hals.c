@@ -641,7 +641,7 @@ static void verify_artwork(MpxPlatformHal *hal, MpxApp *app, uint16_t port) {
     CHECK(app->want_count == 3u - i, "one request fewer each frame");
     CHECK(!strcmp(app->wants[0].path, first[i]),
           "the focused picture, then its backdrop, then the others");
-    mpx_artwork_step(&art, app, &client, &hal->gfx);
+    mpx_artwork_step(&art, app, &client, &hal->gfx, &hal->storage);
     CHECK(art.loaded == want_loaded[i] && art.failed == want_failed[i],
           "one picture per frame");
   }

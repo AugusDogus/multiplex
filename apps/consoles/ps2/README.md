@@ -6,7 +6,7 @@ You need a PS2 that already runs homebrew through [wLaunchELF](https://github.co
 
 - a network connection by cable: a slim PS2 has the socket built in, an older one needs the network adapter. Your router has to hand out addresses (DHCP), which almost all do;
 - a USB stick formatted as FAT32;
-- if you want to stay signed in, a memory card with 41 KB free. The app never formats one.
+- if you want to stay signed in, a memory card with 46 KB free. The app never formats one.
 
 1. Build it on a computer with Podman, from the root of this repository:
 

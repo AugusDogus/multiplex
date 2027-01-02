@@ -29,6 +29,15 @@ size_t mpx_menu_write(const MpxApp *app, char out[MPX_RECALL_TEXT]);
 /* A line that makes no sense is left out. */
 void mpx_menu_read(MpxApp *app, const char *text);
 
+/* A shelf of Home with its first titles, as many as fit in cap, for the server and
+ * the profile in use. Returns how long it is, or 0 for no shelf. */
+enum { MPX_RECALL_HOME = 8000 };
+size_t mpx_home_write(const MpxApp *app, const MpxShelf *shelf, char *out,
+                      size_t cap);
+/* Puts it after those Home has. Nothing that is for somebody else, or makes no
+ * sense. */
+void mpx_home_read(MpxApp *app, const char *text);
+
 #ifdef __cplusplus
 }
 #endif

@@ -218,7 +218,7 @@ static MpxStatus vmu_write(void *ctx, const char *key, const uint8_t *data,
   return st == MPX_OK ? save_card(s) : st;
 }
 
-/* Without a sign-in nothing leads to a server, so its address and its libraries go
+/* Without a sign-in nothing leads to a server, so its address, its libraries and its Home go
  * with the last one. What is left is the viewer's own: settings, places and
  * searches. Without any the file goes. */
 static MpxStatus vmu_delete(void *ctx, const char *key) {
@@ -236,11 +236,15 @@ static MpxStatus vmu_delete(void *ctx, const char *key) {
                                   strcmp(name, MPX_KV_PLACES_KEY) != 0 &&
                                   strcmp(name, MPX_KV_RECENTS_KEY) != 0 &&
                                   strcmp(name, MPX_KV_MENU_KEY) != 0 &&
+                                  strcmp(name, MPX_KV_HOME_KEY) != 0 &&
+                                  strcmp(name, MPX_KV_HOME_NEXT_KEY) != 0 &&
                                   strcmp(name, MPX_KV_SETTINGS_KEY) != 0);
   }
   if (!credentials) {
     (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_LAST_SERVER_KEY);
     (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_MENU_KEY);
+    (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_HOME_KEY);
+    (void)s->ram_hal.delete_blob(&s->ram, MPX_KV_HOME_NEXT_KEY);
   }
   return save_card(s);
 }
@@ -253,6 +257,6 @@ MpxStatus mpx_dc_vmu_storage_init(MpxDcVmuStorage *s, MpxStorageHal *out) {
   if (st != MPX_OK)
     return st;
   s->saved = load_card(s) == MPX_OK;
-  *out = (MpxStorageHal){s, vmu_read, vmu_write, vmu_delete};
+  *out = (MpxStorageHal){s, vmu_read, vmu_write, vmu_delete, false};
   return MPX_OK;
 }

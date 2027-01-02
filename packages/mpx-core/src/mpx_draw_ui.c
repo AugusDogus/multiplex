@@ -651,8 +651,7 @@ static const char *fact_end(const char *from) {
   return end != NULL ? end : from + strlen(from);
 }
 
-/* Year, length and the like side by side, who it is for in a frame of its own, and
- * what people think of it. draw is false to measure. */
+/* Facts side by side. draw is false to measure. */
 static int16_t facts_at(MpxUi *ui, int16_t x, int16_t y, const char *facts,
                         bool draw) {
   const uint8_t px = ui->font.caption;
@@ -702,19 +701,11 @@ static void facts_line(MpxUi *ui, const MpxCatalogItem *item,
   const char *score = ui->score != NULL ? ui->score : "";
   const int16_t liked =
       score[0] == '\0' ? 0 : (int16_t)(star + pad / 2 + mpx_ui_width(ui, score, px));
-  /* The genres go first when a line is full, and then the score. */
-  char facts[MPX_APP_META_MAX + 64];
-  mpx_copy_text(facts, sizeof(facts), metadata);
   const int16_t right = (int16_t)(ui->x + ui->copy_w);
-  if (ui->genres != NULL) {
-    mpx_join_text(facts, sizeof(facts), ui->genres);
-    if (facts_at(ui, ui->x, y, facts, false) + badge + gap + liked > right)
-      mpx_copy_text(facts, sizeof(facts), metadata);
-  }
   int16_t room = badge > 0 ? (int16_t)(badge + gap) : 0;
   const int16_t all = ui->copy_w;
   ui->copy_w = (int16_t)(ui->copy_w - room);
-  int16_t x = facts_at(ui, ui->x, y, facts, true);
+  int16_t x = facts_at(ui, ui->x, y, metadata, true);
   ui->copy_w = all;
   if (badge > 0) {
     const int16_t h = even(px + (ui->sd ? 4 : 10));
@@ -724,7 +715,16 @@ static void facts_line(MpxUi *ui, const MpxCatalogItem *item,
                 MPX_ALIGN_CENTER);
     x = (int16_t)(x + badge + gap);
   }
-  if (liked == 0 || x + liked > right)
+  /* The score and the genres arrive after the rest, so they come last. The genres
+   * are the first to go when the line is full. */
+  if (liked > 0 && x + liked > right)
+    return;
+  if (ui->genres != NULL && ui->genres[0] != '\0') {
+    const int16_t at = liked > 0 ? (int16_t)(x + liked + gap) : x;
+    if (facts_at(ui, at, y, ui->genres, false) - gap <= right)
+      (void)facts_at(ui, at, y, ui->genres, true);
+  }
+  if (liked == 0)
     return;
   mpx_ui_icon(ui, (MpxRect){x, y, star, line}, MPX_ICON_STAR,
               MPX_COLOR_TEXT_PRIMARY_RGBA8);

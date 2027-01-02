@@ -1659,14 +1659,14 @@ MpxStatus mpx_gx_hal_init(MpxGxContext *ctx, MpxGxConsoleModel model,
     ctx->card_mounted = true;
     ctx->ram_storage = out_hal->storage;
     out_hal->storage =
-        (MpxStorageHal){ctx, gx_card_read, gx_card_write, gx_card_delete};
+        (MpxStorageHal){ctx, gx_card_read, gx_card_write, gx_card_delete, false};
   }
 #elif defined(__WII__)
   if (ISFS_Initialize() == ISFS_OK) {
     ctx->isfs_mounted = true;
     ctx->ram_storage = out_hal->storage;
     out_hal->storage =
-        (MpxStorageHal){ctx, gx_isfs_read, gx_isfs_write, gx_isfs_delete};
+        (MpxStorageHal){ctx, gx_isfs_read, gx_isfs_write, gx_isfs_delete, false};
   }
 #endif
 

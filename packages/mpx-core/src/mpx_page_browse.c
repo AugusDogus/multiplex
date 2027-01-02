@@ -8,7 +8,8 @@
 
 /* Only titles on this server have options. */
 static bool has_options(const MpxApp *app) {
-  return mpx_nav_has_options(mpx_app_focused_item(app));
+  return !mpx_nav_on_watchlist(app) &&
+         mpx_nav_has_options(mpx_app_focused_item(app));
 }
 
 static void open_options(MpxApp *app) {
@@ -37,13 +38,14 @@ static void render_hints(MpxUi *ui, bool options, bool back, bool tabs,
 /* ---- Home ---------------------------------------------------------------- */
 
 void mpx_page_home_tick(MpxApp *app, uint32_t pressed) {
-  MpxShelf *shelf =
-      app->home_row < app->home_count ? &app->home[app->home_row] : NULL;
+  const size_t rows = mpx_app_home_rows(app);
+  MpxShelf *shelf = app->home_row < rows ? &app->home[app->home_row] : NULL;
+  app->home_pushed = false;
   if ((pressed & MPX_BTN_BACK) != 0u) {
     /* To the top first, then the menu. */
     if (app->home_row > 0u || (shelf != NULL && shelf->list.focus > 0u)) {
       app->home_row = 0u;
-      if (app->home_count > 0u) {
+      if (rows > 0u) {
         app->home[0].list.focus = 0u;
         mpx_nav_scroll_shelf(app, &app->home[0].list);
       }
@@ -54,7 +56,7 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed) {
     if (app->home_row > 0u)
       mpx_nav_step_shelf(app, &app->home_row, -1);
   } else if ((pressed & MPX_BTN_DOWN) != 0u) {
-    if (app->home_row + 1u < app->home_count)
+    if (app->home_row + 1u < rows)
       mpx_nav_step_shelf(app, &app->home_row, 1);
   } else if ((pressed & (MPX_BTN_LEFT | MPX_BTN_RIGHT)) != 0u) {
     if (shelf == NULL ? (pressed & MPX_BTN_LEFT) != 0u
@@ -65,19 +67,18 @@ void mpx_page_home_tick(MpxApp *app, uint32_t pressed) {
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
     if (item != NULL && item->type != MPX_ITEM_ROOM &&
-        item->type != MPX_ITEM_CHANNEL &&
-        shelf->list.source != MPX_SOURCE_DISCOVER)
+        item->type != MPX_ITEM_CHANNEL)
       mpx_nav_act(app, item, MPX_ACTION_PLAY);
   } else if ((pressed & MPX_BTN_MENU) != 0u) {
-    if (shelf != NULL && shelf->list.source != MPX_SOURCE_DISCOVER)
-      open_options(app);
+    open_options(app);
   }
 }
 
 void mpx_page_home_render(MpxUi *ui) {
   MpxApp *app = ui->app;
   const bool loading = app->home_load != MPX_LOAD_READY;
-  MpxShelf *next = app->home_row + 1u < app->home_count
+  const size_t rows = mpx_app_home_rows(app);
+  MpxShelf *next = app->home_row + 1u < rows
                        ? &app->home[app->home_row + 1u]
                    : loading ? mpx_ui_blank(ui, 1u, MPX_SHAPE_POSTER)
                              : NULL;
@@ -91,17 +92,14 @@ void mpx_page_home_render(MpxUi *ui) {
     mpx_ui_title_block(ui, mpx_app_focused_item(app), ui->sd ? ui->title_y : ui->page_y,
                        ui->sd ? 2 : 3);
     /* Shapes hold focus until the first shelf arrives. */
-    MpxShelf *here = app->home_row < app->home_count
+    MpxShelf *here = app->home_row < rows
                          ? &app->home[app->home_row]
                          : mpx_ui_blank(ui, 0u, MPX_SHAPE_STILL);
     peeks = mpx_ui_shelves(ui, here, next, true);
     mpx_ui_logos_near(ui, &here->list, here->items);
   }
   mpx_ui_rail(ui);
-  render_hints(ui,
-               has_options(app) && app->home[app->home_row].list.source !=
-                                       MPX_SOURCE_DISCOVER,
-               false, false, NULL);
+  render_hints(ui, has_options(app), false, false, NULL);
   if (next != NULL && !peeks && next->list.heading[0] != '\0')
     mpx_ui_below(ui, next->list.heading);
 }
@@ -171,7 +169,7 @@ void mpx_page_grid_focus(MpxApp *app, uint32_t index) {
 
 static bool has_letters(const MpxApp *app) {
   return app->screen == MPX_SCREEN_LIBRARY && app->tab == MPX_TAB_LIBRARY &&
-         app->letters_load == MPX_LOAD_READY && app->letter_count > 1u;
+         app->letters_load != MPX_LOAD_IDLE && app->letter_count > 1u;
 }
 
 /* The grid leaves them room while they are still to come, so nothing moves then. */
@@ -221,7 +219,9 @@ static bool tick_grid(MpxApp *app, uint32_t pressed) {
     return true;
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     const MpxCatalogItem *item = mpx_app_focused_item(app);
-    if (item != NULL && list->shape != MPX_SHAPE_CARD &&
+    if (mpx_nav_on_watchlist(app)) /* plex.tv knows it, and not this server. */
+      mpx_app_open_item(app, item);
+    else if (item != NULL && list->shape != MPX_SHAPE_CARD &&
         item->kind != MPX_MEDIA_PHOTO)
       mpx_nav_act(app, item, MPX_ACTION_PLAY);
     return true;
@@ -401,7 +401,9 @@ static int16_t render_chips(MpxUi *ui, int16_t y) {
                                     i == 0  ? MPX_ICON_FILTER
                                     : falls ? MPX_ICON_DOWN
                                             : MPX_ICON_UP,
-                                    label, here && app->col == i, false);
+                                    label, here && app->col == i,
+                                    app->grid.list.again == MPX_AGAIN_OTHER &&
+                                        app->chip == i);
     mpx_ui_touch(ui, (MpxTouchTarget){.rect = {x, y, w, h},
                                       .kind = MPX_TOUCH_CELL,
                                       .press = MPX_BTN_ACCEPT,
@@ -767,8 +769,12 @@ void mpx_page_library_render(MpxUi *ui) {
     }
     y = (int16_t)(y & ~1);
     if (app->grid.list.load == MPX_LOAD_READY && app->grid.list.total == 0u)
-      mpx_ui_empty(ui, "Nothing here",
-                   library && app->tab == MPX_TAB_LIBRARY && mpx_app_filtered(app)
+      mpx_ui_empty(ui,
+                   mpx_nav_on_watchlist(app) ? "Nothing on your Watchlist yet"
+                                             : "Nothing here",
+                   mpx_nav_on_watchlist(app)
+                       ? "Add a movie or show from its page and it shows up here."
+                   : library && app->tab == MPX_TAB_LIBRARY && mpx_app_filtered(app)
                        ? "Nothing in this library matches its filters."
                        : "This list is empty on the server.");
     else

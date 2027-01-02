@@ -28,7 +28,7 @@ enum {
   MPX_APP_SUMMARY_MAX = 384,
   MPX_APP_NAME_MAX = 64,
   MPX_APP_PATH_MAX = 128,
-  MPX_APP_INFO_ROWS = 72,
+  MPX_APP_INFO_ROWS = 128,
   MPX_INFO_VALUE_MAX = 112,
   MPX_APP_CHAPTERS = 400, /* A long book was seen to have 368. */
   MPX_APP_FILTERS = 32,
@@ -185,6 +185,7 @@ typedef struct MpxCatalogItem {
   uint32_t season, episode, leaf_count;
   uint8_t progress_pct;
   bool watched;
+  bool on_plex; /* plex.tv knows it, so it can go on the Watchlist. */
   char rating_key[MPX_APP_KEY_MAX];
   char parent_key[16], show_key[16]; /* A person's rating_key is what lists the
                                         titles they are in, such as actor=5,
@@ -208,6 +209,13 @@ typedef enum MpxListSource {
   MPX_SOURCE_ON_NOW     /* The guide's current programs. */
 } MpxListSource;
 
+/* What a list shows is from before, and its answer is still to come. */
+typedef enum MpxAgain {
+  MPX_AGAIN_NO = 0,
+  MPX_AGAIN_SAME, /* The same list, read again in place. */
+  MPX_AGAIN_OTHER /* Another sort or filter, which replaces all of it. */
+} MpxAgain;
+
 typedef struct MpxList {
   char heading[MPX_APP_SUBTITLE_MAX];
   char path[224]; /* Request path and query, without paging. */
@@ -215,6 +223,8 @@ typedef struct MpxList {
   MpxItemType assume; /* For rows that do not name their type. */
   MpxTileShape shape;
   MpxLoad load;
+  MpxAgain again;
+  uint32_t again_at; /* How far MPX_AGAIN_SAME has come. */
   bool numbered; /* Episodes of one season: a badge instead of captions. */
   uint32_t total, focus;
   uint16_t cap, page;
@@ -355,6 +365,8 @@ typedef struct MpxDetail {
     MPX_WATCHLIST_ON
   } watchlist;
   bool watchlist_asked;
+  bool watchlist_wanted; /* Pressed before it was known whether it is on it. */
+  bool again;            /* It is from before, and is read again in place. */
 } MpxDetail;
 
 typedef struct MpxChannel {
@@ -453,6 +465,7 @@ typedef enum MpxPanelKind {
   MPX_PANEL_ITEM,
   MPX_PANEL_SUMMARY,
   MPX_PANEL_INFO,
+  MPX_PANEL_TRACKS, /* Those a line of Get Info stands for. */
   MPX_PANEL_PLAYLISTS,
   MPX_PANEL_NAME,
   MPX_PANEL_LIBRARY,
@@ -484,6 +497,8 @@ typedef struct MpxChapter {
 /* A line of Get Info. Without a label it is a heading. */
 typedef struct MpxInfoRow {
   char label[16], value[MPX_INFO_VALUE_MAX];
+  uint8_t tracks; /* It stands for so many tracks, which come right after it, */
+  bool folded;    /* and this is one of those. */
 } MpxInfoRow;
 
 typedef struct MpxPanelLevel {
@@ -662,6 +677,41 @@ typedef struct MpxQuality {
   uint16_t w, h;
 } MpxQuality;
 
+/* What was on the pages seen last, so that one opened again is there at once and
+ * only brought up to date. The runner gives it as much room as the console has. */
+typedef struct MpxKnownRows {
+  uint32_t key; /* 0 is empty. */
+  uint32_t count, total;
+  uint64_t used;
+  MpxCatalogItem rows[MPX_APP_GRID_PAGE];
+} MpxKnownRows;
+typedef struct MpxKnownShelf {
+  MpxTileShape shape;
+  char heading[MPX_APP_SUBTITLE_MAX], path[224];
+} MpxKnownShelf;
+typedef struct MpxKnownPage {
+  uint32_t key;
+  uint64_t used;
+  MpxCatalogItem item; /* Of a title's page, */
+  MpxDetail detail;
+  MpxShelf cast;
+  size_t shelf_count; /* or what a library recommends. */
+  MpxKnownShelf shelves[MPX_APP_PAGE_SHELVES];
+} MpxKnownPage;
+typedef struct MpxKnownLibrary {
+  uint32_t key;
+  uint8_t tab_mask;
+  size_t letter_count;
+  MpxLetter letters[MPX_APP_LETTERS];
+} MpxKnownLibrary;
+typedef struct MpxKnown {
+  MpxKnownRows *rows;
+  MpxKnownPage *pages;
+  size_t row_cap, page_cap;
+  uint64_t clock;
+  MpxKnownLibrary libraries[MPX_APP_LIBRARIES];
+} MpxKnown;
+
 typedef struct MpxAppConfig {
   const char *platform_name;
   const char *local_device_id;
@@ -723,7 +773,9 @@ typedef struct MpxApp {
   bool panel_on_page; /* Its own page shows it, with buttons for most. */
   MpxInfoRow info[MPX_APP_INFO_ROWS];
   size_t info_count;
+  size_t info_open; /* The line whose tracks are listed. */
   bool info_end; /* The last row has been drawn. */
+  size_t info_shown; /* Up to which they are on screen. */
   uint16_t panel_library;
   uint32_t panel_person;
   char panel_pin[8];
@@ -747,11 +799,16 @@ typedef struct MpxApp {
   MpxLibrary libraries[MPX_APP_LIBRARIES];
   size_t library_count;
   bool has_live_tv;
+  bool live_late; /* Found out while the rail was on screen, which waits with it. */
   bool menu_changed; /* Either was loaded. The runner stores them and clears this. */
   MpxLoad libraries_load, home_load;
   MpxShelf home[MPX_APP_HOME_SHELVES];
   size_t home_count;
   uint8_t home_row;
+  /* Its top is complete. Until then it takes shape, whatever has come. */
+  bool home_shown;
+  bool home_pushed;  /* A row came in over the first, where focus stayed. */
+  bool home_changed; /* The runner stores what is at its top and clears this. */
   uint64_t home_refresh_ms;
   bool home_stale; /* Something was watched since Continue Watching loaded. */
   MpxPlexRoom rooms[MPX_APP_ROOMS];
@@ -762,6 +819,8 @@ typedef struct MpxApp {
   uint8_t tab;
   uint8_t tab_mask; /* Tabs that have content; bit per MpxLibraryTab. */
   MpxLoad tabs_load, letters_load, filters_load;
+  bool letters_due; /* For the list that grid.list.again waits for. */
+  uint8_t chip;     /* Which of its two buttons asked for that. */
   uint8_t sort;
   MpxFilter filters[MPX_APP_FILTERS];
   size_t filter_count;
@@ -775,6 +834,7 @@ typedef struct MpxApp {
   uint64_t shelf_ms; /* When focus went to another shelf, */
   int8_t shelf_way;  /* and whether that was under or above it. */
   MpxLoad shelves_load;
+  bool shelves_again; /* Which there are is from before. */
   MpxGrid grid;
   struct {
     MpxPlayList is; /* What the page says of the grid's list. */
@@ -881,6 +941,8 @@ typedef struct MpxApp {
   size_t seat_count, local_seat_index;
   MpxGoingOn next;
 
+  MpxKnown known;
+
   MpxPerfFrame perf;
 } MpxApp;
 
@@ -932,6 +994,10 @@ size_t mpx_search_row(const MpxApp *app, size_t at);
 
 /* Opens an item's page, or plays it if it has none. */
 void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);
+/* Forgets what pages showed before: another server or profile is next. */
+void mpx_known_forget(MpxApp *app);
+/* How many shelves of Home may be shown. */
+size_t mpx_app_home_rows(const MpxApp *app);
 /* The libraries as the server lists them now. Every page keeps its own. */
 void mpx_app_put_libraries(MpxApp *app, const MpxLibrary *libraries, size_t count);
 /* The server has answered at last. What the viewer opened meanwhile stays open. */

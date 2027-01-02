@@ -170,3 +170,183 @@ void mpx_menu_read(MpxApp *app, const char *text) {
       ++app->library_count;
   }
 }
+
+/* ---- The top of Home ------------------------------------------------------- */
+
+/* Whose Home it is. */
+static uint32_t home_of(const MpxApp *app) {
+  uint32_t hash = profile_of(app);
+  for (const char *p = app->server_name; *p != '\0'; ++p)
+    hash = (hash ^ (uint8_t)*p) * UINT32_C(16777619);
+  return hash;
+}
+
+/* Fields end in a tab and titles in a new line, so neither may have one. Pictures
+ * nearly all lie in the same place, which goes in as one letter. */
+static const char pictures[] = "/library/metadata/";
+
+static bool put(char *out, size_t cap, size_t *n, const char *text, bool path) {
+  const size_t skip =
+      path && !strncmp(text, pictures, sizeof(pictures) - 1u) ? sizeof(pictures) - 1u : 0u;
+  const size_t len = strlen(text + skip) + (skip > 0u ? 1u : 0u);
+  if (*n + len + 2u > cap)
+    return false;
+  if (skip > 0u)
+    out[(*n)++] = '~';
+  for (const char *p = text + skip; *p != '\0'; ++p)
+    out[(*n)++] = (uint8_t)*p < 0x20u ? ' ' : *p;
+  out[(*n)++] = '\t';
+  out[*n] = '\0';
+  return true;
+}
+
+/* The one picture its tile shows. */
+static const char *tile_picture(const MpxCatalogItem *item, MpxTileShape shape) {
+  return shape == MPX_SHAPE_POSTER                               ? item->poster
+         : shape == MPX_SHAPE_STILL && item->type != MPX_ITEM_EPISODE ? item->art
+                                                                      : item->thumb;
+}
+
+static bool put_title(const MpxCatalogItem *item, MpxTileShape shape, bool whole,
+                      char *out, size_t cap, size_t *n) {
+  char numbers[96];
+  snprintf(numbers, sizeof(numbers),
+           "%d %d %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32
+           " %u %d %d",
+           (int)item->type, (int)item->kind, item->duration_ms, item->view_offset_ms,
+           item->season, item->episode, item->leaf_count, item->progress_pct,
+           item->watched, item->on_plex);
+  const char *const texts[] = {numbers,          item->rating_key, item->parent_key,
+                               item->show_key,   item->title,      item->show_title,
+                               item->subtitle,   item->metadata,   item->rating,
+                               whole ? item->summary : ""};
+  const char *const paths[] = {tile_picture(item, shape), item->art, item->logo};
+  const size_t before = *n;
+  bool fits = true;
+  for (size_t i = 0u; fits && i < sizeof(texts) / sizeof(texts[0]); ++i)
+    fits = put(out, cap, n, texts[i], false);
+  for (size_t i = 0u; fits && i < sizeof(paths) / sizeof(paths[0]); ++i)
+    fits = put(out, cap, n, paths[i], true);
+  if (!fits)
+    *n = before;
+  else
+    out[(*n)++] = '\n';
+  out[*n] = '\0';
+  return fits;
+}
+
+size_t mpx_home_write(const MpxApp *app, const MpxShelf *shelf, char *out,
+                      size_t cap) {
+  size_t n = 0u;
+  out[0] = '\0';
+  if (shelf == NULL || shelf->list.total == 0u)
+    return 0u;
+  /* All of every title if that fits, or else only of the one with focus. */
+  for (int all = 1; all >= 0; --all) {
+    char head[48];
+    n = 0u;
+    snprintf(head, sizeof(head), "%08" PRIx32 " %d %d %" PRIu32, home_of(app),
+             (int)shelf->list.shape, (int)shelf->list.assume, shelf->list.total);
+    if (!put(out, cap, &n, head, false) ||
+        !put(out, cap, &n, shelf->list.heading, false) ||
+        !put(out, cap, &n, shelf->list.path, false) || n + 2u > cap)
+      return 0u;
+    out[n++] = '\n';
+    out[n] = '\0';
+    uint32_t i = 0u;
+    for (; i < MPX_APP_SHELF_PAGE && i < shelf->list.total; ++i) {
+      const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, i);
+      if (item == NULL ||
+          !put_title(item, shelf->list.shape, all == 1 || i == 0u, out, cap, &n))
+        break;
+    }
+    if (i == 0u)
+      return 0u;
+    if (i == MPX_APP_SHELF_PAGE || i == shelf->list.total)
+      break;
+  }
+  return n;
+}
+
+/* The next field of a line, cut to what out holds. */
+static void take(const char **at, char *out, size_t cap) {
+  const size_t len = strcspn(*at, "\t\n");
+  const bool short_path = (*at)[0] == '~';
+  const size_t lead = short_path ? sizeof(pictures) - 1u : 0u;
+  const size_t from = short_path ? 1u : 0u;
+  out[0] = '\0';
+  if (lead + len - from < cap) {
+    memcpy(out, pictures, lead);
+    memcpy(out + lead, *at + from, len - from);
+    out[lead + len - from] = '\0';
+  }
+  *at += len + ((*at)[len] == '\t' ? 1u : 0u);
+}
+
+static bool read_title(const char *at, MpxTileShape shape, MpxCatalogItem *out) {
+  int type, kind, watched, on_plex;
+  unsigned pct;
+  *out = (MpxCatalogItem){0};
+  if (sscanf(at, "%d %d %" SCNu32 " %" SCNu32 " %" SCNu32 " %" SCNu32 " %" SCNu32
+                 " %u %d %d",
+             &type, &kind, &out->duration_ms, &out->view_offset_ms, &out->season,
+             &out->episode, &out->leaf_count, &pct, &watched, &on_plex) != 10 ||
+      type <= (int)MPX_ITEM_UNKNOWN || type > (int)MPX_ITEM_PHOTO_ALBUM ||
+      kind < 0 || kind > (int)MPX_MEDIA_PHOTO || pct > 100u)
+    return false;
+  out->type = (MpxItemType)type;
+  out->kind = (MpxMediaKind)kind;
+  out->progress_pct = (uint8_t)pct;
+  out->watched = watched == 1;
+  out->on_plex = on_plex == 1;
+  char numbers[96], picture[MPX_APP_PATH_MAX];
+  take(&at, numbers, sizeof(numbers));
+  take(&at, out->rating_key, sizeof(out->rating_key));
+  take(&at, out->parent_key, sizeof(out->parent_key));
+  take(&at, out->show_key, sizeof(out->show_key));
+  take(&at, out->title, sizeof(out->title));
+  take(&at, out->show_title, sizeof(out->show_title));
+  take(&at, out->subtitle, sizeof(out->subtitle));
+  take(&at, out->metadata, sizeof(out->metadata));
+  take(&at, out->rating, sizeof(out->rating));
+  take(&at, out->summary, sizeof(out->summary));
+  take(&at, picture, sizeof(picture));
+  take(&at, out->art, sizeof(out->art));
+  take(&at, out->logo, sizeof(out->logo));
+  memcpy(shape == MPX_SHAPE_POSTER ? out->poster : out->thumb, picture,
+         sizeof(picture));
+  return out->rating_key[0] != '\0' && out->title[0] != '\0';
+}
+
+void mpx_home_read(MpxApp *app, const char *text) {
+  uint32_t who, total;
+  int shape, assume;
+  if (app->home_count >= MPX_APP_HOME_SHELVES ||
+      sscanf(text, "%8" SCNx32 " %d %d %" SCNu32, &who, &shape, &assume, &total) != 4 ||
+      who != home_of(app) || total == 0u || shape < 0 || shape > (int)MPX_SHAPE_ALBUM ||
+      assume < 0 || assume > (int)MPX_ITEM_PHOTO_ALBUM)
+    return;
+  MpxShelf *shelf = &app->home[app->home_count];
+  char head[48], heading[MPX_APP_SUBTITLE_MAX];
+  take(&text, head, sizeof(head));
+  take(&text, heading, sizeof(heading));
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
+                MPX_APP_SHELF_PAGE, (MpxTileShape)shape, heading);
+  take(&text, shelf->list.path, sizeof(shelf->list.path));
+  uint32_t n = 0u;
+  for (; *text == '\n' && n < total; text += strcspn(text, "\n")) {
+    MpxCatalogItem item;
+    if (*++text == '\0' || n == MPX_APP_SHELF_ITEMS ||
+        !read_title(text, (MpxTileShape)shape, &item))
+      break;
+    mpx_list_put(&shelf->list, shelf->items, n++, &item);
+  }
+  if (n == 0u || shelf->list.path[0] != '/')
+    return;
+  shelf->list.source = MPX_SOURCE_SERVER;
+  shelf->list.assume = (MpxItemType)assume;
+  shelf->list.load = MPX_LOAD_READY;
+  shelf->list.total = total;
+  ++app->home_count;
+  app->home_shown = true;
+}

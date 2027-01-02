@@ -6,9 +6,17 @@
 /* The longest answer: a page of titles, or a picture. SD consoles, which say how
  * large a picture they take, ask for small ones. */
 #ifdef MPX_ART_RGBA_BYTES
-enum { MPX_CONSOLE_IO_BYTES = 64 * 1024 };
+enum {
+  MPX_CONSOLE_IO_BYTES = 64 * 1024,
+  MPX_CONSOLE_KNOWN_ROWS = 12, /* 13 KB each, */
+  MPX_CONSOLE_KNOWN_PAGES = 3  /* and 30 KB. */
+};
 #else
-enum { MPX_CONSOLE_IO_BYTES = 256 * 1024 };
+enum {
+  MPX_CONSOLE_IO_BYTES = 256 * 1024,
+  MPX_CONSOLE_KNOWN_ROWS = 96,
+  MPX_CONSOLE_KNOWN_PAGES = 16
+};
 #endif
 #include "../console_artwork.h"
 #include "mpx_app.h"
@@ -191,6 +199,9 @@ typedef struct MpxConsoleAppState {
   MpxLoader loader;
   MpxConsoleArtwork artwork;
   uint8_t plex_io[MPX_CONSOLE_IO_BYTES];
+  /* What pages seen before showed: see MpxKnown. */
+  MpxKnownRows known_rows[MPX_CONSOLE_KNOWN_ROWS];
+  MpxKnownPage known_pages[MPX_CONSOLE_KNOWN_PAGES];
   MpxMediaPlayer *player;
   MpxPlatformHal *hal;
   MpxConsoleHooks hooks;

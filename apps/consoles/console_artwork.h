@@ -233,10 +233,73 @@ static inline bool mpx_artwork_photo(MpxConsoleArtwork *art, MpxApp *app,
   return true;
 }
 
+/* A console with a disk keeps its pictures, each in one of so many places. What a
+ * place holds begins with the hash of its picture. */
+enum { MPX_ART_KEPT = 256, MPX_ART_KEPT_HEAD = 4 };
+static inline void mpx_artwork_key(uint32_t hash, char out[12]) {
+  snprintf(out, 12u, "art_%02x", (unsigned)(hash % MPX_ART_KEPT));
+}
+
+/* buf is as the disk has it, with the picture after MPX_ART_KEPT_HEAD. */
+static inline bool mpx_artwork_kept(const MpxStorageHal *storage, uint32_t hash,
+                                    uint8_t *buf, size_t cap, size_t *len) {
+  char key[12];
+  size_t n = 0u;
+  mpx_artwork_key(hash, key);
+  if (!storage->roomy ||
+      storage->read_blob(storage->ctx, key, buf, cap, &n) != MPX_OK ||
+      n <= MPX_ART_KEPT_HEAD || memcmp(buf, &hash, MPX_ART_KEPT_HEAD) != 0)
+    return false;
+  *len = n - MPX_ART_KEPT_HEAD;
+  return true;
+}
+
+static inline void mpx_artwork_keep(const MpxStorageHal *storage, uint32_t hash,
+                                    uint8_t *buf, size_t len) {
+  char key[12];
+  if (!storage->roomy)
+    return;
+  mpx_artwork_key(hash, key);
+  memcpy(buf, &hash, MPX_ART_KEPT_HEAD);
+  (void)storage->write_blob(storage->ctx, key, buf, len + MPX_ART_KEPT_HEAD);
+}
+
+static inline void mpx_artwork_forget(const MpxStorageHal *storage) {
+  char key[12];
+  for (uint32_t i = 0u; storage->roomy && i < MPX_ART_KEPT; ++i) {
+    mpx_artwork_key(i, key);
+    (void)storage->delete_blob(storage->ctx, key);
+  }
+}
+
+/* Decodes what st says has come for want, and uploads it. */
+static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
+                                   const MpxGfxHal *gfx, const MpxArtWant *want,
+                                   MpxStatus st, const uint8_t *data, size_t len);
+
+/* What the frame before asked for, from the disk, before the network is up. False
+ * when nothing of it is there. */
+static inline bool mpx_artwork_put_kept(MpxConsoleArtwork *art, MpxApp *app,
+                                        const MpxGfxHal *gfx,
+                                        const MpxStorageHal *storage,
+                                        uint8_t *buf, size_t cap) {
+  bool any = false;
+  for (size_t i = 0u; i < app->want_count && gfx->upload_texture != NULL; ++i) {
+    const MpxArtWant want = app->wants[i];
+    size_t len = 0u;
+    if (mpx_artwork_kept(storage, want.hash, buf, cap, &len)) {
+      mpx_artwork_put(art, app, gfx, &want, MPX_OK, buf + MPX_ART_KEPT_HEAD, len);
+      any = true;
+    }
+  }
+  return any;
+}
+
 /* Playback takes priority: only a paused picture or the row under the controls
  * waits for artwork. Reuses the client's response buffer between its requests. */
 static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
-                                    MpxPlexClient *plex, const MpxGfxHal *gfx) {
+                                    MpxPlexClient *plex, const MpxGfxHal *gfx,
+                                    const MpxStorageHal *storage) {
   if (gfx->upload_texture != NULL && mpx_artwork_photo(art, app, plex, gfx))
     return;
   if (app->want_count == 0u || gfx->upload_texture == NULL ||
@@ -245,18 +308,29 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   /* Drawing another frame while this waits rewrites the list. */
   const MpxArtWant want = app->wants[0];
   app->want_count = 0u;
-  uint32_t w = 0u, h = 0u;
+  uint8_t *data = plex->io_buf + MPX_ART_KEPT_HEAD;
   size_t len = 0u;
-  MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba)
-                     ? MPX_ERR_CAPACITY
-                     : mpx_plex_fetch_artwork(plex, want.path, want.form, want.w,
-                                              want.h, plex->io_buf, plex->io_cap,
-                                              &len);
-  if (st == MPX_ERR_CANCELLED)
-    return;
+  MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba) ? MPX_ERR_CAPACITY
+                                                                  : MPX_OK;
+  if (st == MPX_OK &&
+      !mpx_artwork_kept(storage, want.hash, plex->io_buf, plex->io_cap, &len)) {
+    st = mpx_plex_fetch_artwork(plex, want.path, want.form, want.w, want.h, data,
+                                plex->io_cap - MPX_ART_KEPT_HEAD, &len);
+    if (st == MPX_OK)
+      mpx_artwork_keep(storage, want.hash, plex->io_buf, len);
+  }
+  if (st != MPX_ERR_CANCELLED)
+    mpx_artwork_put(art, app, gfx, &want, st, data, len);
+}
+
+static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
+                                   const MpxGfxHal *gfx, const MpxArtWant *asked,
+                                   MpxStatus st, const uint8_t *data, size_t len) {
+  const MpxArtWant want = *asked;
+  uint32_t w = 0u, h = 0u;
   bool dark = false, clear = false;
   if (st == MPX_OK && (want.form == MPX_ART_TITLE || want.form == MPX_ART_CHANNEL)) {
-    st = mpx_png_decode_rgba(plex->io_buf, len, art->rgba, sizeof(art->rgba),
+    st = mpx_png_decode_rgba(data, len, art->rgba, sizeof(art->rgba),
                              want.w, want.h, &w, &h);
     const size_t pixels = st == MPX_OK ? (size_t)w * h : 0u;
     for (size_t i = 0u; i < pixels && !clear; ++i)
@@ -271,7 +345,7 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
                          dark ? MPX_COLOR_TEXT_PRIMARY_RGBA8
                               : MPX_COLOR_SURFACE2_RGBA8);
   } else if (st == MPX_OK)
-    st = mpx_jpeg_decode_rgba(&art->jpeg, plex->io_buf, len, art->rgba, want.w,
+    st = mpx_jpeg_decode_rgba(&art->jpeg, data, len, art->rgba, want.w,
                               want.h, &w, &h);
   MpxArtSlot *slot = mpx_artwork_slot(app, gfx);
   if (slot == NULL)
