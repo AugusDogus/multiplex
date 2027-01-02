@@ -1,3 +1,4 @@
+#include "mpx_recall.h"
 #include "mpx_settings.h"
 #include "mpx_ui.h"
 
@@ -618,7 +619,16 @@ static void tick_pin_pad(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
   }
 }
 
+/* Whether the row goes on to the title whose options these are. */
+static bool opens_title(const Row *row) {
+  return row->action == ROW_PLAY || row->action == ROW_ROOM ||
+         row->action == ROW_RESTART || row->action == ROW_DETAILS ||
+         row->action == ROW_SHOW || row->action == ROW_SEASON;
+}
+
 static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
+  if (app->screen == MPX_SCREEN_SEARCH && opens_title(row))
+    mpx_recents_add(app, app->query);
   switch (row->action) {
   case ROW_OPEN:
     mpx_panel_open(app, (MpxPanelKind)row->arg);

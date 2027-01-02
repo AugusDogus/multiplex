@@ -1869,9 +1869,17 @@ static void journey_revoked(void) {
 /* ---- A saved sign-in and a server that does not answer --------------------- */
 
 static bool on_reach(void) { return app()->screen == MPX_SCREEN_REACH; }
-static bool connecting(void) {
-  return on_reach() && says("Connecting to Multiplex Local") &&
-         says("Signed in as");
+/* Home taking shape, with its menu, and not a word about the server. */
+static bool taking_shape(void) {
+  const MpxTouchState *touch = &app()->touch;
+  bool rail = false, first = false;
+  for (size_t i = 0u; i < touch->count; ++i) {
+    rail = rail || touch->targets[i].kind == MPX_TOUCH_RAIL;
+    first = first || touch->targets[i].kind == MPX_TOUCH_TILE;
+  }
+  return state()->link == MPX_CONSOLE_LINK_WAITING &&
+         app()->screen == MPX_SCREEN_HOME && app()->home_count == 0u && rail && first &&
+         !says("Multiplex Local") && !says("Signed in");
 }
 static bool card(void) {
   return on_reach() && says("Cannot reach") && says("still signed in as");
@@ -1896,16 +1904,22 @@ static void power_off(void) {
   mpx_console_app_release(state());
 }
 
-/* Off and on again. Something says so from the first frame. */
+/* Off and on again. The app is there from the first frame. */
 static void restart(void) {
   power_off();
   g_left = 0u;
-  g_goal = connecting;
+  g_goal = taking_shape;
   g_goal_us = 0u;
   boot();
-  CHECK(g_goal_us != 0u, "a spinner says what it connects to");
+  CHECK(g_goal_us != 0u, "Home takes shape meanwhile");
   no_freeze("while it connects");
   g_goal = NULL;
+}
+
+static bool g_network;
+static bool network_up(void *ctx) {
+  (void)ctx;
+  return g_network;
 }
 
 static void still_signed_in(void) {
@@ -1938,6 +1952,64 @@ static void journey_reach_off(void) {
   still_signed_in();
 }
 
+static const char *g_library;
+static bool library_open(void) {
+  return app()->screen == MPX_SCREEN_LIBRARY && app()->library < app()->library_count &&
+         !strcmp(app()->libraries[app()->library].title, g_library) &&
+         app()->tab == MPX_TAB_LIBRARY;
+}
+static bool library_filled(void) { return library_open() && grid_ready(); }
+static bool online(void) { return state()->link == MPX_CONSOLE_LINK_ONLINE; }
+
+/* A page opened before the server answers is the one that stays. */
+static void journey_start_page(void) {
+  puts("A saved sign-in, a slow server, and a viewer who goes on");
+  sign_in_and_save();
+  const size_t rows = app()->library_count;
+  const bool live = app()->has_live_tv;
+  CHECK(live, "the server has Live TV");
+  state()->hooks.network_up = network_up;
+  g_network = false;
+  power_off();
+  g_left = 0u;
+  boot();
+  run_ms(300);
+  CHECK(taking_shape(), "Home takes shape");
+  CHECK(app()->library_count == rows && app()->has_live_tv == live,
+        "with the menu it had");
+  const uint16_t to = shows();
+  char name[MPX_APP_NAME_MAX];
+  memcpy(name, app()->libraries[to].title, sizeof(name));
+  g_library = name;
+  go(MPX_MENU_LIBRARY, to);
+  press(MPX_BTN_R1);
+  press(MPX_BTN_DOWN);
+  CHECK(library_open(), "a library opens");
+  server("{\"delayMs\":300}");
+  g_network = true;
+  eventually(online, "the server answers");
+  CHECK(library_open(), "the library is still open");
+  eventually(library_filled, "and fills");
+  still_signed_in();
+  server("{\"delayMs\":0}");
+
+  puts("The same, and the server takes too long");
+  g_network = false;
+  power_off();
+  boot();
+  run_ms(300);
+  go(MPX_MENU_SEARCH, 0u);
+  press(MPX_BTN_ACCEPT);
+  strcpy(g_typed, "a");
+  CHECK(typed(), "a letter is typed");
+  eventually(on_reach, "a card says that it takes long");
+  CHECK(says("Try Again") && says("Sign Out"), "with the ways on");
+  g_network = true;
+  eventually(online, "the server answers");
+  CHECK(app()->screen == MPX_SCREEN_SEARCH && typed(), "the search is still there");
+  eventually(results, "and finds something");
+}
+
 static void journey_reach_error(void) {
   puts("A saved sign-in, and the server answers with a 500");
   sign_in_and_save();
@@ -1962,12 +2034,6 @@ static void journey_reach_slow(void) {
   still_signed_in();
 }
 
-static bool g_network;
-static bool network_up(void *ctx) {
-  (void)ctx;
-  return g_network;
-}
-
 static void journey_reach_network(void) {
   puts("A saved sign-in, and no network");
   sign_in_and_save();
@@ -1979,12 +2045,13 @@ static void journey_reach_network(void) {
   still_signed_in();
 
   puts("The network comes up after the interface");
+  g_network = false;
   state()->hooks.network_up = network_up;
   power_off();
   g_left = 0u;
   boot();
   run_ms(4000);
-  CHECK(connecting(), "a spinner until then");
+  CHECK(taking_shape(), "Home takes shape until then");
   g_network = true;
   CHECK(until(at_home) < 1500u, "Home appears at once");
   still_signed_in();
@@ -2077,6 +2144,76 @@ static void journey_reach_sign_out(void) {
   power_off();
   boot();
   CHECK(has_code(), "the next start asks for one too");
+}
+
+static bool browses(void) {
+  return app()->screen == MPX_SCREEN_SEARCH && app()->browse_count > 0u &&
+         app()->browse[0].list.load == MPX_LOAD_READY && says("Browse") &&
+         says(app()->browse[0].items[0].title);
+}
+static bool browses_nothing(void) {
+  return app()->screen == MPX_SCREEN_SEARCH && app()->browse_count == 0u;
+}
+static bool in_category(void) {
+  return app()->screen == MPX_SCREEN_LIST &&
+         app()->grid.list.load == MPX_LOAD_READY && app()->grid.list.total > 0u;
+}
+
+/* What shows before typing: categories, and the last searches over them, which are
+ * still there after a restart and gone after signing out. */
+static void journey_search_start(void) {
+  puts("Looking around without typing");
+  sign_in_and_save();
+  server("{\"failing\":true}");
+  go(MPX_MENU_SEARCH, 0u);
+  eventually(browses_nothing, "what fails is left out");
+  CHECK(!says("Browse") && app()->message_ms <= app()->now_ms, "without a word");
+  server("{\"failing\":false}");
+  go(MPX_MENU_HOME, 0u);
+  go(MPX_MENU_SEARCH, 0u);
+  eventually(browses, "categories, the next time");
+  CHECK(!says("Recent"), "no searches yet");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(in_category, "a category opens");
+  press(MPX_BTN_BACK);
+  CHECK(browses() && app()->row == 1u, "Back is at it again");
+  press(MPX_BTN_BACK);
+  CHECK(app()->row == 0u, "and then in the field");
+
+  app()->key_index = 0u;
+  press(MPX_BTN_ACCEPT); /* a */
+  eventually(results, "results");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  eventually(on_detail, "a result opens");
+  settle();
+  restart();
+  eventually(home_ready, "Home, after a restart");
+  go(MPX_MENU_SEARCH, 0u);
+  eventually(browses, "categories");
+  CHECK(says("Recent") && says("Clear"), "what was searched for is remembered");
+  while (app()->row == 0u)
+    press(MPX_BTN_RIGHT);
+  press(MPX_BTN_ACCEPT);
+  strcpy(g_typed, "a");
+  CHECK(typed(), "and searched for again");
+  eventually(results, "results");
+  CHECK(app()->row == 1u, "with focus on the first");
+
+  go(MPX_MENU_PROFILE, 0u);
+  choose_row("Sign Out");
+  press(MPX_BTN_ACCEPT);
+  press(MPX_BTN_ACCEPT);
+  eventually(has_code, "signing out");
+  approve();
+  eventually(home_ready, "Home again");
+  settle();
+  go(MPX_MENU_SEARCH, 0u);
+  eventually(browses, "categories");
+  CHECK(!says("Recent"), "and no searches");
 }
 
 /* Opens the settings from the menu and leaves them as asked. */
@@ -2239,6 +2376,8 @@ int main(int argc, char **argv) {
                   {"touch", journey_touch},
                   {"away", journey_away},
                   {"revoked", journey_revoked},
+                  {"search-start", journey_search_start},
+                  {"start-page", journey_start_page},
                   {"reach-off", journey_reach_off},
                   {"reach-error", journey_reach_error},
                   {"reach-slow", journey_reach_slow},

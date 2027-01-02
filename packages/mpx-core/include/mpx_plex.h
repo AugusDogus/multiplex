@@ -132,6 +132,12 @@ MpxStatus mpx_plex_fetch_page(MpxPlexClient *client, MpxListSource source,
                               uint32_t start, uint32_t size,
                               MpxCatalogItem *out, size_t cap,
                               size_t *out_count, uint32_t *out_total);
+/* The categories of a library that are worth a look before the others: the ones most
+ * people look for, in their own order, and then the first of the rest. Returns how
+ * many there are. */
+MpxStatus mpx_plex_load_browse(MpxPlexClient *client, const char *path,
+                               MpxCatalogItem out[MPX_APP_BROWSE_ITEMS],
+                               size_t *out_count);
 /* Goes on with the titles of a list from list->next, as many as one answer has
  * room for. */
 MpxStatus mpx_plex_look_through(MpxPlexClient *client, const char *path,

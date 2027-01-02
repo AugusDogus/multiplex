@@ -77,9 +77,13 @@ static inline void mpx_console_play_on(void *ctx) {
       s, (mpx_console_time_us(s) - s->clock_origin_us) / UINT64_C(1000));
 }
 
-/* The viewer has gone on from the card to something else. */
+/* The viewer has gone on from the card to something else. Before there is one, a
+ * panel over the page waits along with it. */
+static inline bool mpx_console_reach_paused(const MpxConsoleAppState *s) {
+  return s->app.screen == MPX_SCREEN_REACH && s->app.panel_depth > 0u;
+}
 static inline bool mpx_console_reach_left(const MpxConsoleAppState *s) {
-  return s->app.panel_depth > 0u || s->app.request.kind != MPX_REQUEST_NONE;
+  return mpx_console_reach_paused(s) || s->app.request.kind != MPX_REQUEST_NONE;
 }
 
 /* Runs while a request waits, so that nothing ever freezes. */

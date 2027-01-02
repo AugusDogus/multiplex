@@ -24,6 +24,7 @@ typedef struct {
   bool xml, first;
 } CatalogCollection;
 
+char mpx_ascii_lower(char c);
 bool mpx_px_identifier(const char *s);
 bool mpx_px_path_id(const char *key);
 MpxStatus mpx_px_read_id(MpxStrSlice obj, const char *key, char *out,

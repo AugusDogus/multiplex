@@ -1638,7 +1638,7 @@ static size_t bare_length(const char *name) {
   return n;
 }
 
-static char lower(char c) {
+char mpx_ascii_lower(char c) {
   return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
 }
 
@@ -1656,7 +1656,7 @@ static bool same_name(const char *a, const char *b, bool loose) {
       j++;
     if (i == n || j == m)
       return i == n && j == m;
-    if (lower(a[i++]) != lower(b[j++]))
+    if (mpx_ascii_lower(a[i++]) != mpx_ascii_lower(b[j++]))
       return false;
   }
 }

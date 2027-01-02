@@ -188,11 +188,12 @@ static inline bool mpx_console_resume(MpxConsoleAppState *s,
   memcpy(s->plex.server_name, saved->server, sizeof(s->plex.server_name));
   memcpy(s->app.server_name, saved->server, sizeof(s->app.server_name));
   memcpy(s->app.profile_name, saved->profile, sizeof(s->app.profile_name));
-  s->link = MPX_CONSOLE_LINK_WAITING;
+  mpx_console_read_menu(s);
   s->app.reach = (MpxReach){.trying = true, .since_ms = s->now_ms};
-  s->app.prompt_col = 0u;
+  mpx_console_set_link(s, MPX_CONSOLE_LINK_WAITING);
   s->reach_tries = 0u;
-  (void)mpx_app_set_screen(&s->app, MPX_SCREEN_REACH);
+  /* Home, taking shape until the server answers. */
+  (void)mpx_app_set_screen(&s->app, MPX_SCREEN_HOME);
   return true;
 }
 
@@ -234,6 +235,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->app.language = mpx_language_of(hooks.language);
   mpx_console_read_settings(s);
   mpx_console_read_places(s);
+  mpx_console_read_recents(s);
   if (st == MPX_OK) {
     st = mpx_console_configure(s, hal, cfg, server_url_opt);
   }
@@ -382,6 +384,7 @@ static inline void mpx_console_app_frame(MpxConsoleAppState *s,
     }
   }
   mpx_console_remember_places(s);
+  mpx_console_remember_viewer(s);
   mpx_console_retry_stop(s, false);
   mpx_console_draw(s);
   char perf_buf[384];
@@ -403,6 +406,7 @@ static inline void mpx_console_app_finish(MpxConsoleAppState *s,
   s->app.player_paused = true; /* No film is left to disturb. */
   mpx_console_remember_settings(s);
   mpx_console_remember_places(s);
+  mpx_console_remember_viewer(s);
   mpx_console_close_room(s, false);
   printf("MPX_CONSOLE exit link=%d screen=%d frames=%" PRIu64 "\n",
          (int)s->link, (int)s->app.screen, s->app.perf.frame_index);

@@ -41,6 +41,10 @@ enum {
   MPX_APP_PIN_CODE_MAX = 8,
   MPX_APP_ROOM_CODE_MAX = 64,
   MPX_APP_QUERY_MAX = 96, /* 47 Cyrillic letters, or 31 Georgian ones. */
+  MPX_APP_RECENTS = 5,       /* Searches remembered for a profile, */
+  MPX_APP_RECENTS_KEPT = 20, /* and for all of them. */
+  MPX_APP_BROWSE = 3,        /* Libraries whose categories show before typing, */
+  MPX_APP_BROWSE_ITEMS = 6,  /* and how many of each. */
   MPX_APP_MAX_MARKERS = 8,
   MPX_APP_LIBRARIES = 16,
   /* A list keeps a window of its rows: item i lives in slot i % capacity, so a
@@ -86,7 +90,7 @@ typedef enum MpxScreen {
   MPX_SCREEN_LIBRARIES = 10,
   MPX_SCREEN_ALBUM = 11, /* An album or a playlist of songs. */
   MPX_SCREEN_MUSIC = 12, /* The song that plays, large. */
-  MPX_SCREEN_REACH = 13, /* Signed in, and the server has not answered yet. */
+  MPX_SCREEN_REACH = 13, /* Signed in, and the server does not answer. */
   MPX_SCREEN_PHOTO = 14  /* A photo of the grid under it, as large as it goes. */
 } MpxScreen;
 
@@ -99,6 +103,7 @@ typedef enum MpxReachWhy {
 } MpxReachWhy;
 
 typedef struct MpxReach {
+  bool waiting; /* Signed in, and the server has yet to answer for the first time. */
   MpxReachWhy why;
   bool trying;
   bool again; /* Asked for. The runner tries and clears this. */
@@ -224,6 +229,18 @@ typedef struct MpxGrid {
   MpxList list;
   MpxCatalogItem items[MPX_APP_GRID_ITEMS];
 } MpxGrid;
+
+/* The first categories of a library, as the search page shows them. */
+typedef struct MpxBrowse {
+  uint16_t library;
+  MpxList list;
+  MpxCatalogItem items[MPX_APP_BROWSE_ITEMS];
+} MpxBrowse;
+
+typedef struct MpxRecent {
+  uint32_t who; /* Which profile searched for it. */
+  char words[MPX_APP_QUERY_MAX];
+} MpxRecent;
 
 /* What is known of the titles of an album, a collection or a playlist, from the
  * first up to next. */
@@ -728,6 +745,7 @@ typedef struct MpxApp {
   MpxLibrary libraries[MPX_APP_LIBRARIES];
   size_t library_count;
   bool has_live_tv;
+  bool menu_changed; /* Either was loaded. The runner stores them and clears this. */
   MpxLoad libraries_load, home_load;
   MpxShelf home[MPX_APP_HOME_SHELVES];
   size_t home_count;
@@ -780,6 +798,15 @@ typedef struct MpxApp {
   bool keys_chosen, keys_used;
   bool composing; /* More letters may go into the last Korean syllable. */
   uint64_t search_due_ms;
+  /* What shows before anything is typed. */
+  MpxRecent recents[MPX_APP_RECENTS_KEPT]; /* Newest first. */
+  uint8_t recent_count;
+  bool recents_changed; /* The runner stores them and clears this. */
+  MpxBrowse browse[MPX_APP_BROWSE];
+  uint8_t browse_count;
+  MpxLoad browse_load; /* IDLE until it follows from the libraries. */
+  int16_t search_from, search_to; /* How far it is scrolled, in pixels. */
+  uint64_t search_ms;
 
   MpxGuide guide;
 
@@ -898,8 +925,15 @@ void mpx_app_apply_progress(MpxApp *app, const char *key, uint64_t at_ms);
  * syllable yet. */
 size_t mpx_app_query_len(const MpxApp *app);
 
+/* The row of the search page that app->browse[at] is. */
+size_t mpx_search_row(const MpxApp *app, size_t at);
+
 /* Opens an item's page, or plays it if it has none. */
 void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item);
+/* The libraries as the server lists them now. Every page keeps its own. */
+void mpx_app_put_libraries(MpxApp *app, const MpxLibrary *libraries, size_t count);
+/* The server has answered at last. What the viewer opened meanwhile stays open. */
+void mpx_app_reached(MpxApp *app);
 /* Opens the library item a watchlist entry was found as. */
 void mpx_app_open_found(MpxApp *app, const MpxCatalogItem *item);
 /* Plays a library item now. from_ms UINT32_MAX resumes. */

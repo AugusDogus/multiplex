@@ -277,6 +277,31 @@ static void length_of(const MpxCatalogItem *item, char *out, size_t cap) {
     (void)mpx_format_duration(item->duration_ms, out, cap);
 }
 
+/* A row that is still to come: number, picture, its lines and its length. */
+static void render_blank(MpxUi *ui, MpxRect r, const Rows *rows, int16_t pad) {
+  const bool album = ui->app->item.type == MPX_ITEM_ALBUM;
+  const bool two = !album && !(ui->sd && ui->app->item.kind == MPX_MEDIA_MUSIC);
+  const int16_t line = mpx_ui_line(ui->font.body), px = ui->font.body;
+  const int16_t small = two ? mpx_ui_line(ui->font.note) : 0;
+  const int16_t y = (int16_t)((r.y + (r.h - line - small) / 2) & ~1);
+  int16_t x = (int16_t)(r.x + pad / 2 + px / 2);
+  mpx_ui_bone(ui, (MpxRect){x, (int16_t)((r.y + (r.h - line) / 2) & ~1), px, line});
+  mpx_ui_bone(ui, (MpxRect){(int16_t)(r.x + r.w - pad - 2 * px),
+                            (int16_t)((r.y + (r.h - line) / 2) & ~1),
+                            (int16_t)(2 * px), line});
+  x = (int16_t)(r.x + pad / 2 + px * 2 + pad / 2);
+  if (rows->art > 0) {
+    const int16_t air = ui->sd ? 4 : mpx_ui_px(ui, 8);
+    mpx_ui_fill(ui, (MpxRect){x, (int16_t)(r.y + air), rows->art,
+                              (int16_t)(r.h - 2 * air)},
+                MPX_UI_BONE, ui->radius);
+    x = (int16_t)(x + rows->art + (ui->sd ? 10 : pad));
+  }
+  mpx_ui_bone(ui, (MpxRect){x, y, (int16_t)(r.w / 3), line});
+  if (two)
+    mpx_ui_bone(ui, (MpxRect){x, (int16_t)(y + line), (int16_t)(r.w / 5), small});
+}
+
 static void render_row(MpxUi *ui, MpxRect r, const Rows *rows, uint32_t index,
                        bool focused) {
   const MpxApp *app = ui->app;
@@ -284,11 +309,7 @@ static void render_row(MpxUi *ui, MpxRect r, const Rows *rows, uint32_t index,
       mpx_list_at(&app->grid.list, app->grid.items, index);
   const int16_t pad = ui->sd ? 6 : mpx_ui_px(ui, 24);
   if (item == NULL) {
-    const int16_t bone = (int16_t)(ui->font.body & ~1);
-    mpx_ui_fill(ui,
-                (MpxRect){(int16_t)(r.x + pad), (int16_t)((r.y + (r.h - bone) / 2) & ~1),
-                          (int16_t)(r.w / 2), bone},
-                mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xA0u), 4);
+    render_blank(ui, r, rows, pad);
     return;
   }
   if (focused)

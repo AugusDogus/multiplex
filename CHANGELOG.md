@@ -104,6 +104,9 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - **The Android app** is much smaller: 3.7 MB instead of 19 MB.
 - **The TV guide in the web app** offers to have your server fetch the guide again when it is empty. Pointing at a channel shows its full name, and the description of a long program follows the pointer.
 - **Consoles**: Sign Out asks once more before it signs you out. A filtered library says what it is filtered by. A wrong PIN is told right above the digits. When your server does not answer, plain text in the middle of the screen says so, without a card.
+- Consoles: the app is there as soon as it starts, with its menu and Home taking shape, instead of a page that says it is connecting. A library, Search or Live TV opened meanwhile stays open when your server answers.
+- Consoles: Search shows your last five searches and categories to look through before you type anything. Searches stay on the console, for each profile, until you sign out.
+- Consoles: pages that load show the shapes of what is coming down to the bottom of the screen, in its places, so nothing moves when it arrives. A library says its name beside its tabs.
 - **Continue Watching on a phone** has Restart in the web app's sheet again, and says when you last watched, the age rating, the library and the server.
 - **Search in the web app** says in the middle that it is searching, or that there is nothing, and Reset saved themes asks before it does.
 - **The desktop app** fills the width of its window with posters and always shows the name of the page you are on. Its menus have pictures beside their entries, and the player's menus open above the seek bar.

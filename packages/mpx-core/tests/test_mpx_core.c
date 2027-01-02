@@ -1502,8 +1502,8 @@ static void run_atlas_tests(void) {
                  MPX_FONT_FACE_COUNT *
                      (sizeof(MpxFontFace) +
                       MPX_FONT_GLYPH_COUNT * sizeof(MpxFontGlyph)) <=
-             640u * 1024u,
-         "atlas and metrics fit within 640 KiB");
+             641u * 1024u,
+         "atlas and metrics fit within 641 KiB");
 
   /* The play triangle is whole, mirrored about its axis, and sits level with
    * the capitals beside it on every face. */

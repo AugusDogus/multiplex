@@ -44,6 +44,9 @@ typedef struct MpxLoader {
 
 /* Starts over: libraries, Home and the current page. */
 void mpx_loader_reset(MpxLoader *loader, MpxApp *app, const char *together_url);
+/* The same for a server that answers for the first time. What is known of it from
+ * before, and the page the viewer opened meanwhile, stay until they are loaded. */
+void mpx_loader_start(MpxLoader *loader, MpxApp *app, const char *together_url);
 /* MPX_ERR_UNAUTHORIZED means the token was refused. Every other failure has
  * been shown to the viewer, or will be retried. */
 MpxStatus mpx_loader_step(MpxLoader *loader, MpxPlexClient *client, MpxApp *app,

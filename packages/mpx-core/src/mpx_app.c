@@ -847,10 +847,13 @@ static Page page_of(MpxScreen screen) {
 
 /* Changes with anything Down can move on a page. */
 static uint32_t place_of(const MpxApp *app) {
-  const uint32_t parts[] = {(uint32_t)app->screen, app->row,  app->home_row,
-                            app->col,              app->tab,  app->key_index,
-                            app->grid.list.focus,  app->guide.focus,
-                            app->guide.cursor_s,   app->panel_depth};
+  const int browsed = app->screen == MPX_SCREEN_SEARCH ? mpx_search_browsed(app) : -1;
+  const uint32_t parts[] = {
+      (uint32_t)app->screen, app->row,  app->home_row,
+      app->col,              app->tab,  app->key_index,
+      app->grid.list.focus,  app->guide.focus,
+      app->guide.cursor_s,   app->panel_depth,
+      browsed >= 0 ? app->browse[browsed].list.focus : 0u};
   uint32_t hash = 2166136261u;
   for (size_t i = 0u; i < sizeof(parts) / sizeof(parts[0]); ++i)
     hash = (hash ^ parts[i]) * 16777619u;
@@ -877,6 +880,7 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
   uint64_t delta_ms = now_ms > app->now_ms ? now_ms - app->now_ms : 0u;
   app->now_ms = now_ms;
   app->player_seek = false;
+  mpx_reach_follow(app);
   const MpxRequestKind busy = app->request.kind;
   MpxInputState now = input != NULL ? *input : idle;
   mpx_idle_input(app, &now);

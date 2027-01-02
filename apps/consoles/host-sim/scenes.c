@@ -1,6 +1,7 @@
 /* Every page at every tier from fixed data: the visual oracle, and what the
  * 480i gate checks on each run. Needs no server. */
 #include "../../../packages/mpx-core/src/mpx_ui.h"
+#include "mpx_recall.h"
 #include "mpx_settings.h"
 #include "scenes.h"
 
@@ -67,6 +68,38 @@ static void home_loading(MpxApp *app) {
   app->home_count = 0u;
   app->home_load = MPX_LOAD_WANTED;
   rest(app);
+}
+
+/* Signed in, and the server has yet to answer. What the menu lists is known. */
+static void start(MpxApp *app) {
+  app->is_demo_mode = false;
+  app->libraries_load = MPX_LOAD_IDLE;
+  app->home_load = MPX_LOAD_IDLE;
+  app->home_count = 0u;
+  app->has_live_tv = true;
+  app->reach = (MpxReach){.waiting = true, .trying = true, .since_ms = app->now_ms};
+  app->ambient[0] = app->ambient_next[0] = '\0';
+  rest(app);
+}
+
+static void start_menu(MpxApp *app) {
+  start(app);
+  press(app, MPX_BTN_LEFT);
+  press(app, MPX_BTN_DOWN);
+}
+
+static void start_library(MpxApp *app) {
+  start_menu(app);
+  press(app, MPX_BTN_ACCEPT);
+  rest(app);
+}
+
+static void start_search(MpxApp *app) {
+  start(app);
+  app->library_count = 0u; /* Not known either, the first time. */
+  press(app, MPX_BTN_LEFT);
+  press(app, MPX_BTN_UP);
+  press(app, MPX_BTN_ACCEPT);
 }
 
 static void menu(MpxApp *app) {
@@ -206,6 +239,25 @@ static void library_categories(MpxApp *app) {
   rest(app);
 }
 
+/* Under the longest name a library has. */
+static void library_long_name(MpxApp *app) {
+  library_grid(app);
+  strcpy(app->libraries[0].title, "Documentaries and Concert Films");
+}
+
+static void library_recommended_loading(MpxApp *app) {
+  press(app, MPX_BTN_LEFT);
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_ACCEPT);
+  rest(app);
+}
+
+static void categories_loading(MpxApp *app) {
+  library_categories(app);
+  app->grid.list.load = MPX_LOAD_WANTED;
+  memset(app->grid.items, 0, sizeof(app->grid.items));
+}
+
 static void detail_fixture(MpxApp *app) {
   static const char *const cast[][2] = {
       {"Ana Reyes", "Captain Ilsa Marr"}, {"Tom Okafor", "Engineer"},
@@ -246,6 +298,13 @@ static void movie_page(MpxApp *app) {
   press(app, MPX_BTN_ACCEPT);
   app->is_demo_mode = false;
   detail_fixture(app);
+  rest(app);
+}
+
+static void movie_loading(MpxApp *app) {
+  press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_ACCEPT);
+  app->is_demo_mode = false;
   rest(app);
 }
 
@@ -296,6 +355,13 @@ static void season(MpxApp *app) {
   rest(app);
 }
 
+static void season_loading(MpxApp *app) {
+  season(app);
+  app->shelves[0].list.load = MPX_LOAD_WANTED;
+  memset(app->shelves[0].items, 0, sizeof(app->shelves[0].items));
+  app->ambient[0] = app->ambient_next[0] = '\0';
+}
+
 static void season_actions(MpxApp *app) {
   season(app);
   press(app, MPX_BTN_DOWN);
@@ -316,6 +382,69 @@ static void search(MpxApp *app) {
   app->shelf_count = 2u;
   app->shelves_load = MPX_LOAD_READY;
   rest(app);
+}
+
+static void search_loading(MpxApp *app) {
+  search(app);
+  app->shelf_count = 0u;
+  app->shelves_load = MPX_LOAD_WANTED;
+}
+
+/* Nothing typed yet: the last searches, and categories of two libraries. */
+static void search_start(MpxApp *app) {
+  static const char *const words[] = {"studio ghibli", "the long way to a small planet",
+                                      "top gun", "star trek", "blue exorcist"};
+  static const char *const names[] = {"Action",          "Adventure", "Animation",
+                                      "Science Fiction", "Crime",     "Documentary"};
+  app->is_demo_mode = false;
+  for (size_t i = 0u; i < 5u; ++i)
+    mpx_recents_add(app, words[i]);
+  (void)mpx_app_set_screen(app, MPX_SCREEN_SEARCH);
+  rest(app);
+  for (uint32_t b = 0u; b < app->browse_count; ++b) {
+    MpxList *list = &app->browse[b].list;
+    list->load = MPX_LOAD_READY;
+    list->total = MPX_APP_BROWSE_ITEMS;
+    for (uint32_t i = 0u; i < list->total; ++i) {
+      MpxCatalogItem item = {.type = MPX_ITEM_CATEGORY};
+      strcpy(item.title, names[i]);
+      strcpy(item.thumb, (b == 0u ? movie(app, i) : episode(app, i))->art);
+      mpx_list_put(list, app->browse[b].items, i, &item);
+    }
+  }
+}
+
+static void search_recent(MpxApp *app) {
+  search_start(app);
+  for (int i = 0; i < 6; ++i)
+    press(app, MPX_BTN_RIGHT);
+  press(app, MPX_BTN_DOWN);
+  rest(app);
+}
+
+/* On a category, over the brightest pictures. */
+static void search_browse(MpxApp *app) {
+  search_recent(app);
+  for (uint32_t i = 0u; i < MPX_APP_BROWSE_ITEMS; i += 2u)
+    strcpy(app->browse[0].items[i].thumb, "#1199");
+  for (int i = 0; i < 5; ++i)
+    press(app, MPX_BTN_DOWN);
+  press(app, MPX_BTN_RIGHT);
+}
+
+static void search_browse_last(MpxApp *app) {
+  search_browse(app);
+  for (int i = 0; i < 6; ++i)
+    press(app, MPX_BTN_DOWN);
+}
+
+static void search_start_loading(MpxApp *app) {
+  search_start(app);
+  mpx_recents_clear(app);
+  for (size_t b = 0u; b < app->browse_count; ++b) {
+    app->browse[b].list.load = MPX_LOAD_WANTED;
+    memset(app->browse[b].items, 0, sizeof(app->browse[b].items));
+  }
 }
 
 static void guide_fixture(MpxApp *app) {
@@ -564,6 +693,12 @@ static void album(MpxApp *app) {
   songs(app, MPX_ITEM_ALBUM);
   plays_song(app, 1u);
   app->grid.list.focus = 4u;
+}
+
+static void album_loading(MpxApp *app) {
+  songs(app, MPX_ITEM_ALBUM);
+  app->grid.list.load = MPX_LOAD_WANTED;
+  memset(app->grid.items, 0, sizeof(app->grid.items));
 }
 
 static void song_list(MpxApp *app) {
@@ -1058,11 +1193,6 @@ static void search_nothing(MpxApp *app) {
   strcpy(app->query, "zzyzx");
   app->shelf_count = 0u;
   app->shelves_load = MPX_LOAD_READY;
-  rest(app);
-}
-
-static void search_start(MpxApp *app) {
-  (void)mpx_app_set_screen(app, MPX_SCREEN_SEARCH);
   rest(app);
 }
 
@@ -1580,6 +1710,10 @@ static void pin(MpxApp *app) {
 const Scene scenes[] = {
     {"pin", pin},
     {"reach", reach},
+    {"start", start},
+    {"start-menu", start_menu},
+    {"start-library", start_library},
+    {"start-search", start_search},
     {"reach-server", reach_server},
     {"reach-network", reach_network},
     {"reach-error", reach_error},
@@ -1600,14 +1734,24 @@ const Scene scenes[] = {
     {"about", about},
     {"pin-refused", pin_refused},
     {"library", library_grid},
+    {"library-long-name", library_long_name},
+    {"library-recommended-loading", library_recommended_loading},
+    {"categories-loading", categories_loading},
     {"library-letters", library_letters},
     {"library-letters-light", library_letters_light},
     {"categories", library_categories},
     {"movie", movie_page},
+    {"movie-loading", movie_loading},
+    {"season-loading", season_loading},
     {"movie-cast", movie_cast},
     {"season", season},
     {"season-actions", season_actions},
     {"search", search},
+    {"search-loading", search_loading},
+    {"search-recent", search_recent},
+    {"search-browse", search_browse},
+    {"search-browse-last", search_browse_last},
+    {"search-start-loading", search_start_loading},
     {"guide", guide},
     {"guide-tuning", guide_tuning},
     {"room", room},
@@ -1625,6 +1769,7 @@ const Scene scenes[] = {
     {"player-chapters", player_chapters},
     {"player-up-next", player_up_next},
     {"album", album},
+    {"album-loading", album_loading},
     {"song-list", song_list},
     {"music", music},
     {"music-long", music_long},

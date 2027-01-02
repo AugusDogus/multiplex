@@ -5,6 +5,7 @@
 #include "mpx_fb_render.h"
 #include "mpx_font_atlas.h"
 #include "mpx_loader.h"
+#include "mpx_recall.h"
 #include "../src/mpx_ui.h"
 
 #include <inttypes.h>
@@ -950,7 +951,7 @@ static void test_korean(void) {
   EXPECT(app.shelves_load == MPX_LOAD_IDLE && mpx_app_query_len(&app) == 0u,
          "a first letter alone asks for nothing");
   render("one letter");
-  EXPECT(says_start("Find movies"), "nor says that nothing was found");
+  EXPECT(!says_start("No results"), "nor says that nothing was found");
   korean_keys("ㅣ");
   wait_ms(500u);
   EXPECT(app.shelves_load == MPX_LOAD_WANTED, "a syllable does");
@@ -2581,7 +2582,141 @@ static void test_live_pages(void) {
          states);
 }
 
-/* Signed in, and the server does not answer: a spinner, then a card. */
+/* How far down the tiles of a page that is still loading go. */
+static int16_t lowest_shape(void) {
+  const int16_t hints = find_text("Select")->rect.y;
+  int16_t low = 0;
+  for (size_t i = 0u; i < list.cmd_count; ++i) {
+    const MpxDrawCmd *cmd = &list.cmds[i];
+    if ((cmd->type == MPX_DRAW_GRADIENT_QUAD || cmd->type == MPX_DRAW_ROUND_RECT_9SLICE) &&
+        cmd->rect.x > 0 && cmd->rect.w < list.layout.viewport.w / 2 &&
+        cmd->rect.y < hints - 4 && cmd->rect.y + cmd->rect.h > low)
+      low = (int16_t)(cmd->rect.y + cmd->rect.h);
+  }
+  return low;
+}
+
+/* Every grid and every stack of shelves that waits goes on to the hints. */
+static void test_skeletons(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    const int16_t room = tiers[t] == MPX_TIER_4 ? 72 : tiers[t] == MPX_TIER_3 ? 60 : 70;
+    for (uint8_t tab = 0u; tab < MPX_TAB_COUNT; ++tab) {
+      start_live(tiers[t]);
+      mpx_nav_open_library(&app, 0u);
+      app.tab_mask = 31u;
+      mpx_nav_set_tab(&app, tab);
+      render("a library that loads");
+      EXPECT(says("Movies"), "the page names its library");
+      EXPECT(lowest_shape() + room >= find_text("Select")->rect.y,
+             "tab %u ends at %d over hints at %d (tier %u)", (unsigned)tab,
+             (int)lowest_shape(), (int)find_text("Select")->rect.y, (unsigned)app.tier);
+    }
+    start_live(tiers[t]);
+    app.home_load = MPX_LOAD_WANTED;
+    render("Home that loads");
+    EXPECT(lowest_shape() + room >= find_text("Select")->rect.y, "Home too");
+    EXPECT(!says("Continue Watching"), "and promises no shelf");
+  }
+}
+
+/* Under a grid that loads is room for its letters, so no poster moves when they
+ * come. */
+static void test_letters_have_room(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    mpx_nav_open_library(&app, 0u);
+    mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+    app.row = 2u;
+    render("before the letters");
+    const MpxRect before = app.touch.targets[4].rect;
+    app.letters_load = MPX_LOAD_READY;
+    app.letter_count = 3u;
+    for (uint32_t i = 0u; i < 3u; ++i)
+      app.letters[i] = (MpxLetter){{(char)('A' + i), '\0'}, i * 20u};
+    render("with them");
+    const MpxRect after = app.touch.targets[4].rect;
+    EXPECT(app.touch.targets[4].kind == MPX_TOUCH_TILE && before.x == after.x &&
+               before.y == after.y && before.w == after.w,
+           "posters stay where they were (tier %u)", (unsigned)app.tier);
+  }
+}
+
+/* The app is there from the first frame, and can be used before the server answers. */
+static void test_waiting_start(void) {
+  static const char *const never[] = {"Connecting", "Signed in", "Waiting", "Loading"};
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    app.libraries_load = app.home_load = MPX_LOAD_IDLE;
+    app.has_live_tv = true;
+    app.reach = (MpxReach){.waiting = true, .trying = true, .since_ms = app.now_ms};
+    wait_ms(50u);
+    render("the start");
+    for (size_t i = 0u; i < 4u; ++i)
+      EXPECT(!says_part(never[i]), "it says nothing about '%s'", never[i]);
+    EXPECT(app.screen == MPX_SCREEN_HOME, "Home takes shape");
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_MENU);
+    press(MPX_BTN_PLAY_PAUSE);
+    press(MPX_BTN_LEFT);
+    render("the menu meanwhile");
+    EXPECT(app.menu_open && says("Movies") && says("TV Shows") && says("Live TV"),
+           "the menu is whole already");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    press(MPX_BTN_R1);
+    press(MPX_BTN_DOWN);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.library == 1u &&
+               app.tab == MPX_TAB_LIBRARY,
+           "a library opens");
+    render("a library meanwhile");
+
+    /* The server lists them the other way round, and there is one more. */
+    const MpxLibrary now[] = {app.libraries[1], app.libraries[0], app.libraries[0]};
+    MpxLibrary listed[3];
+    memcpy(listed, now, sizeof(listed));
+    strcpy(listed[2].key, "9");
+    const uint8_t row = app.row;
+    app.reach.waiting = false;
+    mpx_app_put_libraries(&app, listed, 3u);
+    mpx_app_reached(&app);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.library == 0u &&
+               app.tab == MPX_TAB_LIBRARY && app.row == row && app.stack_depth == 0u &&
+               app.grid.list.load == MPX_LOAD_WANTED,
+           "the same library stays open, and loads");
+
+    /* No answer for a while: the card, and then back to where the viewer was. */
+    app.reach = (MpxReach){.waiting = true, .trying = true, .since_ms = app.now_ms};
+    press(MPX_BTN_L1);
+    wait_ms(7000u);
+    EXPECT(app.screen == MPX_SCREEN_REACH, "after a while the page says why");
+    render("the card");
+    EXPECT(says("Waiting for Attic") && says("Try Again"), "in words");
+    app.reach.waiting = false;
+    mpx_app_put_libraries(&app, listed, 3u);
+    mpx_app_reached(&app);
+    EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.library == 0u &&
+               app.tab == MPX_TAB_RECOMMENDED && app.shelves_load == MPX_LOAD_WANTED,
+           "the library is open again");
+
+    /* It has gone from the server. */
+    mpx_app_put_libraries(&app, &listed[1], 1u);
+    EXPECT(app.screen == MPX_SCREEN_HOME && app.library == 0u,
+           "without its library a page gives way to Home");
+
+    /* A panel or the menu is not taken away. */
+    app.reach = (MpxReach){.waiting = true, .why = MPX_REACH_SERVER};
+    mpx_panel_open(&app, MPX_PANEL_PLAYBACK);
+    wait_ms(50u);
+    EXPECT(app.screen == MPX_SCREEN_HOME && app.panel_depth == 1u,
+           "nothing changes under a panel");
+    mpx_app_reached(&app);
+    EXPECT(app.panel_depth == 1u, "nor does an answer close it");
+  }
+}
+
+/* Signed in, and the server does not answer: the card. */
 static void test_reach_page(void) {
   static const MpxReachWhy whys[] = {MPX_REACH_FIRST, MPX_REACH_NETWORK,
                                      MPX_REACH_SERVER, MPX_REACH_ERROR};
@@ -2593,15 +2728,6 @@ static void test_reach_page(void) {
     mpx_copy_text(app.server_name, sizeof(app.server_name), "Attic");
     mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Robin");
     app.reach = (MpxReach){.trying = true, .since_ms = app.now_ms};
-    render("reach spinner");
-    EXPECT(says("Connecting to Attic") && says("Signed in as Robin"),
-           "it says who and what it waits for");
-    press(MPX_BTN_ACCEPT);
-    EXPECT(!app.reach.again && app.request.kind == MPX_REQUEST_NONE,
-           "there is nothing to press under the spinner");
-    app.reach.since_ms = app.now_ms;
-    for (int i = 0; i < 12; ++i)
-      (void)mpx_app_tick(&app, NULL, app.now_ms + 600u);
     render("reach slow");
     EXPECT(says("Waiting for Attic") && says("Still trying"),
            "a server that takes long gets the card too");
@@ -2647,6 +2773,271 @@ static void test_reach_page(void) {
     tap_text("Press Again");
     EXPECT(app.request.kind == MPX_REQUEST_SIGN_OUT, "a second tap signs out");
   }
+}
+
+/* ---- Search before typing -------------------------------------------------- */
+
+static bool recent_is(size_t at, const char *words) {
+  const char *all[MPX_APP_RECENTS];
+  return at < mpx_recents(&app, all) && !strcmp(all[at], words);
+}
+
+static void test_recents(void) {
+  const char *all[MPX_APP_RECENTS];
+  start_live(MPX_TIER_4);
+  static const char *const words[] = {"one", "two", "three", "four", "five", "six"};
+  for (size_t i = 0u; i < 6u; ++i)
+    mpx_recents_add(&app, words[i]);
+  EXPECT(mpx_recents(&app, all) == 5u && recent_is(0u, "six") && recent_is(4u, "two"),
+         "the last five, newest first");
+  app.recents_changed = false;
+  mpx_recents_add(&app, "  FOUR ");
+  EXPECT(mpx_recents(&app, all) == 5u && recent_is(0u, "FOUR") && recent_is(3u, "three") &&
+             app.recents_changed,
+         "the same words move to the front");
+  mpx_recents_add(&app, "  ");
+  EXPECT(recent_is(0u, "FOUR"), "spaces are nothing to look for");
+  mpx_recents_add(&app, "ελλάδα");
+  mpx_recents_add(&app, "ΕΛΛάΔΑ");
+  EXPECT(recent_is(0u, "ΕΛΛάΔΑ") && recent_is(1u, "FOUR"), "in any alphabet");
+
+  mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Kim");
+  EXPECT(mpx_recents(&app, all) == 0u, "another profile has its own");
+  mpx_recents_add(&app, "seven");
+  char text[MPX_RECALL_TEXT];
+  (void)mpx_recents_write(&app, text);
+  app.recent_count = 0u;
+  mpx_recents_read(&app, text);
+  EXPECT(mpx_recents(&app, all) == 1u && recent_is(0u, "seven"), "kept and read back");
+  mpx_recents_clear(&app);
+  EXPECT(mpx_recents(&app, all) == 0u, "Clear takes them");
+  mpx_copy_text(app.profile_name, sizeof(app.profile_name), "Sam");
+  EXPECT(mpx_recents(&app, all) == 5u && recent_is(0u, "ΕΛΛάΔΑ"), "but nobody else's");
+
+  /* The longest ones of several profiles: the newest are stored whole. */
+  app.recent_count = 0u;
+  for (unsigned i = 0u; i < 3u * MPX_APP_RECENTS_KEPT; ++i) {
+    char longest[MPX_APP_QUERY_MAX];
+    memset(longest, 'a' + (int)(i % 26u), sizeof(longest) - 1u);
+    longest[sizeof(longest) - 1u] = '\0';
+    snprintf(app.profile_name, sizeof(app.profile_name), "Viewer %u", i % 7u);
+    mpx_recents_add(&app, longest);
+  }
+  const size_t len = mpx_recents_write(&app, text);
+  EXPECT(len == strlen(text) && len < MPX_RECALL_TEXT, "%u bytes", (unsigned)len);
+  const MpxRecent newest = app.recents[0];
+  mpx_recents_read(&app, text);
+  EXPECT(app.recent_count > 4u && app.recents[0].who == newest.who &&
+             !strcmp(app.recents[0].words, newest.words),
+         "the newest stay");
+  static const char *const odd[] = {"", "\n\n", "zz", "12345678", "12345678 ",
+                                    "1234567g", "nonsense text that goes on\n"};
+  for (size_t i = 0u; i < sizeof(odd) / sizeof(odd[0]); ++i) {
+    mpx_recents_read(&app, odd[i]);
+    EXPECT(app.recent_count == 0u, "nothing in '%s'", odd[i]);
+  }
+}
+
+/* What the menu lists comes back as it was. */
+static void test_menu_kept(void) {
+  char text[MPX_RECALL_TEXT];
+  start_live(MPX_TIER_4);
+  app.libraries[1].pinned = true;
+  app.libraries[1].form = MPX_CJK_FORM_TAIWAN;
+  app.libraries[1].keys = MPX_KEYS_KOREAN;
+  mpx_copy_text(app.libraries[0].title, sizeof(app.libraries[0].title), "Films 7 m101 x");
+  app.has_live_tv = true;
+  static MpxLibrary was[MPX_APP_LIBRARIES];
+  memcpy(was, app.libraries, sizeof(was));
+  (void)mpx_menu_write(&app, text);
+  memset(app.libraries, 0, sizeof(app.libraries));
+  app.library_count = 0u;
+  app.has_live_tv = false;
+  mpx_menu_read(&app, text);
+  EXPECT(app.has_live_tv && app.library_count == 2u, "both libraries and Live TV");
+  for (size_t i = 0u; i < 2u; ++i)
+    EXPECT(!strcmp(app.libraries[i].key, was[i].key) &&
+               !strcmp(app.libraries[i].title, was[i].title) &&
+               app.libraries[i].type == was[i].type &&
+               app.libraries[i].kind == was[i].kind &&
+               app.libraries[i].pinned == was[i].pinned &&
+               app.libraries[i].form == was[i].form && app.libraries[i].keys == was[i].keys,
+           "library %u is the same", (unsigned)i);
+
+  for (size_t i = 0u; i < MPX_APP_LIBRARIES; ++i) {
+    app.libraries[i] = was[0];
+    snprintf(app.libraries[i].key, sizeof(app.libraries[i].key), "%u",
+             (unsigned)i + 1000000u);
+    memset(app.libraries[i].title, 'W', sizeof(app.libraries[i].title) - 1u);
+    app.libraries[i].title[sizeof(app.libraries[i].title) - 1u] = '\0';
+  }
+  app.library_count = MPX_APP_LIBRARIES;
+  const size_t len = mpx_menu_write(&app, text);
+  EXPECT(len == strlen(text) && len < MPX_RECALL_TEXT, "%u bytes", (unsigned)len);
+  mpx_menu_read(&app, text);
+  EXPECT(app.library_count == MPX_APP_LIBRARIES, "every one of many long names: %u",
+         (unsigned)app.library_count);
+  static const char *const odd[] = {"", "live 1", "live 1\n\n\n", "live 1\n7\n",
+                                    "live 1\n7 m1\n", "live 1\n7 x100 A\n",
+                                    "live 1\n7 m199 A\n", "7 m100 A"};
+  for (size_t i = 0u; i < sizeof(odd) / sizeof(odd[0]); ++i) {
+    mpx_menu_read(&app, odd[i]);
+    EXPECT(app.library_count == 0u, "nothing in '%s'", odd[i]);
+  }
+}
+
+static void fill_browse(void) {
+  static const char *const names[] = {"Action",          "Adventure", "Animation",
+                                      "Science Fiction", "Crime",     "Documentary"};
+  for (uint32_t b = 0u; b < app.browse_count; ++b) {
+    MpxBrowse *to = &app.browse[b];
+    for (uint32_t i = 0u; i < MPX_APP_BROWSE_ITEMS; ++i) {
+      MpxCatalogItem item = {.type = MPX_ITEM_CATEGORY};
+      mpx_copy_text(item.title, sizeof(item.title), names[i]);
+      snprintf(item.rating_key, sizeof(item.rating_key), "%u", (unsigned)i + 30u);
+      mpx_list_put(&to->list, to->items, i, &item);
+    }
+    to->list.total = MPX_APP_BROWSE_ITEMS;
+    to->list.load = MPX_LOAD_READY;
+  }
+}
+
+static void empty_search(void) {
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+  wait_ms(50u);
+}
+
+static void test_search_before_typing(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    const uint32_t columns = app.tier == MPX_TIER_4 ? 1u : 3u;
+    empty_search();
+    EXPECT(app.browse_count == 2u && app.browse[0].list.load == MPX_LOAD_WANTED,
+           "with nothing pinned, both libraries");
+    render("search that loads");
+    EXPECT(!says("Recent") && !says("Clear") && says("Browse") && says("Movies"),
+           "no heading for no searches");
+    EXPECT(!says_start("Find "), "and no explaining");
+
+    mpx_recents_add(&app, "top gun");
+    mpx_recents_add(&app, "blue exorcist");
+    fill_browse();
+    render("search before typing");
+    EXPECT(says("Recent") && says("top gun") && says("blue exorcist") && says("Clear") &&
+               says("Action"),
+           "searches, and categories under them");
+
+    /* The keyboard, and down through all of it. */
+    for (int i = 0; i < 6; ++i)
+      press(MPX_BTN_RIGHT);
+    EXPECT(app.row == 1u, "Right leads to the last search");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_DOWN);
+    render("on Clear");
+    press(MPX_BTN_DOWN);
+    EXPECT(mpx_search_browsed(&app) == 0 && app.browse[0].list.focus == 0u,
+           "after Clear the first categories");
+    for (uint32_t i = 0u; i < MPX_APP_BROWSE_ITEMS / columns; ++i) {
+      render("down the categories");
+      const MpxCatalogItem *on = mpx_app_focused_item(&app);
+      EXPECT(on != NULL && says(on->title), "the one with focus is in view");
+      press(MPX_BTN_DOWN);
+    }
+    EXPECT(mpx_search_browsed(&app) == 1 && app.browse[1].list.focus == 0u,
+           "then those of the next library");
+    press(MPX_BTN_RIGHT);
+    EXPECT(app.browse[1].list.focus == (columns > 1u ? 1u : 0u), "and along them");
+    press(MPX_BTN_UP);
+    EXPECT(mpx_search_browsed(&app) == 0 &&
+               app.browse[0].list.focus ==
+                   MPX_APP_BROWSE_ITEMS - columns + (columns > 1u ? 1u : 0u),
+           "Up goes back in the same column");
+    press(MPX_BTN_BACK);
+    EXPECT(app.row == 0u && app.screen == MPX_SCREEN_SEARCH && !app.menu_open,
+           "Back returns to the field");
+
+    /* A category opens what its tile does in the library, and Back comes back. */
+    app.row = 5u;
+    app.browse[1].list.focus = 3u;
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_LIST && app.library == 1u &&
+               !strcmp(app.grid.list.path, "/library/sections/2/all?type=2&genre=33"),
+           "opens %s", app.grid.list.path);
+    press(MPX_BTN_BACK);
+    EXPECT(app.screen == MPX_SCREEN_SEARCH && app.row == 5u &&
+               app.browse[1].list.focus == 3u &&
+               app.browse[1].list.load == MPX_LOAD_READY,
+           "and comes back to it, with nothing to load again");
+
+    /* A search again. */
+    app.row = 2u;
+    press(MPX_BTN_ACCEPT);
+    EXPECT(!strcmp(app.query, "top gun") && app.shelves_load == MPX_LOAD_WANTED,
+           "a row searches for it at once");
+    render("while it looks");
+    EXPECT(!says("Recent") && !says("Browse"), "results take the place");
+    MpxCatalogItem found = title(MPX_ITEM_MOVIE, "77", "Afterburner");
+    fill(&app.shelves[0], "Movies", "", &found, 1u);
+    app.shelf_count = 1u;
+    app.shelves_load = MPX_LOAD_READY;
+    EXPECT(recent_is(0u, "blue exorcist"), "looking is not finding");
+    EXPECT(app.row == 1u, "focus waits for the first result");
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_DETAIL && recent_is(0u, "top gun") &&
+               recent_is(1u, "blue exorcist"),
+           "once a result opens the search is the last one");
+    press(MPX_BTN_BACK);
+    mpx_copy_text(app.query, sizeof(app.query), "after");
+    fill(&app.shelves[0], "Movies", "", &found, 1u);
+    app.shelf_count = 1u;
+    app.row = 1u;
+    press(MPX_BTN_MENU);
+    press(MPX_BTN_ACCEPT);
+    EXPECT(app.screen == MPX_SCREEN_PLAYER && recent_is(0u, "after"),
+           "playing it from its options counts as well");
+    mpx_app_stop_player(&app);
+    app.row = 0u;
+    app.key_index = MPX_KEY_CLEAR;
+    press(MPX_BTN_ACCEPT);
+    render("the field is empty again");
+    EXPECT(says("Recent") && says("Browse"), "and so is the page as before");
+
+    /* Clear. */
+    app.row = 4u;
+    press(MPX_BTN_ACCEPT);
+    render("after Clear");
+    EXPECT(!says("Recent") && mpx_search_browsed(&app) == 0, "focus stays on something");
+  }
+}
+
+/* Which libraries the categories are of. */
+static void test_browse_libraries(void) {
+  start_live(MPX_TIER_2);
+  static const MpxItemType types[] = {MPX_ITEM_ARTIST, MPX_ITEM_MOVIE, MPX_ITEM_SHOW,
+                                      MPX_ITEM_MOVIE, MPX_ITEM_SHOW,  MPX_ITEM_PHOTO};
+  MpxLibrary all[6];
+  for (size_t i = 0u; i < 6u; ++i) {
+    all[i] = app.libraries[0];
+    all[i].type = types[i];
+    snprintf(all[i].key, sizeof(all[i].key), "%u", (unsigned)i);
+  }
+  mpx_app_put_libraries(&app, all, 6u);
+  empty_search();
+  EXPECT(app.browse_count == 3u && app.browse[0].library == 1u &&
+             app.browse[1].library == 2u && app.browse[2].library == 3u,
+         "the first three with films or shows");
+  all[0].pinned = all[4].pinned = true;
+  mpx_app_put_libraries(&app, all, 6u);
+  wait_ms(50u);
+  EXPECT(app.browse_count == 1u && app.browse[0].library == 4u, "only the pinned one");
+  all[4].pinned = false;
+  mpx_app_put_libraries(&app, all, 6u);
+  wait_ms(50u);
+  EXPECT(app.browse_count == 3u, "a pinned music library leaves films as they are");
+  start_demo(MPX_TIER_2);
+  empty_search();
+  render("search offline");
+  EXPECT(app.browse_count == 0u && !says("Browse"), "offline there are none to list");
 }
 
 static void test_perf_line(void) {
@@ -3351,6 +3742,39 @@ static MpxStatus serve(void *ctx, const char *method, const char *url,
     for (unsigned i = from; i < from + count && i < all; ++i)
       put_row(text, cap, &len, shows ? "show" : "episode", 500u + i,
               shows ? "Show" : "Part");
+    len += (size_t)snprintf(text + len, cap - len, "]}}");
+    resp->body_len = len;
+    return MPX_OK;
+  } else if (!strncmp(path, "/library/sections/", 18) &&
+             strstr(path, "/categories?") != NULL) {
+    /* 1 has 70, and the answer with more than 20 does not fit. 2 sends all it has,
+     * whatever is asked, in Ukrainian. */
+    static const char *const english[] = {"4-Koma manga", "ACTION", "Air force",
+                                          "Angst", "Mystery", "Comedy", "Science fiction"};
+    static const char *const other[] = {"Бойовик", "Драма", "Комедія", "Трилер",
+                                        "Фантастика", "Жахи", "Аніме"};
+    const bool first = path[18] == '1';
+    const unsigned all = first ? 70u : 7u;
+    if (first && count > 20u)
+      return MPX_ERR_BUFFER_TOO_SMALL;
+    size_t len = (size_t)snprintf(
+        text, cap, "{\"MediaContainer\":{\"totalSize\":%u,\"Directory\":[", all);
+    const unsigned begin = first ? from : 0u, end = first ? from + count : all;
+    for (unsigned i = begin; i < end && i < all; ++i) {
+      char name[40];
+      snprintf(name, sizeof(name), "%s",
+               !first                ? other[i]
+               : i < 4u              ? english[i]
+               : i == 30u || i == 50u || i == 69u ? english[i == 30u   ? 4
+                                                            : i == 50u ? 5
+                                                                       : 6]
+                                     : "Between");
+      len += (size_t)snprintf(
+          text + len, cap - len,
+          "%s{\"key\":\"/library/sections/%c/all?genre=%u\",\"type\":\"genre\","
+          "\"title\":\"%s\",\"thumb\":\"/c/%u\"}",
+          i > begin ? "," : "", path[18], i + 1u, name, i);
+    }
     len += (size_t)snprintf(text + len, cap - len, "]}}");
     resp->body_len = len;
     return MPX_OK;
@@ -5368,6 +5792,35 @@ static void test_loader_tune(void) {
          "the next program starts where the last one ends");
 }
 
+/* Before typing: the categories most people look for come first. */
+static void test_loader_browse(void) {
+  Server server = {0};
+  MpxLoaderEvent event;
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  empty_search();
+  while (mpx_loader_step(&loader, &client, &app, &event) == MPX_OK &&
+         event != MPX_LOADER_IDLE)
+    wait_ms(16u);
+  static const char *const first[][MPX_APP_BROWSE_ITEMS] = {
+      {"ACTION", "Comedy", "Science fiction", "Mystery", "4-Koma manga", "Air force"},
+      {"Бойовик", "Драма", "Комедія", "Трилер", "Фантастика", "Жахи"}};
+  for (size_t b = 0u; b < 2u; ++b) {
+    const MpxBrowse *of = &app.browse[b];
+    EXPECT(of->list.total == MPX_APP_BROWSE_ITEMS, "%u of library %u",
+           (unsigned)of->list.total, (unsigned)b);
+    for (uint32_t i = 0u; i < MPX_APP_BROWSE_ITEMS; ++i) {
+      const MpxCatalogItem *item = mpx_list_at(&of->list, of->items, i);
+      EXPECT(item != NULL && !strcmp(item->title, first[b][i]), "%s at %u, not %s",
+             first[b][i], (unsigned)i, item != NULL ? item->title : "nothing");
+    }
+  }
+  EXPECT(!strcmp(app.browse[0].items[1].rating_key, "51"), "with its own key: %s",
+         app.browse[0].items[1].rating_key);
+  EXPECT(count_requests(&server, "/sections/2/categories") == 1u,
+         "a server that sends them all is asked once");
+}
+
 static void test_loader_search(void) {
   Server server = {0};
   connect_loader(&server, MPX_TIER_4);
@@ -6056,6 +6509,13 @@ int main(void) {
   test_backdrop_of_its_own();
   test_skip_hints();
   test_artwork_budget();
+  test_skeletons();
+  test_letters_have_room();
+  test_waiting_start();
+  test_recents();
+  test_menu_kept();
+  test_search_before_typing();
+  test_browse_libraries();
   test_plain_errors();
   test_loader_home();
   test_loader_pages();
@@ -6063,6 +6523,7 @@ int main(void) {
   test_loader_people();
   test_auto_play();
   test_loader_unknown();
+  test_loader_browse();
   test_loader_search();
   test_loader_switch();
   test_album();

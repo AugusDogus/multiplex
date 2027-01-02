@@ -677,6 +677,20 @@ static int16_t facts_at(MpxUi *ui, int16_t x, int16_t y, const char *facts,
   return x;
 }
 
+void mpx_ui_bone(MpxUi *ui, MpxRect r) {
+  /* As high as small letters are, in the middle of the line. */
+  const int16_t h = even(r.h / 2);
+  mpx_ui_fill(ui, (MpxRect){r.x, even(r.y + (r.h - h) / 2), r.w, h},
+              MPX_UI_BONE, ui->radius < h / 2 ? ui->radius : (int16_t)(h / 2));
+}
+
+MpxShelf *mpx_ui_blank(MpxUi *ui, size_t index, MpxTileShape shape) {
+  MpxShelf *shelf = &ui->app->shelves[MPX_APP_PAGE_SHELVES - 1u - index];
+  mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS, MPX_APP_SHELF_PAGE,
+                shape, "");
+  return shelf;
+}
+
 static void facts_line(MpxUi *ui, const MpxCatalogItem *item,
                        const char *metadata, int16_t y) {
   const uint8_t px = ui->font.caption;
@@ -824,15 +838,15 @@ int16_t mpx_ui_title_block(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   const int16_t air = ui->sd ? 0 : mpx_ui_px(ui, 14);
   if (item == NULL) {
     /* Shaped like the text it stands in for. */
-    const MpxColor bone = mpx_ui_surface(ui, MPX_COLOR_SURFACE3_RGBA8, 0xA0u);
-    mpx_ui_fill(ui, (MpxRect){ui->x, even(y + display / 6), (int16_t)(w / 2),
-                              even(display * 2 / 3)},
-                bone, ui->radius);
+    mpx_ui_bone(ui, (MpxRect){ui->x, y, (int16_t)(w / 2), display});
     y = even(y + display + air);
-    mpx_ui_fill(ui, (MpxRect){ui->x, even(y + line / 4), (int16_t)(w / 3),
-                              even(line / 2)},
-                bone, 4);
-    return even(y + line);
+    mpx_ui_bone(ui, (MpxRect){ui->x, y, (int16_t)(w / 3), line});
+    y = even(y + line + (ui->sd ? 2 : air));
+    for (int i = 1; i <= lines; ++i) {
+      mpx_ui_bone(ui, (MpxRect){ui->x, y, (int16_t)(i < lines ? w : w * 2 / 3), line});
+      y = even(y + line + (ui->glass ? 4 : 0));
+    }
+    return y;
   }
   const bool episode = item->type == MPX_ITEM_EPISODE && item->show_title[0];
   const char *name = episode ? item->show_title : item->title;
@@ -1086,6 +1100,41 @@ static void tile_category(MpxUi *ui, MpxRect r, const MpxCatalogItem *item,
                 MPX_ALIGN_CENTER);
 }
 
+void mpx_ui_category(MpxUi *ui, MpxRect r, const MpxCatalogItem *item, bool focused,
+                     bool whole) {
+  const MpxRect ask = {0, 0, r.w, r.h};
+  if (focused) {
+    r = lifted(ui, r);
+    rim(ui, r, ui->radius);
+  }
+  (void)image(ui, r, item != NULL ? item->thumb : NULL, ui->radius, ask);
+  if (item == NULL || !whole)
+    return;
+  const int16_t pad = ui->sd ? 8 : mpx_ui_px(ui, 20);
+  const int16_t w = (int16_t)(r.w - 2 * pad);
+  const int16_t h = mpx_ui_paragraph_h(ui, w, item->title, ui->font.body, 2);
+  const int16_t low = (int16_t)(r.y + r.h), y = even(low - h - (ui->sd ? 4 : pad * 2 / 3));
+  /* Dark enough from its first line down for the name to read over any picture. */
+  const int16_t rise = y - r.y < r.h / 2 ? (int16_t)(y - r.y) : even(r.h / 2);
+  const MpxColor none = mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0u),
+                 over = mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, 0x98u),
+                 /* A CRT would show the last line of a light picture by itself. */
+                 most = mpx_ui_alpha(MPX_COLOR_CANVAS_RGBA8, ui->sd ? 0xD8u : 0xB0u);
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_gradient_quad(
+                 ui->list, (MpxRect){r.x, even(y - rise), r.w, rise}, none, none, over,
+                 over, 0u, MPX_CORNER_ALL, MPX_DRAW_FLAG_NONE, ui->layer));
+  if (ui->status == MPX_OK)
+    keep(ui, mpx_draw_gradient_quad(ui->list, (MpxRect){r.x, y, r.w, (int16_t)(low - y)},
+                                    over, over, most, most,
+                                    /* A CRT shows the one line of a round corner. */
+                                    (uint16_t)(ui->sd ? 0 : ui->radius),
+                                    MPX_CORNER_BL | MPX_CORNER_BR, MPX_DRAW_FLAG_NONE,
+                                    ui->layer));
+  mpx_ui_paragraph(ui, (MpxRect){(int16_t)(r.x + pad), y, w, h}, item->title,
+                   MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.body, 2);
+}
+
 /* How far something was watched, along the bottom edge of its picture. */
 void mpx_ui_tile_progress(MpxUi *ui, MpxRect r, int16_t radius, uint32_t pct) {
   if (ui->sd)
@@ -1217,8 +1266,21 @@ void mpx_ui_caption(MpxUi *ui, MpxRect at, MpxTileShape shape,
                     const MpxCatalogItem *item, bool focused,
                     MpxTextAlign align) {
   const int16_t line = mpx_ui_line(ui->font.caption);
-  if (item == NULL || at.y + line > ui->floor)
+  if (at.y + line > ui->floor)
     return;
+  if (item == NULL) {
+    const int16_t note = mpx_ui_line(ui->font.note);
+    const bool two = (ui->glass || shape == MPX_SHAPE_AVATAR) &&
+                     even(at.y + line) + note <= ui->floor;
+    for (int i = 0; i < (two ? 2 : 1); ++i) {
+      const int16_t w = (int16_t)(at.w * (i == 0 ? 7 : 4) / 8);
+      mpx_ui_bone(ui, (MpxRect){(int16_t)(at.x + (align == MPX_ALIGN_CENTER
+                                                      ? (at.w - w) / 2
+                                                      : 0)),
+                                even(at.y + i * line), w, i == 0 ? line : note});
+    }
+    return;
+  }
   const char *name = mpx_ui_tile_name(ui, shape, item);
   int32_t over, under;
   mpx_font_outgrows(name, strlen(name), ui->font.caption, ui->sd, line, &over,
@@ -1294,7 +1356,9 @@ void mpx_ui_shelf(MpxUi *ui, MpxList *list, const MpxCatalogItem *items,
   const int16_t head = mpx_ui_line(ui->font.title);
   /* Its lower letters stay clear of the light around a lifted tile. */
   const int16_t head_y = ui->sd ? y : (int16_t)(y - mpx_ui_px(ui, 4));
-  if (!ui->unnamed)
+  if (!ui->unnamed && list->heading[0] == '\0' && list->load != MPX_LOAD_READY)
+    mpx_ui_bone(ui, (MpxRect){x, head_y, (int16_t)(size.w * 2 / 3), head});
+  else if (!ui->unnamed)
     mpx_ui_text(ui, (MpxRect){x, head_y, w, head}, list->heading,
                 MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title, MPX_ALIGN_LEFT);
   const int16_t top = even(y + (ui->tile_y - ui->shelf_y));
@@ -1389,6 +1453,7 @@ bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused) {
   const MpxCatalogItem *first = mpx_list_at(&here->list, here->items, 0u);
   const bool named = here->list.shape == MPX_SHAPE_AVATAR ||
                      here->list.shape == MPX_SHAPE_ALBUM ||
+                     here->list.assume == MPX_ITEM_SEASON ||
                      (first != NULL && first->type == MPX_ITEM_SEASON);
   int16_t y = (int16_t)(ui->tile_y + size.h + ui->gap);
   if (named)
@@ -1419,8 +1484,11 @@ bool mpx_ui_shelves(MpxUi *ui, MpxShelf *here, MpxShelf *next, bool focused) {
                  255u, 255u);
     ui->floor = floor;
   } else if (peeks) {
-    mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(y + from), ui->w,
-                              mpx_ui_line(ui->font.title)},
+    const int16_t head = mpx_ui_line(ui->font.title);
+    if (next->list.heading[0] == '\0')
+      mpx_ui_bone(ui, (MpxRect){ui->x, (int16_t)(y + from), (int16_t)(size.w * 2 / 3),
+                                head});
+    mpx_ui_text(ui, (MpxRect){ui->x, (int16_t)(y + from), ui->w, head},
                 next->list.heading, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.title,
                 MPX_ALIGN_LEFT);
   }
@@ -1660,6 +1728,20 @@ void mpx_ui_hints(MpxUi *ui, const MpxHint *hints, size_t count) {
                 MPX_ALIGN_LEFT);
     ui->hint_end = x = (int16_t)(x + text + h * 4 / 5);
   }
+}
+
+void mpx_ui_hints_beside(MpxUi *ui, const char *name, const MpxHint *hints,
+                         size_t count) {
+  const int16_t all = ui->safe.w, most = (int16_t)(ui->w * 2 / 5);
+  int16_t w = mpx_ui_width(ui, name, ui->font.caption);
+  w = w > most ? most : w;
+  if (!mpx_music_barred(ui->app)) /* Else what plays is there. */
+    ui->safe.w = (int16_t)(all - w - ui->hint_h / 2);
+  mpx_ui_hints(ui, hints, count);
+  if (ui->safe.w < all)
+    mpx_ui_text(ui, (MpxRect){(int16_t)(ui->safe.x + all - w), ui->hint_y, w, ui->hint_h},
+                name, MPX_COLOR_TEXT_PRIMARY_RGBA8, ui->font.caption, MPX_ALIGN_RIGHT);
+  ui->safe.w = all;
 }
 
 void mpx_ui_below(MpxUi *ui, const char *heading) {

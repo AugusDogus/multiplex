@@ -38,6 +38,7 @@ add_executable(multiplex
   "${MPX_CORE}/src/mpx_plex_filters.c"
   "${MPX_CORE}/src/mpx_settings.c"
   "${MPX_CORE}/src/mpx_places.c"
+  "${MPX_CORE}/src/mpx_recall.c"
   "${MPX_CORE}/src/mpx_cjk.c"
   "${MPX_CORE}/src/mpx_loader.c"
   "${MPX_CORE}/src/mpx_format.c"

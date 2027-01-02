@@ -425,6 +425,7 @@ MpxStatus mpx_draw_shadow_rect(MpxDrawList *list, MpxRect rect, MpxColor color,
 #define MPX_ICON_PREVIOUS "\xEE\x80\xA5"
 #define MPX_ICON_PLAYING "\xEE\x80\xA6"
 #define MPX_ICON_PIN "\xEE\x80\xA7"
+#define MPX_ICON_RECENT "\xEE\x80\xA8"
 #define MPX_ICON_PLAY "\xE2\x96\xB6"
 
 int32_t mpx_measure_text_px(MpxTier tier, const char *text,

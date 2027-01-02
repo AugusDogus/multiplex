@@ -7,7 +7,7 @@
 
 enum { RETRY_MS = 5000, GUIDE_RETRY_MS = 20000, HOME_REFRESH_MS = 20000 };
 
-void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
+void mpx_loader_start(MpxLoader *ld, MpxApp *app, const char *together_url) {
   if (ld == NULL || app == NULL)
     return;
   char together[sizeof(ld->together_url)];
@@ -19,13 +19,22 @@ void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
   app->gone = (MpxReach){.why = MPX_REACH_FIRST};
   app->libraries_load = MPX_LOAD_WANTED;
   app->home_load = MPX_LOAD_WANTED;
-  app->home_count = app->shelf_count = 0u;
+  app->home_count = 0u;
   app->home_row = 0u;
-  app->library_count = 0u;
-  app->has_live_tv = false;
   app->request.kind = MPX_REQUEST_NONE;
   app->guide.load = MPX_LOAD_IDLE;
   app->guide.channel_count = 0u;
+}
+
+void mpx_loader_reset(MpxLoader *ld, MpxApp *app, const char *together_url) {
+  if (ld == NULL || app == NULL)
+    return;
+  mpx_loader_start(ld, app, together_url);
+  app->shelf_count = 0u;
+  app->library_count = 0u;
+  app->browse_count = 0u;
+  app->browse_load = MPX_LOAD_IDLE;
+  app->has_live_tv = false;
   app->query[0] = '\0';
 }
 
@@ -152,12 +161,13 @@ static MpxStatus load_channels(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
   MpxStatus st = mpx_plex_load_channels(c, &app->guide);
   if (st == MPX_ERR_CANCELLED)
     return st; /* Still wanted. */
-  app->has_live_tv = app->guide.channel_count > 0u;
   if (st == MPX_ERR_UNAUTHORIZED)
     return st;
   if (unreachable(st)) {
     ld->channels_retry_ms = app->now_ms + GUIDE_RETRY_MS;
   } else {
+    app->has_live_tv = app->guide.channel_count > 0u;
+    app->menu_changed = true;
     answered(app);
     app->guide.load = st == MPX_OK ? MPX_LOAD_READY : MPX_LOAD_FAILED;
   }
@@ -611,6 +621,35 @@ static MpxStatus load_watchlisted(MpxLoader *ld, MpxPlexClient *c,
   return MPX_OK; /* Without an answer the action is not offered. */
 }
 
+/* The first categories of a library on the search page. One that has none, or that
+ * does not load, is left out: the page has others, and its own way to search. */
+static MpxStatus load_browse(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
+                             uint8_t at) {
+  MpxBrowse *to = &app->browse[at];
+  size_t count = 0u;
+  const MpxStatus st = mpx_plex_load_browse(c, to->list.path, ld->rows, &count);
+  if (st == MPX_ERR_UNAUTHORIZED || st == MPX_ERR_CANCELLED)
+    return st;
+  if (st == MPX_OK && count > 0u) {
+    for (size_t i = 0u; i < count; ++i)
+      mpx_list_put(&to->list, to->items, (uint32_t)i, &ld->rows[i]);
+    to->list.total = (uint32_t)count;
+    if (to->list.focus >= count)
+      to->list.focus = (uint32_t)count - 1u;
+    to->list.load = MPX_LOAD_READY;
+    return MPX_OK;
+  }
+  if (st != MPX_OK && st != MPX_ERR_NOT_FOUND)
+    app->browse_load = MPX_LOAD_FAILED; /* Asked again when the page next opens. */
+  /* Focus goes to what takes its place, or to what is above. */
+  const size_t row = mpx_search_row(app, at);
+  --app->browse_count;
+  memmove(to, to + 1, (app->browse_count - at) * sizeof(*to));
+  if (app->row > row || (app->row == row && at == app->browse_count))
+    --app->row;
+  return MPX_OK;
+}
+
 /* ---- Requests ------------------------------------------------------------- */
 
 static MpxStatus do_history(MpxPlexClient *c, MpxApp *app) {
@@ -676,15 +715,9 @@ static MpxStatus do_pin(MpxPlexClient *c, MpxApp *app) {
   mpx_copy_text(source.title, sizeof(source.title), lib->title);
   mpx_copy_text(source.source_type, sizeof(source.source_type),
                 lib->type == MPX_ITEM_SHOW ? "show" : "movie");
-  char open_key[sizeof(lib->key)];
-  mpx_copy_text(open_key, sizeof(open_key), app->libraries[app->library].key);
   MpxStatus st = mpx_plex_toggle_pinned_source(c, &source, app->request.on);
   if (st == MPX_OK)
     st = mpx_plex_load_libraries(c, app);
-  /* The order changed; stay on the library that is open. */
-  for (size_t i = 0u; i < app->library_count; ++i)
-    if (!strcmp(app->libraries[i].key, open_key))
-      app->library = (uint16_t)i;
   if (st != MPX_OK) {
     say_failed(c, app, st, "Your pinned libraries are unchanged.");
     return st;
@@ -1197,7 +1230,7 @@ static MpxStatus do_switch(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
   memcpy(here, c->machine_id, sizeof(here));
   if (app->request.kind == MPX_REQUEST_SWITCH_SERVER) {
     MpxStatus st = rediscover(ld, c, app, person.key, event);
-    const bool waits = app->screen == MPX_SCREEN_REACH;
+    const bool waits = app->reach.waiting;
     if (st == MPX_ERR_NOT_FOUND)
       mpx_app_say(app, waits ? "That server does not answer either. Check that it "
                                "is on, then try again."
@@ -1498,6 +1531,12 @@ static bool page_step(MpxLoader *ld, MpxPlexClient *c, MpxApp *app,
     }
     break;
   case MPX_SCREEN_SEARCH:
+    for (uint8_t i = 0u; i < app->browse_count && mpx_app_query_len(app) == 0u; ++i)
+      if (app->browse[i].list.load == MPX_LOAD_WANTED) {
+        if (c != NULL)
+          *st = load_browse(ld, c, app, i);
+        return true;
+      }
     /* Still typing: the pause after the last letter asks. */
     if (app->shelves_load != MPX_LOAD_WANTED || app->search_due_ms != 0u)
       return false;
