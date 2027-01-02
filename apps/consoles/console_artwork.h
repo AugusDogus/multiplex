@@ -264,16 +264,20 @@ static inline void mpx_artwork_keep(const MpxStorageHal *storage, uint32_t hash,
   (void)storage->write_blob(storage->ctx, key, buf, len + MPX_ART_KEPT_HEAD);
 }
 
-static inline void mpx_artwork_forget(const MpxStorageHal *storage) {
+static inline void mpx_artwork_drop(const MpxStorageHal *storage, uint32_t hash) {
   char key[12];
-  for (uint32_t i = 0u; storage->roomy && i < MPX_ART_KEPT; ++i) {
-    mpx_artwork_key(i, key);
-    (void)storage->delete_blob(storage->ctx, key);
-  }
+  mpx_artwork_key(hash, key);
+  (void)storage->delete_blob(storage->ctx, key);
 }
 
-/* Decodes what st says has come for want, and uploads it. */
-static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
+static inline void mpx_artwork_forget(const MpxStorageHal *storage) {
+  for (uint32_t i = 0u; storage->roomy && i < MPX_ART_KEPT; ++i)
+    mpx_artwork_drop(storage, i);
+}
+
+/* Decodes what st says has come for want, and uploads it. False when it is no
+ * picture, which is not worth keeping. */
+static inline bool mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
                                    const MpxGfxHal *gfx, const MpxArtWant *want,
                                    MpxStatus st, const uint8_t *data, size_t len);
 
@@ -288,7 +292,9 @@ static inline bool mpx_artwork_put_kept(MpxConsoleArtwork *art, MpxApp *app,
     const MpxArtWant want = app->wants[i];
     size_t len = 0u;
     if (mpx_artwork_kept(storage, want.hash, buf, cap, &len)) {
-      mpx_artwork_put(art, app, gfx, &want, MPX_OK, buf + MPX_ART_KEPT_HEAD, len);
+      if (!mpx_artwork_put(art, app, gfx, &want, MPX_OK, buf + MPX_ART_KEPT_HEAD,
+                           len))
+        mpx_artwork_drop(storage, want.hash);
       any = true;
     }
   }
@@ -312,26 +318,30 @@ static inline void mpx_artwork_step(MpxConsoleArtwork *art, MpxApp *app,
   size_t len = 0u;
   MpxStatus st = (size_t)want.w * want.h * 4u > sizeof(art->rgba) ? MPX_ERR_CAPACITY
                                                                   : MPX_OK;
-  if (st == MPX_OK &&
-      !mpx_artwork_kept(storage, want.hash, plex->io_buf, plex->io_cap, &len)) {
+  const bool kept = st == MPX_OK && mpx_artwork_kept(storage, want.hash, plex->io_buf,
+                                                    plex->io_cap, &len);
+  if (st == MPX_OK && !kept)
     st = mpx_plex_fetch_artwork(plex, want.path, want.form, want.w, want.h, data,
                                 plex->io_cap - MPX_ART_KEPT_HEAD, &len);
-    if (st == MPX_OK)
-      mpx_artwork_keep(storage, want.hash, plex->io_buf, len);
-  }
-  if (st != MPX_ERR_CANCELLED)
-    mpx_artwork_put(art, app, gfx, &want, st, data, len);
+  if (st == MPX_ERR_CANCELLED)
+    return;
+  const bool whole = mpx_artwork_put(art, app, gfx, &want, st, data, len);
+  if (whole && !kept)
+    mpx_artwork_keep(storage, want.hash, plex->io_buf, len);
+  else if (!whole && kept)
+    mpx_artwork_drop(storage, want.hash);
 }
 
-static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
+static inline bool mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
                                    const MpxGfxHal *gfx, const MpxArtWant *asked,
                                    MpxStatus st, const uint8_t *data, size_t len) {
   const MpxArtWant want = *asked;
   uint32_t w = 0u, h = 0u;
-  bool dark = false, clear = false;
+  bool dark = false, clear = false, whole = false;
   if (st == MPX_OK && (want.form == MPX_ART_TITLE || want.form == MPX_ART_CHANNEL)) {
     st = mpx_png_decode_rgba(data, len, art->rgba, sizeof(art->rgba),
                              want.w, want.h, &w, &h);
+    whole = st == MPX_OK;
     const size_t pixels = st == MPX_OK ? (size_t)w * h : 0u;
     for (size_t i = 0u; i < pixels && !clear; ++i)
       clear = art->rgba[i * 4u + 3u] < 128u;
@@ -344,12 +354,14 @@ static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
       mpx_artwork_ground(art->rgba, pixels,
                          dark ? MPX_COLOR_TEXT_PRIMARY_RGBA8
                               : MPX_COLOR_SURFACE2_RGBA8);
-  } else if (st == MPX_OK)
+  } else if (st == MPX_OK) {
     st = mpx_jpeg_decode_rgba(&art->jpeg, data, len, art->rgba, want.w,
                               want.h, &w, &h);
+    whole = st == MPX_OK;
+  }
   MpxArtSlot *slot = mpx_artwork_slot(app, gfx);
   if (slot == NULL)
-    return;
+    return whole;
   if (st == MPX_OK) {
     st = mpx_artwork_upload(app, gfx, slot,
                             MPX_APP_ART_FIRST_ID + (uint32_t)(slot - app->art), w,
@@ -367,6 +379,7 @@ static inline void mpx_artwork_put(MpxConsoleArtwork *art, MpxApp *app,
   slot->used_frame = app->perf.frame_index;
   ++*(slot->ready ? &art->loaded : &art->failed);
   printf("MPX_ART loaded=%u failed=%u\n", art->loaded, art->failed);
+  return whole;
 }
 
 #endif

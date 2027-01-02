@@ -652,6 +652,27 @@ static void verify_artwork(MpxPlatformHal *hal, MpxApp *app, uint16_t port) {
               (i < 2u ? MPX_OK : MPX_ERR_NOT_FOUND),
           "only pictures that loaded are uploaded");
   mpx_app_art_reset(app);
+
+  /* A disk that keeps them, with a damaged one on it. */
+  static MpxKeyValueStorage kv;
+  MpxStorageHal disk;
+  CHECK(mpx_kv_storage_init_ram(&kv, &disk) == MPX_OK, "a disk");
+  disk.roomy = true;
+  for (unsigned start = 0u; start < 2u; ++start) {
+    CHECK(mpx_app_render(app, &list, 16667u) == MPX_OK && app->want_count == 3u,
+          "the next start asks for all of them");
+    const uint32_t hash = app->wants[0].hash;
+    uint8_t kept[MPX_KV_VALUE_MAX] = {0};
+    size_t len = 0u;
+    if (start == 0u)
+      mpx_artwork_keep(&disk, hash, kept, 9u);
+    mpx_artwork_step(&art, app, &client, &hal->gfx, &disk);
+    CHECK(mpx_artwork_kept(&disk, hash, kept, sizeof(kept), &len) == (start == 1u),
+          "a damaged picture goes, and the next start keeps a good one");
+    mpx_app_art_reset(app);
+  }
+  CHECK(hal->gfx.destroy_texture(hal->gfx.ctx, MPX_APP_ART_FIRST_ID) == MPX_OK,
+        "the good one was uploaded");
 }
 
 /* What verify_hal_contract() draws last. */
