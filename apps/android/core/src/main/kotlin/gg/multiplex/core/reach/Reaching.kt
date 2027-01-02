@@ -95,6 +95,12 @@ data class Reaching(
             else -> ServerLoss.title(serverName)
         }
 
+    /** Whether there can be servers to choose from: not once plex.tv said that the account has none. */
+    val hasServers: Boolean get() = failure?.why != ReachWhy.NoServers
+
+    /** Whether plex.tv, which has the account's [profiles], can switch to another of them now. */
+    fun canSwitchProfile(profiles: Int): Boolean = profiles > 1 && failure?.why != ReachWhy.Plex && failure?.why != ReachWhy.PlexError
+
     /** Whether the server may be on the home network, as far as one can tell from here. */
     val mayBeAtHome: Boolean get() = failure?.why == ReachWhy.Server
 

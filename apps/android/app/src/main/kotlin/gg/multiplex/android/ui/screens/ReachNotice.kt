@@ -111,7 +111,7 @@ private fun ReachWays(viewModel: AppViewModel, state: Reaching, reach: PageReach
         if (homeBlocked && state.mayBeAtHome) OutlinedButton(onClick = viewModel::allowHome) { Text(LocalNetwork.ALLOW) }
         if (onDownloads != null) OutlinedButton(onClick = onDownloads) { Text(OPEN_DOWNLOADS) }
         if (other != null) OutlinedButton(onClick = { onChoose(); viewModel.pickServer(other) }) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        if (reach.isHome) OutlinedButton(onClick = onChoose) { Text("Choose Server") }
+        if (reach.isHome && state.hasServers) OutlinedButton(onClick = onChoose) { Text("Choose Server") }
     }
 }
 

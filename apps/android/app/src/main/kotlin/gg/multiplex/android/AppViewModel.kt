@@ -789,7 +789,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         watchChanges = { watchChanges },
         onSignedIn = { session ->
             graph.credentials.saveIdentity(token, session.user.uuid)
-            (_phase.value as? Phase.Reaching)?.let { _phase.value = it.copy(offlineProfile = session.user.uuid, user = session.user) }
+            (_phase.value as? Phase.Reaching)?.let {
+                _phase.value = it.copy(offlineProfile = session.user.uuid, user = session.user)
+                if (_profiles.value !is Remote.Loaded) loadProfiles()
+            }
         },
     )
 
@@ -1336,12 +1339,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Plex Home profiles
 
     fun loadProfiles() {
-        val h = home ?: return
+        val session = session ?: return
         _profiles.value = Remote.Loading
         accountLoads.launch {
-            _profiles.value = when (val users = graph.plexHome.users(h.session)) {
+            _profiles.value = when (val users = graph.plexHome.users(session)) {
                 is PlexResult.Ok -> Remote.Loaded(users.value)
-                is PlexResult.Err -> Remote.Failed(users.error)
+                // Another request may have had an answer meanwhile.
+                is PlexResult.Err -> _profiles.value as? Remote.Loaded ?: Remote.Failed(users.error)
             }
         }
     }
@@ -1351,28 +1355,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * refused PIN keeps the current profile signed in and shows the error next to the PIN field.
      */
     fun switchProfile(user: HomeUser, rawPin: String?) {
-        val h = home ?: return
-        if (user.uuid == h.session.user.uuid) return
+        val session = session ?: return
+        val scope = home?.scope
+        if (user.uuid == session.user.uuid) return
         val pin = rawPin?.let(HomePin::parse)
         if (user.pinProtected && pin == null) {
-            _profilePinError.value = PlexError.ProfilePin(user.uuid, "Enter the 4-digit PIN for ${user.title}. You are still signed in as ${h.session.user.title}.")
+            _profilePinError.value = PlexError.ProfilePin(user.uuid, "Enter the 4-digit PIN for ${user.title}. You are still signed in as ${session.user.title}.")
             return
         }
         _profilePinError.value = null
         viewModelScope.launch {
-            when (val switched = graph.plexHome.switch(h.session, user, pin)) {
+            when (val switched = graph.plexHome.switch(session, user, pin)) {
                 is PlexResult.Err -> when (val error = switched.error) {
                     is PlexError.ProfilePin -> _profilePinError.value = error
-                    else -> notify("The profile was not switched. You are still ${h.session.user.title}.", error)
+                    else -> notify("The profile was not switched. You are still ${session.user.title}.", error)
                 }
                 is PlexResult.Ok -> {
-                    if (home?.scope != h.scope) return@launch
+                    if (home?.scope != scope || graph.credentials.token != session.token) return@launch
                     closeRoom()
                     stopPlayback()
                     clearSearch()
                     resetAccountLists()
                     pauseDownloads()
                     graph.credentials.saveIdentity(switched.value.token, switched.value.user.uuid)
+                    // The card of the profile that was left goes with it.
+                    if (_phase.value is Phase.Reaching) _phase.value = Phase.Reaching(Reaching(), switched.value.user.uuid, switched.value.user)
                     connect(switched.value.token)
                 }
             }
@@ -1535,6 +1542,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val home: Home? get() = (_phase.value as? Phase.Ready)?.home
+
+    /** Who is signed in, whether or not their server has answered. */
+    private val session: Session?
+        get() = home?.session ?: graph.credentials.token?.let { token -> (_phase.value as? Phase.Reaching)?.profile?.let { Session(it, token) } }
 
     /** The guide of [server]: the current server's is already loaded. */
     suspend fun liveTv(server: VerifiedServer): LiveTv? {

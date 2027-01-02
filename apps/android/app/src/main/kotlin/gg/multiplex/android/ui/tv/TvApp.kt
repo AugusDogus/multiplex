@@ -82,7 +82,10 @@ internal fun TvApp(viewModel: AppViewModel) {
                     TvSignIn(p.step, viewModel::startLink)
                 }
                 is Phase.Failed -> TvFailed(p.error, onRetry = viewModel::signInAgain)
-                is Phase.Reaching -> TvReachServer(viewModel, p, waiting)
+                is Phase.Reaching -> TvReachServer(viewModel, p, waiting) {
+                    // Who chooses here has said who is watching.
+                    askedAs = p.offlineProfile
+                }
                 // Everything under the shell belongs to one profile and one selected server.
                 is Phase.Ready -> key(p.home.scope) {
                     val asking = asksWho(askWho, askedAs, p.home.session.user.uuid)
@@ -99,17 +102,33 @@ internal fun TvApp(viewModel: AppViewModel) {
 internal fun asksWho(signedIn: Boolean, askedAs: String?, current: String): Boolean = signedIn && (askedAs == null || askedAs == current)
 
 @Composable
-private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiting: TvNavigator) {
+private fun TvReachServer(viewModel: AppViewModel, reaching: Phase.Reaching, waiting: TvNavigator, onProfiles: () -> Unit) {
     val states by viewModel.downloads.collectAsStateWithLifecycle()
     val copies = remember(states, reaching.offlineProfile) { reaching.offlineProfile?.let { DownloadManager.completed(states, it) }.orEmpty() }
     var browsing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     var choosing by rememberSaveable(reaching.offlineProfile) { mutableStateOf(false) }
     val offline = browsing && copies.isNotEmpty()
-    HoldReaching(viewModel, offline || choosing)
-    val nav = remember { TvNavigator(viewModel) }
+    val nav = remember(reaching.offlineProfile) { TvNavigator(viewModel) }
+    val panel = nav.panels.lastOrNull()
+    HoldReaching(viewModel, offline || choosing || panel != null)
     if (!offline) {
         if (!reaching.state.hasCard) return TvWaitingShell(viewModel, waiting, reaching.state.connecting, reaching.profile)
-        TvReach(viewModel, reaching.state, choosing, { choosing = it }, onOffline = if (copies.isEmpty()) null else ({ browsing = true }))
+        TvReach(
+            viewModel,
+            reaching.state,
+            active = panel == null,
+            choosing,
+            { choosing = it },
+            onProfiles = {
+                onProfiles()
+                nav.openPanel(TvPanel.Profiles(reaching.offlineProfile))
+            },
+            onOffline = { browsing = true }.takeIf { copies.isNotEmpty() },
+        )
+        if (panel != null) {
+            BackHandler(onBack = nav::popPanel)
+            TvPanelHost(panel, home = null, viewModel, nav, active = true)
+        }
         return
     }
     val playing = nav.playerOpen || nav.musicOpen

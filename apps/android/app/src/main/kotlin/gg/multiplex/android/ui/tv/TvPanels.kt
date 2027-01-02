@@ -70,6 +70,7 @@ import gg.multiplex.android.ui.screens.ROOM
 import gg.multiplex.android.ui.screens.SERVER
 import gg.multiplex.android.ui.screens.SETTINGS
 import gg.multiplex.android.ui.screens.SOURCE_URL
+import gg.multiplex.android.ui.screens.SWITCH_PROFILE
 import gg.multiplex.android.ui.screens.SeatRow
 import gg.multiplex.android.ui.screens.VERSION
 import gg.multiplex.android.ui.screens.WATCH_TOGETHER
@@ -88,6 +89,7 @@ import gg.multiplex.android.ui.screens.viewers
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
+import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
@@ -109,6 +111,7 @@ internal fun TvPanelHost(panel: TvPanel, home: Home?, viewModel: AppViewModel, n
         is TvPanel.Room -> RoomPanel(panel, viewModel, nav, focus, active)
         TvPanel.Account -> AccountPanel(home, viewModel, nav, focus, active)
         TvPanel.Servers -> if (home != null) ServersPanel(home, viewModel, nav, focus, active)
+        is TvPanel.Profiles -> ProfilesPanel(panel, viewModel, nav, focus, active)
         is TvPanel.ProfilePin -> PinPanel(panel, viewModel, focus, active)
         TvPanel.StartRoom -> StartRoomPanel(viewModel, focus, active)
         TvPanel.Invite -> InvitePanel(viewModel, nav, focus, active)
@@ -286,26 +289,31 @@ private fun RoomPanel(panel: TvPanel.Room, viewModel: AppViewModel, nav: TvNavig
     )
 }
 
+/** The account's other people to switch to, and who is signed in. */
+private fun profileEntries(people: List<HomeUser>, signedIn: String?, viewModel: AppViewModel, nav: TvNavigator, heading: String? = null): List<PanelEntry> = people.mapIndexed { index, person ->
+    val current = person.uuid == signedIn
+    PanelEntry("profile:${person.uuid}", person.title, detail = profileLabel(person), face = person.title to person.thumb, checked = current, opens = person.pinProtected && !current, heading = heading.takeIf { index == 0 }) {
+        when {
+            current -> nav.popPanel()
+            person.pinProtected -> nav.openPanel(TvPanel.ProfilePin(person))
+            else -> viewModel.switchProfile(person, null)
+        }
+    }
+}
+
+@Composable
+private fun ProfilesPanel(panel: TvPanel.Profiles, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    TvPanelList(focus, active, SWITCH_PROFILE, profileEntries((profiles as? Remote.Loaded)?.value.orEmpty(), panel.current, viewModel, nav))
+}
+
 @Composable
 private fun AccountPanel(home: Home?, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val user = home?.session?.user
     val people = (profiles as? Remote.Loaded)?.value.orEmpty()
     val entries = buildList {
-        if (user != null && people.size > 1) {
-            people.forEachIndexed { index, person ->
-                val current = person.uuid == user.uuid
-                add(
-                    PanelEntry("profile:${person.uuid}", person.title, detail = profileLabel(person), face = person.title to person.thumb, checked = current, opens = person.pinProtected && !current, heading = "Profiles".takeIf { index == 0 }) {
-                        when {
-                            current -> nav.popPanel()
-                            person.pinProtected -> nav.openPanel(TvPanel.ProfilePin(person))
-                            else -> viewModel.switchProfile(person, null)
-                        }
-                    },
-                )
-            }
-        }
+        if (user != null && people.size > 1) addAll(profileEntries(people, user.uuid, viewModel, nav, heading = "Profiles"))
         val several = home != null && home.servers.size > 1
         if (several) add(PanelEntry("servers", SERVER, value = home.server.name, icon = Icons.Default.Dns, opens = true, heading = SETTINGS) { nav.openPanel(TvPanel.Servers) })
         add(PanelEntry("playback", PLAYBACK, icon = Icons.Outlined.PlayCircle, opens = true, heading = SETTINGS.takeIf { !several }) { nav.openPanel(TvPanel.Playback) })

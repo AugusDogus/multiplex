@@ -180,10 +180,11 @@ internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = LogoCard {
 
 /**
  * Signed in, but the server has not answered: what it waits for, why, and what can be done.
- * Downloads need no server, so [onOffline] opens them when there are any.
+ * Downloads need no server, so [onOffline] opens them when there are any, and [onProfiles] the
+ * profiles when there is another.
  */
 @Composable
-internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
+internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onProfiles: (() -> Unit)?, onOffline: (() -> Unit)?) {
     if (choosing) {
         ServerChoices(viewModel, state) { onChoosing(false) }
         return
@@ -205,7 +206,8 @@ internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boo
             FilledTonalButton(onClick = { onChoosing(true); viewModel.pickServer(other) }, wide) { Text("Open ${other.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (onOffline != null) FilledTonalButton(onClick = onOffline, wide) { Text(OPEN_DOWNLOADS) }
-        OutlinedButton(onClick = { onChoosing(true) }, wide) { Text("Choose Server") }
+        if (state.hasServers) OutlinedButton(onClick = { onChoosing(true) }, wide) { Text("Choose Server") }
+        if (onProfiles != null) OutlinedButton(onClick = onProfiles, wide) { Text(SWITCH_PROFILE) }
         TextButton(onClick = viewModel::signOut, wide) { Text("Sign Out") }
     }
 }
@@ -240,7 +242,8 @@ internal fun serverLine(server: ServerChoice, pick: ServerPick?): String = when 
 /** Between the edge of an icon button and its glyph. */
 private val ArrowMargin = 12.dp
 
-internal const val NO_SERVER_LIST = "plex.tv lists your servers, and it has not answered yet."
+/** Why there is no server to choose. */
+internal fun noServerList(state: Reaching): String = if (state.hasServers) "plex.tv lists your servers, and it has not answered yet." else state.why
 
 @Composable
 internal fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () -> Unit) {
@@ -252,7 +255,7 @@ internal fun ServerChoices(viewModel: AppViewModel, state: Reaching, onBack: () 
         // The arrow, the title and the servers' icons start on one line down the page.
         IconButton(onClick = onBack, Modifier.padding(start = (spacing.gutter - ArrowMargin).coerceAtLeast(0.dp))) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         Text("Choose Server", Modifier.padding(horizontal = spacing.gutter).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
-        if (servers.isEmpty()) Text(NO_SERVER_LIST, Modifier.padding(horizontal = spacing.gutter), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
+        if (servers.isEmpty()) Text(noServerList(state), Modifier.padding(horizontal = spacing.gutter), style = MaterialTheme.typography.bodyLarge, color = Multiplex.palette.textSecondary)
         LazyColumn(Modifier.weight(1f)) {
             items(servers, key = { it.machineIdentifier }) { server ->
                 val opening = pick?.let { it.machineIdentifier == server.machineIdentifier && !it.failed } == true

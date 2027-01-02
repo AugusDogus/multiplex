@@ -159,9 +159,11 @@ class AccountOpenerTest {
     fun `the ways on follow one order, with downloads and another server when there are any`() {
         failing["haus"] = OFF
         val state = Reaching("Haus", "Augie", why(open()))
-        assertEquals(listOf("again", "other", "servers", "offline", "sign-out"), reachWays(state, hasDownloads = true, homeBlocked = false))
-        assertEquals(listOf("again", "servers", "sign-out"), reachWays(Reaching(slow = true), hasDownloads = false, homeBlocked = true))
-        assertEquals(listOf("again", "allow", "servers", "sign-out"), reachWays(Reaching(failure = Unreached(ReachWhy.Server)), hasDownloads = false, homeBlocked = true))
+        fun ways(state: Reaching, profiles: Int = 1, hasDownloads: Boolean = false, homeBlocked: Boolean = false) = reachWays(state, profiles, hasDownloads, homeBlocked).map { it.items }
+        assertEquals(listOf(listOf("again", "other"), listOf("servers", "profiles", "offline", "sign-out")), ways(state, profiles = 2, hasDownloads = true))
+        assertEquals(listOf(listOf("again"), listOf("servers", "sign-out")), ways(Reaching(slow = true), homeBlocked = true))
+        assertEquals(listOf(listOf("again", "allow"), listOf("servers", "sign-out")), ways(Reaching(failure = Unreached(ReachWhy.Server)), homeBlocked = true))
+        assertEquals(listOf(listOf("again"), listOf("profiles", "sign-out")), ways(Reaching(failure = Unreached(ReachWhy.NoServers)), profiles = 2))
         val cabin = ServerChoice("cabin", "Cabin", reachable = true)
         assertEquals("Reachable", serverLine(cabin, null))
         assertEquals("Connecting to Cabin", serverLine(cabin, ServerPick("cabin", failed = false)))

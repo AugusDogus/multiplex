@@ -153,7 +153,7 @@ internal fun YouSheet(user: PlexUser?, home: Home?, viewModel: AppViewModel, onD
                     onSettings = { onDismiss(); nav.push(Page.Settings) },
                     onSignOut = { onDismiss(); viewModel.signOut() },
                 )
-                shown == Drawer.Profiles -> DrawerList(SWITCH_PROFILE, back) { ProfileRows(home, viewModel, profiles) }
+                shown == Drawer.Profiles -> DrawerList(SWITCH_PROFILE, back) { ProfileRows(home.session.user.uuid, viewModel, profiles) }
                 else -> DrawerList(SERVER, back) {
                     ServerRows(home.servers, home.server) { server ->
                         onDismiss()
@@ -163,6 +163,13 @@ internal fun YouSheet(user: PlexUser?, home: Home?, viewModel: AppViewModel, onD
             }
         }
     }
+}
+
+/** The drawer's profiles alone, for a viewer whose server cannot be opened. [current] is the one signed in. */
+@Composable
+internal fun ProfileSheet(current: String?, viewModel: AppViewModel, profiles: List<HomeUser>, onDismiss: () -> Unit) {
+    DisposableEffect(viewModel) { onDispose { viewModel.clearProfilePinError() } }
+    MultiplexSheet(onDismiss) { DrawerList(SWITCH_PROFILE, onDismiss) { ProfileRows(current, viewModel, profiles) } }
 }
 
 /** The drawer itself. [server] is the open one, when there is another to choose. */
@@ -291,11 +298,11 @@ private val SMALL_PHOTO = 34.dp
 
 /** A protected profile asks for its 4-digit PIN in place; a refused one shows why, and nobody is signed out. */
 @Composable
-private fun ProfileRows(home: Home, viewModel: AppViewModel, profiles: List<HomeUser>) {
+private fun ProfileRows(signedIn: String?, viewModel: AppViewModel, profiles: List<HomeUser>) {
     val pinError by viewModel.profilePinError.collectAsStateWithLifecycle()
     var pinFor by remember { mutableStateOf<HomeUser?>(null) }
     profiles.forEach { user ->
-        val current = user.uuid == home.session.user.uuid
+        val current = user.uuid == signedIn
         DrawerRow(
             user.title,
             profileLabel(user),

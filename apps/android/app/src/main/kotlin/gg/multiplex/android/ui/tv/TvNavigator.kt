@@ -76,6 +76,9 @@ internal sealed interface TvPanel {
     data class Room(val id: String, val title: String) : TvPanel
     data object Account : TvPanel
     data object Servers : TvPanel
+
+    /** The profiles alone, for a viewer whose server cannot be opened. [current] is the one signed in. */
+    data class Profiles(val current: String?) : TvPanel
     data class ProfilePin(val user: HomeUser) : TvPanel
     data object StartRoom : TvPanel
     data object Invite : TvPanel
