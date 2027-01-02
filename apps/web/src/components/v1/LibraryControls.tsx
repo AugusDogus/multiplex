@@ -185,7 +185,7 @@ export function LibraryControls(props: {
 const byTitle: BrowseType["sorts"] = [{ key: "titleSort", title: "Title" }];
 
 /** The icon in a button, or a spinner in its place, which is as large. */
-function Mark(props: { readonly of: LucideIcon; readonly isWaiting: boolean }) {
+export function Mark(props: { readonly of: LucideIcon; readonly isWaiting: boolean }) {
   const { of: Icon } = props;
   return props.isWaiting ? (
     <Spinner className="text-muted-foreground size-4" aria-label="Sorting and filtering" />
@@ -198,7 +198,7 @@ function Mark(props: { readonly of: LucideIcon; readonly isWaiting: boolean }) {
 const pillClass =
   "border-foreground/15 relative h-8 rounded-full border px-3 text-[0.8125rem] after:absolute after:-inset-y-1.5 after:inset-x-0";
 
-function Trigger(props: {
+export function Trigger(props: {
   readonly label: string;
   readonly isPhone: boolean;
   readonly children: ReactNode;

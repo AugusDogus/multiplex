@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Bookmark,
   CircleUserRound,
   ChevronsUpDown,
@@ -101,6 +102,7 @@ export function AppSidebar({
   onTogglePin,
   onRetryServer,
   onSettings,
+  onOpenServer,
   onSignOut,
 }: AppSidebarProps) {
   const [page, setPage] = useState<"main" | "all">("main");
@@ -317,6 +319,13 @@ export function AppSidebar({
                 closeMobile();
                 onSettings("appearance");
               }}
+              onOpenServer={
+                onOpenServer &&
+                (() => {
+                  closeMobile();
+                  onOpenServer();
+                })
+              }
               onSignOut={onSignOut}
             />
           </SidebarMenuItem>
@@ -466,8 +475,8 @@ function AccountMenu(
           {servers.length > 1 ? (
             <MenuSub>
               <MenuSubTrigger>
-                <Server />
-                <span className="shrink-0">Server</span>
+                <ArrowLeftRight />
+                <span className="shrink-0">Switch Server</span>
                 <span className="text-muted-foreground min-w-0 flex-1 truncate text-right text-xs">
                   {server?.name}
                 </span>
@@ -491,6 +500,12 @@ function AccountMenu(
               </MenuSubPopup>
             </MenuSub>
           ) : null}
+          {props.onOpenServer === undefined ? null : (
+            <MenuItem onClick={props.onOpenServer}>
+              <Server />
+              Server
+            </MenuItem>
+          )}
           <MenuItem onClick={props.onSettings}>
             <Settings />
             Settings

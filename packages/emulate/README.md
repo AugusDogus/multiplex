@@ -84,6 +84,15 @@ that the account has pinned. A third server is listed and never answers.
   changes nothing any more, so use a fresh one for each replay. The optional emulator query parameter `sequence`
   orders updates within a session. Retries keep their original sequence.
   Progress is shared within an emulator instance. Reset restores the seed.
+- `/status/sessions` lists whoever plays, from their reports until they stop, and
+  `/status/sessions/history/all` what was seen to its end, with the filters `accountID`,
+  `librarySectionID`, `metadataItemID`, `viewedAt>` and `viewedAt<`, `sort=viewedAt:desc` and pages. It
+  starts with 160 made-up plays over more than a year, two of them of titles that were deleted. `/accounts`
+  names the people. A server calls its owner 1, and only the owner may ask for the sessions and the
+  accounts; anyone else gets 403, and a history of their own plays.
+- POST `[{"account":81,"ratingKey":"203","offset":60000,"converts":["video","audio"],"kbps":4200,"device":"Pixel"}]`
+  to `/emulate/watching` to have people watch who are not there. `converts`, `state`, `product` and
+  `local` are optional too. Each list takes the place of the last one, and `[]` sends everybody home.
 - A `stopped` report ends every file under `/library/parts` that is being sent to the
   same account, whatever title or client it is about, before it is answered. A real
   server does this too, so open the next song only after the answer. Songs are small:

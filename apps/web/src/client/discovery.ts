@@ -44,7 +44,7 @@ export type VerifiedServer = {
   readonly accessToken: string;
   readonly local: boolean;
   readonly relay: boolean;
-  /** Whether it is the account's own. Nobody knows of one that was saved. */
+  /** Whether it is the account's own. Nobody knows of one that an older version saved. */
   readonly owned?: boolean;
 };
 

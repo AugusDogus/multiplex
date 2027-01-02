@@ -1,6 +1,5 @@
 import { Check, ExternalLink, Plus, Server } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { InAppLink } from "~/app/inAppLink";
 import { ProfileRows } from "~/app/Profiles";
 import { Route, type SettingsPage, settingsPages } from "~/app/router";
 import { AddThemeDialog } from "~/components/settings/AddThemeDialog";
@@ -15,6 +14,7 @@ import { cn } from "~/lib/utils";
 import { Account, type AccountLink } from "./account";
 import type { AccountActions } from "./AccountDrawer";
 import { Confirm } from "./Confirm";
+import { PageTabs } from "./PageTabs";
 
 export interface SettingsViewProps {
   readonly page: SettingsPage;
@@ -32,19 +32,17 @@ type OpenDialog =
 export function SettingsView(props: SettingsViewProps) {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
-      <nav aria-label="Settings" className="bg-muted flex flex-wrap gap-1 rounded-lg p-1 md:hidden">
-        {settingsPages.map(({ page, title }) => (
-          <a
-            key={page}
-            href={Route.format({ kind: "Settings", page })}
-            aria-current={props.page === page ? "page" : undefined}
-            onClick={(event) => InAppLink.follow(event, () => props.onOpenPage(page))}
-            className="text-muted-foreground aria-[current=page]:bg-background aria-[current=page]:text-foreground focus-visible:ring-ring flex min-h-9 flex-1 items-center justify-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 aria-[current=page]:shadow-sm"
-          >
-            {title}
-          </a>
-        ))}
-      </nav>
+      <PageTabs
+        label="Settings"
+        className="md:hidden"
+        tabs={settingsPages.map(({ page, title }) => ({
+          id: page,
+          title,
+          href: Route.format({ kind: "Settings", page }),
+        }))}
+        active={props.page}
+        onOpen={props.onOpenPage}
+      />
       {props.page === "playback" ? (
         <PlaybackSettings />
       ) : props.page === "account" ? (

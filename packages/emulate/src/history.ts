@@ -43,7 +43,12 @@ export function playbackHistory(fixture: EmulateFixture = "default", films?: Fil
 
   const sessions = new Map<string, PlaybackSession>();
 
-  function update(req: Request, url: URL) {
+  function update(
+    req: Request,
+    url: URL,
+    /** Hears of a viewing that counts. A title that is only marked was not viewed. */
+    onWatched: (ratingKey: string) => void = () => {},
+  ) {
     const { pathname, searchParams: q } = url;
     const timeline = pathname === "/:/timeline";
     if (!timeline && pathname !== "/:/scrobble" && pathname !== "/:/unscrobble") return;
@@ -111,7 +116,10 @@ export function playbackHistory(fixture: EmulateFixture = "default", films?: Fil
         session.id = id;
       }
       // Crossing the point counts a view, each time. A lone report from past it counts nothing.
-      if (reached && session.underway) viewCount++;
+      if (reached && session.underway) {
+        viewCount++;
+        onWatched(key);
+      }
       session.underway = viewOffset > 0;
     } else if (pathname === "/:/scrobble") {
       // A mark is a view of its own: a viewing that also reaches the end counts another one.

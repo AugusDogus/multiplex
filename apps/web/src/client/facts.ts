@@ -30,11 +30,7 @@ export const Facts = {
     const resolution = videoResolution ?? (height === undefined ? "" : String(height));
     const lines = Number(resolution);
     const details = [
-      bitrate === undefined || bitrate <= 0
-        ? undefined
-        : bitrate >= 1000
-          ? `${(bitrate / 1000).toFixed(1)} Mbps`
-          : `${bitrate} kbps`,
+      bitrate === undefined || bitrate <= 0 ? undefined : Format.bitrate(bitrate),
       resolution === ""
         ? undefined
         : Number.isNaN(lines)

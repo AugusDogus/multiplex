@@ -18,6 +18,8 @@ const PlexUser = S.Struct({
   username: S.String,
   title: S.String,
   thumb: S.optionalKey(S.String),
+  /** Whether somebody else manages this profile. */
+  restricted: S.optionalKey(S.NullOr(S.Boolean)),
   email: S.optionalKey(S.NullOr(S.String)),
   subscription: S.optionalKey(S.NullOr(S.Struct({ active: S.Boolean }))),
   /** The plan by name, such as "Lifetime Plex Pass". */

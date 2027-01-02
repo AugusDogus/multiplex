@@ -34,6 +34,10 @@ export const Account = {
       .filter((part) => part !== undefined)
       .join(" · "),
 
+  /** Whether the server is theirs to look after, and not only shared with them or their Home. */
+  owns: (user: Session["user"] | undefined, server: VerifiedServer) =>
+    user !== undefined && user.restricted !== true && server.owned === true,
+
   /** Pages Plex hosts itself, each opening in a new tab. */
   links: (user: Session["user"] | undefined): readonly AccountLink[] => [
     // While nobody knows, a subscriber is not offered an upgrade.

@@ -20,6 +20,27 @@ describe("Route.parse", () => {
     expect(at("/room/film-night_2")).toEqual({ kind: "Room", roomId: "film-night_2" });
   });
 
+  test("the page of a server keeps its tab and what that is narrowed to", () => {
+    const addresses = [
+      "/server",
+      "/server?tab=history",
+      "/server?tab=history&person=81&section=2&server=haus",
+      "/server?tab=top",
+      "/server?tab=top&days=365&server=haus",
+    ];
+    for (const address of addresses) {
+      const route = at(address);
+      expect(route?.kind).toBe("Server");
+      expect(route && Route.format(route)).toBe(address);
+    }
+    expect(at("/server?tab=history&person=me&section=%2F")).toEqual({
+      kind: "Server",
+      tab: "History",
+    });
+    expect(at("/server?tab=top&days=8")).toEqual({ kind: "Server", tab: "Top", days: 30 });
+    expect(at("/server?tab=other")).toEqual({ kind: "Server", tab: "Now" });
+  });
+
   test("a trailing slash, query and hash do not change the page", () => {
     expect(at("/library/tv/")).toEqual({ kind: "Library", media: "tv" });
     expect(at("/library/?sort=year")).toEqual({ kind: "Library", media: null });

@@ -1,4 +1,5 @@
 import { Result, Schema as S } from "effect";
+import { serverActivity } from "./activity";
 import { archiveIdentifier, ArchiveToken, auth, resources } from "./auth";
 import type { EmulateFixture } from "./catalog";
 import { type Films, readFilms } from "./films";
@@ -49,6 +50,9 @@ export const Status = S.Struct({
   fault: Fault,
 });
 
+/** On the shared server. Its owner, who has the number 1 there, is nobody who signs in here. */
+const sharedId = (id: number) => 1000 + id;
+
 export interface EmulatorOptions {
   readonly fixture?: EmulateFixture;
   /** A folder of films to show in place of the made-up movies: see the README. */
@@ -64,11 +68,21 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
   const films: Films | undefined = folder ? readFilms(folder) : undefined;
   const hasGuest = options?.guest ?? process.env["MPX_EMULATE_GUEST"] === "1";
   let session = auth(fixture, films, hasGuest);
-  let catalog = library(fixture, films);
-  /** The shared server has the same titles, and what was watched there is its own. */
-  let archive = library(fixture, films);
-  const watch = rooms();
   const transcodes = new Set<string>();
+  /** A server calls its owner 1. */
+  const localId = (id: number) => (session.isOwner(id) ? 1 : id);
+  const newActivity = () => serverActivity(fixture, films, (stream) => transcodes.has(stream));
+  let activity = newActivity();
+  let catalog = library(fixture, films, activity, localId);
+  /** The shared server has the same titles, and what was watched there is its own. */
+  const newArchive = () => {
+    const own = newActivity();
+    const titles = library(fixture, films, own, sharedId);
+    return (req: Request, url: URL, id: number) =>
+      own.route(req, url, sharedId(id)) ?? titles(req, url, id);
+  };
+  let archive = newArchive();
+  const watch = rooms();
   const decided = new Set<string>();
   const files = partFiles();
   let fault: typeof Fault.Type = {};
@@ -83,8 +97,9 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
       session = auth(fixture, films, hasGuest);
-      catalog = library(fixture, films);
-      archive = library(fixture, films);
+      activity = newActivity();
+      catalog = library(fixture, films, activity, localId);
+      archive = newArchive();
       transcodes.clear();
       decided.clear();
       watch.reset();
@@ -101,6 +116,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       if (!song) return Response.json({ error: "No song has this file" }, { status: 404 });
       return Response.json({ version: files.replace(song.part, bytes) });
     }
+    if (req.method === "POST" && path === "/emulate/watching")
+      return activity.pretend(await req.text());
     if (req.method === "POST" && path === "/emulate/fault") {
       const parsed = parseFault(await req.text());
       if (Result.isFailure(parsed))
@@ -158,7 +175,9 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
       );
     return (
       (await session.account(req, url, id, token)) ??
-      (asked === archiveIdentifier ? archive : catalog)(req, url, id) ??
+      (asked === archiveIdentifier
+        ? archive(req, url, id)
+        : (activity.route(req, url, localId(id)) ?? catalog(req, url, id))) ??
       (await watch.route(req, url, id)) ??
       Response.json({ error: "Unknown path" }, { status: 404 })
     );

@@ -104,6 +104,8 @@ export function breadcrumbs(
       return [{ label: "Watch Together" }];
     case "Search":
       return [{ label: "Search" }];
+    case "Server":
+      return [{ label: "Server" }];
     case "Settings":
       return [
         { label: "Settings" },

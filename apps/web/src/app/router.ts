@@ -18,6 +18,8 @@ import { type Collection, MediaKind } from "../client/library";
  * - `/watchlist` the whole Plex watchlist
  * - `/rooms` Watch Together rooms
  * - `/search` Search, which phones have as a page and wide windows as a palette
+ * - `/server` who watches on a server, for its owner; `?tab=history`, with `&person=` and
+ *   `&section=`, is what was played, and `?tab=top`, with `&days=`, what was played most
  * - `/settings` or `/settings/appearance` Appearance; `/settings/playback` Playback;
  *   `/settings/account` the profile, the server and the Plex account
  * - `/item/:ratingKey` an item's details
@@ -86,6 +88,8 @@ export type Route =
   | { readonly kind: "Rooms" }
   | { readonly kind: "Search" }
   | { readonly kind: "Settings"; readonly page: SettingsPage }
+  /** What goes on on a server, which only its owner gets to see. */
+  | ({ readonly kind: "Server"; readonly server?: string } & ServerTab)
   | { readonly kind: "Item"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Watch"; readonly ratingKey: string; readonly server?: string }
   | { readonly kind: "Room"; readonly roomId: string };
@@ -98,6 +102,22 @@ export const settingsPages = [
   { page: "account", title: "Account" },
 ] as const satisfies readonly { readonly page: SettingsPage; readonly title: string }[];
 
+/** A part of the page of a server, and what it is narrowed to. */
+export type ServerTab =
+  | { readonly tab: "Now" }
+  | {
+      readonly tab: "History";
+      /** The number the server has for somebody; everybody when absent. */
+      readonly person?: number;
+      /** Every library when absent. */
+      readonly sectionKey?: string;
+    }
+  | { readonly tab: "Top"; readonly days: TopDays };
+/** How far back the most played titles go, the usual one second. */
+export const topDays = [7, 30, 365] as const;
+export type TopDays = (typeof topDays)[number];
+export const usualDays: TopDays = 30;
+
 /** The places the shell navigates to by name. */
 export type Destination = "Home" | "Library" | "Rooms";
 
@@ -107,6 +127,7 @@ const libraryPath = /^\/library(?:\/([^/]+))?\/?$/;
 const watchlistPath = /^\/watchlist\/?$/;
 const roomsPath = /^\/rooms\/?$/;
 const searchPath = /^\/search\/?$/;
+const serverPath = /^\/server\/?$/;
 const hubPath = /^\/hub\/?$/;
 /** Lists a server may hand out for a Home row; anything else is not a page. */
 const hubKeyPattern = /^\/(?:library|hubs)\/[^\s\\#]{1,512}$/;
@@ -198,6 +219,43 @@ function keyed(prefix: string, key: string, params: URLSearchParams): Route | un
   }
 }
 
+/** Which part of the page of a server; what makes no sense is left out. */
+function serverTab(params: URLSearchParams): ServerTab {
+  switch (params.get("tab")) {
+    case "history": {
+      const person = params.get("person") ?? "";
+      const sectionKey = params.get("section") ?? undefined;
+      return {
+        tab: "History",
+        ...(/^\d{1,15}$/.test(person) ? { person: Number(person) } : {}),
+        ...(isKey(sectionKey) ? { sectionKey } : {}),
+      };
+    }
+    case "top":
+      return {
+        tab: "Top",
+        days: topDays.find((days) => String(days) === params.get("days")) ?? usualDays,
+      };
+    default:
+      return { tab: "Now" };
+  }
+}
+
+function serverTabParams(route: ServerTab): Record<string, string> {
+  switch (route.tab) {
+    case "Now":
+      return {};
+    case "History":
+      return {
+        tab: "history",
+        ...(route.person === undefined ? {} : { person: String(route.person) }),
+        ...(route.sectionKey === undefined ? {} : { section: route.sectionKey }),
+      };
+    case "Top":
+      return { tab: "top", ...(route.days === usualDays ? {} : { days: String(route.days) }) };
+  }
+}
+
 /** The page an address names, whichever server it is on. */
 function page(url: URL): Route | undefined {
   const roomId = url.searchParams.get("roomId");
@@ -206,6 +264,7 @@ function page(url: URL): Route | undefined {
   if (roomsPath.test(url.pathname)) return { kind: "Rooms" };
   if (searchPath.test(url.pathname)) return { kind: "Search" };
   if (watchlistPath.test(url.pathname)) return { kind: "Watchlist" };
+  if (serverPath.test(url.pathname)) return { kind: "Server", ...serverTab(url.searchParams) };
   const settings = settingsPath.exec(url.pathname);
   if (settings) {
     const { 1: name = "appearance" } = settings;
@@ -239,6 +298,7 @@ const isOnServer = (route: Route): route is OnServer => {
     case "Person":
     case "Item":
     case "Watch":
+    case "Server":
       return true;
     default:
       return false;
@@ -311,6 +371,10 @@ export const Route = {
         return "/search";
       case "Settings":
         return `/settings/${route.page}`;
+      case "Server": {
+        const params = new URLSearchParams({ ...serverTabParams(route), ...serverParam(route) });
+        return params.size === 0 ? "/server" : `/server?${params}`;
+      }
       case "Item":
         return `/item/${encodeURIComponent(route.ratingKey)}${serverQuery(route)}`;
       case "Watch":

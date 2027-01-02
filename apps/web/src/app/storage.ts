@@ -50,6 +50,8 @@ const KeptServer = S.Struct({
   uri: S.String,
   local: S.Boolean,
   relay: S.Boolean,
+  /** Absent in those saved before this was kept. */
+  owned: S.optionalKey(S.Boolean),
 });
 
 const KeptChannel: S.Codec<Channel> = S.Struct({
@@ -80,6 +82,7 @@ const CachedCatalog = S.Struct({
     username: S.String,
     title: S.String,
     thumb: S.optionalKey(S.String),
+    restricted: S.optionalKey(S.NullOr(S.Boolean)),
   }),
   server: KeptServer,
   /** Whose token the server takes: the account's, or one of its own that is not kept here. */

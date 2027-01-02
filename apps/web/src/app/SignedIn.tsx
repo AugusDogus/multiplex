@@ -23,6 +23,7 @@ import { LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
 import { SettingsView } from "../components/v1/SettingsView";
+import { Account as AccountFacts } from "../components/v1/account";
 import type { Account } from "./account";
 import { useAddress } from "./address";
 import { breadcrumbs } from "./breadcrumbs";
@@ -64,6 +65,7 @@ import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { ScrollAreaProvider, useScrollPlace } from "./scrollPlace";
 import { SearchPage } from "./SearchPage";
+import { ServerPage } from "./ServerPage";
 import { ServerImages, useNotedPictures, useRenewImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
@@ -429,6 +431,10 @@ export function SignedIn(props: {
     return problem;
   }
 
+  /** Home's when it is their own, else the first that is. */
+  const ownServer = [homeServer, ...servers].find((server) =>
+    AccountFacts.owns(session.user, server),
+  )?.machineIdentifier;
   const accountActions = {
     session,
     server: homeServer,
@@ -436,6 +442,7 @@ export function SignedIn(props: {
     homeUsers,
     onSwitchProfile: switchToProfile,
     onSwitchServer: (id: string) => void elsewhere.moveHome(id),
+    onOpenServer: ownServer === undefined ? undefined : () => elsewhere.openServer(ownServer),
     onSignOut: props.onSignOut,
   };
   const tabs =
@@ -567,6 +574,16 @@ export function SignedIn(props: {
                           page={view.page}
                           onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
                           account={accountActions}
+                        />
+                      ) : view.kind === "Server" ? (
+                        <ServerPage
+                          key={here}
+                          client={client}
+                          catalog={catalog}
+                          user={session.user}
+                          route={view}
+                          onRoute={(route) => nav.go(route)}
+                          onOpenKey={(ratingKey) => void items.openByKey(ratingKey)}
                         />
                       ) : view.kind === "Search" ? (
                         <SearchPage
