@@ -1,5 +1,5 @@
 import { Command, Search } from "lucide-react";
-import { Fragment, type ReactNode, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, useRef, useSyncExternalStore } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import { Route } from "~/app/router";
 import {
@@ -14,6 +14,7 @@ import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
 import { SidebarInput, SidebarTrigger } from "~/components/ui/sidebar";
 import { useSidebar } from "~/components/ui/sidebar-context";
+import { useAwayOnScroll } from "~/hooks/use-away-on-scroll";
 import { cn } from "~/lib/utils";
 import { HeaderPlaces, type Places } from "./HeaderPlaces";
 
@@ -52,6 +53,8 @@ export function AppHeader({
   onSearch,
   onHome,
 }: AppHeaderProps) {
+  const header = useRef<HTMLElement>(null);
+  const isAway = useAwayOnScroll(header);
   const isMac = useSyncExternalStore(subscribePlatform, isMacClient, () => false);
   const isCollapsed = useSidebar().state === "collapsed";
   const centerLayout = center !== undefined;
@@ -91,7 +94,7 @@ export function AppHeader({
                     className={
                       index === breadcrumbs.length - 1
                         ? "min-w-0 flex-1 md:flex-initial"
-                        : "max-w-[38vw] shrink-0 truncate sm:max-w-none"
+                        : "max-w-[24vw] shrink-0 truncate sm:max-w-none"
                     }
                   >
                     {crumb.href && crumb.onClick ? (
@@ -188,8 +191,11 @@ export function AppHeader({
 
   return (
     <header
+      ref={header}
       className={cn(
-        "surface-grain frost @container/appheader sticky top-0 z-30 flex min-h-16 shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) text-(--toolbar-foreground)",
+        "surface-grain frost @container/appheader sticky top-0 z-30 flex min-h-12 shrink-0 items-center border-b border-(--toolbar-border) bg-(--toolbar-background) text-(--toolbar-foreground) md:min-h-16",
+        "max-md:transition-transform max-md:duration-200 max-md:focus-within:translate-y-0",
+        isAway && "max-md:-translate-y-full",
       )}
     >
       {centerLayout ? (

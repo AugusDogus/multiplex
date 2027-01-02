@@ -33,9 +33,9 @@ import { type PlaylistEdits, PlaylistList, PlaylistName, usePlaylistEdits } from
 import { type ListAbout, ListHeader } from "./ListHeader";
 import { Route } from "./router";
 import { runResult } from "./run";
-import { everyPlaylist } from "./pageCache";
+import { everyPlaylist, type LoadPage, titlesIn } from "./pageCache";
 import { useServerHref, useServerImage } from "./serverImages";
-import { usePageCache } from "./warm";
+import { usePageCache, useWarm } from "./warm";
 import { isMusic } from "./songs";
 import { Problem } from "../client/problem";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
@@ -66,6 +66,7 @@ const isShown = (catalog: Catalog, library: Library) =>
   library.items.some((item) => shelfTypes[library.kind].includes(item.type));
 
 export type LibraryRoute = Extract<Route, { readonly kind: "Library" | "Section" }>;
+export type HubRoute = Extract<Route, { readonly kind: "Hub" }>;
 export type SectionRoute = Extract<Route, { readonly kind: "Section" }>;
 
 export type LibraryTab =
@@ -334,7 +335,7 @@ export function HubRows(
   if (hubs.length === 0)
     return <Quiet>{`Plex has no recommendations for ${props.title} yet.`}</Quiet>;
   return (
-    <div className="-mx-4 flex flex-col gap-8 md:-mx-8 md:gap-10">
+    <div className="-mx-4 flex flex-col gap-4 sm:gap-8 md:-mx-8 md:gap-10">
       {hubs.map((hub) => (
         <MediaCarousel
           key={hub.id}
@@ -366,6 +367,59 @@ const noTypes: readonly BrowseType[] = [];
 /** What a library with several types of titles lists first, to hold its place until it says so. */
 const firstType: Partial<Record<MediaKind, string>> = { tv: "TV Shows", music: "Artists" };
 
+const listKeyOf = (sectionKey: string, query: BrowseQuery) =>
+  `section:${sectionKey}?${new URLSearchParams(BrowseQuery.params(query))}`;
+
+/** A row or three, which is what shows first. */
+const firstPictures = 12;
+/** How long the list on screen waits for the pictures of the next one. */
+const picturesMs = 600;
+
+/**
+ * Which list is on screen: the one that the viewer asks for, or the last one until that is there,
+ * with its first pictures. Also what they changed, for as long as it is on its way.
+ */
+function useShownQuery(sectionKey: string, query: BrowseQuery, load: LoadPage) {
+  const { lists, readList } = usePageCache();
+  const warm = useWarm();
+  const listKey = listKeyOf(sectionKey, query);
+  const last = useRef(query);
+  /** The list that was waited for. One that did not come says why itself. */
+  const [arrived, setArrived] = useState<string>();
+  const asked = useRef({ listKey, isKnown: true });
+  if (asked.current.listKey !== listKey)
+    asked.current = { listKey, isKnown: lists.peek(listKey) !== undefined };
+  const before = listKeyOf(sectionKey, last.current);
+  const isWaiting =
+    !asked.current.isKnown &&
+    arrived !== listKey &&
+    before !== listKey &&
+    lists.peek(before) !== undefined;
+  if (!isWaiting) last.current = query;
+  const latest = useRef({ load, warm });
+  latest.current = { load, warm };
+  useEffect(() => {
+    if (!isWaiting) return;
+    let isOver = false;
+    async function wait() {
+      const page = await readList(listKey, 0, (options) => latest.current.load(options));
+      if (isOver) return;
+      if (Result.isSuccess(page))
+        await Promise.race([
+          latest.current.warm?.first(titlesIn(page.success.rows).slice(0, firstPictures)),
+          new Promise((done) => setTimeout(done, picturesMs)),
+        ]);
+      if (!isOver) setArrived(listKey);
+    }
+    void wait();
+    return () => {
+      isOver = true;
+    };
+  }, [isWaiting, listKey, readList]);
+  const shown = last.current;
+  return { shown, waitsFor: isWaiting ? BrowseQuery.changed(shown, query) : undefined };
+}
+
 function BrowseTab(
   props: SectionProps & {
     readonly query: BrowseQuery;
@@ -380,10 +434,19 @@ function BrowseTab(
   const { state: types } = useKept(cache.types, sectionKey, () =>
     client.browseTypes(server, sectionKey),
   );
-  const listKey = `section:${sectionKey}?${new URLSearchParams(BrowseQuery.params(query))}`;
+  const load =
+    (wanted: BrowseQuery): LoadPage =>
+    (options) =>
+      client.page(server, sectionKey, { ...options, query: wanted });
+  const { shown, waitsFor } = useShownQuery(sectionKey, query, load(query));
+  const listKey = listKeyOf(sectionKey, shown);
   const total = useStored(cache.lists, listKey)?.totalSize;
   return (
-    <section className="flex flex-col gap-4" aria-label={title}>
+    <section
+      className="flex flex-col gap-4"
+      aria-label={title}
+      aria-busy={waitsFor === undefined ? undefined : true}
+    >
       <LibraryControls
         client={client}
         server={server}
@@ -393,16 +456,17 @@ function BrowseTab(
         firstType={firstType[library.kind]}
         isPhone={props.isPhone}
         query={query}
+        waitsFor={waitsFor}
         total={total}
         onChange={props.onChange}
       />
       <PagedGrid
         listKey={listKey}
-        load={(options) => client.page(server, sectionKey, { ...options, query })}
+        load={load(shown)}
         label={title}
         shape={gridShape[library.kind]}
         emptyMessage={
-          Object.keys(query.filters).length > 0
+          Object.keys(shown.filters).length > 0
             ? `Nothing in ${title} matches this filter.`
             : `${title} has nothing here yet.`
         }
@@ -561,14 +625,23 @@ const browsed = (sectionKey: string, query: BrowseQuery): SectionRoute => ({
 });
 
 /** The library of `sectionKey` with only what is in `category`. */
-export const categoryRoute = (sectionKey: string, category: BrowseValue) =>
+const categoryRoute = (sectionKey: string, category: BrowseValue) =>
   browsed(sectionKey, BrowseQuery.ofCategory(category.key));
+
+/** Everything in `category` of a library as a page of its own, for a place that is no library. */
+export const categoryPage = (sectionKey: string, category: BrowseValue): HubRoute => ({
+  kind: "Hub",
+  key: `/library/sections/${encodeURIComponent(sectionKey)}/all?${new URLSearchParams(
+    BrowseQuery.params(BrowseQuery.ofCategory(category.key)),
+  )}`,
+  title: category.title,
+});
 
 export function CategoryTile(props: {
   /** `Small` has its name in the corner, for many of them on a phone. */
   readonly size?: "Small";
   readonly category: BrowseValue;
-  readonly route: SectionRoute;
+  readonly route: Route;
   readonly onOpen: () => void;
 }) {
   const { category } = props;

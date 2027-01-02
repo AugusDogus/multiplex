@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { ExternalLink, FileVideo } from "lucide-react";
+import { ChevronDown, ExternalLink, FileVideo } from "lucide-react";
 import { useEffect, useState } from "react";
 import { runResult } from "~/app/run";
 import type { VerifiedServer } from "~/client/discovery";
@@ -20,7 +20,9 @@ import {
 } from "~/components/ui/dialog";
 import { Problem } from "~/client/problem";
 import { ProblemText } from "~/components/ui/problem";
+import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
+import { cn } from "~/lib/utils";
 
 export interface MediaInfoDialogProps {
   readonly client: WebClient;
@@ -54,6 +56,23 @@ function formatBitrate(kbps: number): string {
 /** Part rows minus the facts its version already shows with the same value. */
 function withoutRepeats(rows: readonly InfoRow[], shown: readonly InfoRow[]): readonly InfoRow[] {
   return rows.filter((row) => !shown.some((s) => s.label === row.label && s.value === row.value));
+}
+
+const streamTitle = (stream: Stream) =>
+  stream.extendedDisplayTitle ??
+  stream.displayTitle ??
+  stream.title ??
+  stream.codec?.toUpperCase() ??
+  "Track";
+
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** What there is of a kind, in a few words: a film can have dozens of subtitles. */
+export function tracksLine(streams: readonly Stream[]): string {
+  const languages = new Set(streams.flatMap(({ language }) => language ?? []));
+  return languages.size > 1
+    ? counted(languages.size, "language")
+    : counted(streams.length, "track");
 }
 
 function streamKind(streamType: number): string {
@@ -133,7 +152,7 @@ export function MediaInfoDialog({
         </DialogHeader>
 
         <DialogPanel className="px-6 py-4 in-[[data-slot=dialog-popup]:has([data-slot=dialog-header])]:pt-4">
-          {loading ? (
+          {loading && versions.length === 0 ? (
             <div className="flex items-center justify-center py-10">
               <Spinner className="size-5" />
             </div>
@@ -215,24 +234,11 @@ export function MediaInfoDialog({
                           ) : null}
                           <InfoRows rows={withoutRepeats(partRows, versionRows)} />
 
-                          {(part.Stream ?? []).map((stream) => (
-                            <div
-                              key={`${stream.streamType}-${stream.id}`}
-                              className="bg-card flex flex-col gap-2 rounded-lg border p-3"
-                            >
-                              <div className="flex items-center gap-2">
-                                <Badge variant="secondary">{streamKind(stream.streamType)}</Badge>
-                                <span className="text-sm font-medium">
-                                  {stream.extendedDisplayTitle ??
-                                    stream.displayTitle ??
-                                    stream.title ??
-                                    stream.codec?.toUpperCase() ??
-                                    "Track"}
-                                </span>
-                              </div>
-                              <InfoRows rows={streamRows(stream)} />
-                            </div>
-                          ))}
+                          {part.Stream === undefined && loading ? (
+                            <TracksComing />
+                          ) : (
+                            <Tracks streams={part.Stream ?? []} />
+                          )}
                         </div>
                       );
                     })}
@@ -248,6 +254,81 @@ export function MediaInfoDialog({
   );
 }
 
+function StreamCard({ stream }: { readonly stream: Stream }) {
+  return (
+    <div className="bg-card flex flex-col gap-2 rounded-lg border p-3">
+      <div className="flex items-center gap-2">
+        <Badge variant="secondary">{streamKind(stream.streamType)}</Badge>
+        <span className="text-sm font-medium">{streamTitle(stream)}</span>
+      </div>
+      <InfoRows rows={streamRows(stream)} />
+    </div>
+  );
+}
+
+const foldClass =
+  "flex min-h-11 w-full items-center gap-3 px-3 text-left text-sm font-medium select-none";
+
+/** Every track of one kind, behind one line. A single one needs no line. */
+function FoldedTracks(props: { readonly name: string; readonly streams: readonly Stream[] }) {
+  const { name, streams } = props;
+  const [only] = streams;
+  if (only === undefined) return null;
+  if (streams.length === 1) return <StreamCard stream={only} />;
+  return (
+    <details className="group bg-card rounded-lg border">
+      <summary
+        className={cn(
+          foldClass,
+          "focus-visible:ring-ring cursor-pointer list-none rounded-lg outline-none focus-visible:ring-2 [&::-webkit-details-marker]:hidden",
+        )}
+      >
+        {name}
+        <span className="text-muted-foreground ml-auto font-normal">{tracksLine(streams)}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className="text-muted-foreground size-4 shrink-0 transition-transform group-open:rotate-180"
+        />
+      </summary>
+      <ul className="divide-border/60 divide-y border-t px-3">
+        {streams.map((stream) => (
+          <li key={stream.id} className="flex flex-col gap-2 py-3">
+            <span className="text-sm font-medium">{streamTitle(stream)}</span>
+            <InfoRows rows={streamRows(stream)} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function Tracks({ streams }: { readonly streams: readonly Stream[] }) {
+  const of = (kind: number) => streams.filter(({ streamType }) => streamType === kind);
+  return (
+    <>
+      {streams
+        .filter(({ streamType }) => streamType !== 2 && streamType !== 3)
+        .map((stream) => (
+          <StreamCard key={`${stream.streamType}-${stream.id}`} stream={stream} />
+        ))}
+      <FoldedTracks name="Audio" streams={of(2)} />
+      <FoldedTracks name="Subtitles" streams={of(3)} />
+    </>
+  );
+}
+
+/** The place of the tracks until the server has named them, so that nothing grows then. */
+const TracksComing = () => (
+  <div aria-busy="true" className="flex flex-col gap-3">
+    <span role="status" className="sr-only">
+      Loading the tracks
+    </span>
+    <Skeleton className="h-31 rounded-lg sm:h-24" />
+    <Skeleton className="h-11 rounded-lg" />
+    <Skeleton className="h-11 rounded-lg" />
+  </div>
+);
+
 /**
  * The server's XML in a new tab. Fetched with the dialog, because the server's token travels in a
  * header and never in a link.
@@ -259,12 +340,24 @@ function ViewXml(props: {
 }) {
   const { client, server, ratingKey } = props;
   const [url, setUrl] = useState<string>();
+  const [problem, setProblem] = useState<Problem>();
+  /** The tab of somebody who pressed before it was there. A browser only opens one for a press. */
+  const [waiting, setWaiting] = useState<Window>();
+  useEffect(() => {
+    if (waiting === undefined || (url === undefined && problem === undefined)) return;
+    if (url === undefined) waiting.close();
+    else waiting.location.replace(url);
+    setWaiting(undefined);
+  }, [waiting, url, problem]);
   useEffect(() => {
     let live = true;
     let made: string | undefined;
     setUrl(undefined);
+    setProblem(undefined);
     void runResult(client.xml(server, ratingKey)).then((result) => {
-      if (!live || Result.isFailure(result)) return;
+      if (!live) return;
+      if (Result.isFailure(result))
+        return setProblem(Problem.of(result.failure, { before: "The XML did not come." }));
       // As text: the page's security policy reaches a browser's own XML view and leaves it bare.
       made = URL.createObjectURL(
         new Blob([Xml.indented(result.success)], { type: "text/plain;charset=utf-8" }),
@@ -276,17 +369,34 @@ function ViewXml(props: {
       if (made !== undefined) URL.revokeObjectURL(made);
     };
   }, [client, server, ratingKey]);
-  if (url === undefined) return null;
+  const words = (
+    <>
+      <ExternalLink />
+      View XML
+    </>
+  );
   return (
     <DialogFooter>
-      <Button
-        variant="outline"
-        size="sm"
-        render={<a href={url} target="_blank" rel="noreferrer" aria-label="View XML" />}
-      >
-        <ExternalLink />
-        View XML
-      </Button>
+      {problem !== undefined ? (
+        <ProblemText problem={problem} />
+      ) : url === undefined ? (
+        <Button
+          variant="outline"
+          size="sm"
+          loading={waiting !== undefined}
+          onClick={() => setWaiting(window.open("", "_blank") ?? undefined)}
+        >
+          {words}
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          render={<a href={url} target="_blank" rel="noreferrer" aria-label="View XML" />}
+        >
+          {words}
+        </Button>
+      )}
     </DialogFooter>
   );
 }

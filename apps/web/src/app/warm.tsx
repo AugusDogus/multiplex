@@ -14,6 +14,8 @@ export type Warm = {
   readonly item: (item: MediaItem) => void;
   /** A library, by its section key. */
   readonly library: (sectionKey: string) => void;
+  /** The pictures of a few cards that are about to be drawn. */
+  readonly first: (items: readonly MediaItem[]) => Promise<unknown>;
   /** The pictures of cards that nobody has scrolled to yet, until what it returns is called. */
   readonly posters: (items: readonly MediaItem[]) => () => void;
 };
@@ -66,7 +68,7 @@ function warmer(
     await images.acquire(url);
     images.release(url);
   };
-  return {
+  const warm: Warm = {
     item: (item) => {
       // A photo opens as itself, and is on screen already.
       if (item.type === "photo" || item.type === "channel") return;
@@ -86,6 +88,10 @@ function warmer(
         ]);
       });
     },
+    first: (items) =>
+      Promise.all(
+        items.map((item) => picture(itemPosterThumb(item), posterSize.width, posterSize.height)),
+      ),
     posters: (items) => {
       let isOver = savesData();
       const waiting = items.values();
@@ -107,11 +113,10 @@ function warmer(
         );
         if (Result.isFailure(hubs)) return;
         const first = hubs.success.flatMap(({ items }) => items).slice(0, firstPosters);
-        await Promise.all(
-          first.map((item) => picture(itemPosterThumb(item), posterSize.width, posterSize.height)),
-        );
+        await warm.first(first);
       }),
   };
+  return warm;
 }
 
 /** The pages below read through `cache`. */

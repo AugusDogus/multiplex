@@ -7,7 +7,7 @@ import { MediaPosterCard, type PosterCardShape } from "../components/v1/MediaPos
 import { cn } from "../lib/utils";
 import { useCellsToFill } from "./fillWindow";
 import { HeroFrame } from "./Hero";
-import { tileGridClass } from "./gridClass";
+import { shelfPosterWidth, tileGridClass } from "./gridClass";
 import { GridSkelly } from "./Loading";
 
 const several = <A,>(count: number, draw: (index: number) => A) =>
@@ -48,11 +48,11 @@ function Shelves(props: {
   readonly cards?: number | undefined;
 }) {
   return (
-    <div ref={props.list} className="flex flex-col gap-8 md:gap-10">
+    <div ref={props.list} className="flex flex-col gap-4 sm:gap-8 md:gap-10">
       {several(props.rows, (row) => (
         <MediaCarousel
           key={row}
-          header={<Bone className={cn("h-8", ["w-56", "w-40", "w-48"][row % 3])} />}
+          header={<Bone className={cn("h-7 sm:h-8", ["w-56", "w-40", "w-48"][row % 3])} />}
         >
           {several(props.cards ?? 14, (card) => (
             <MediaPosterCard
@@ -93,10 +93,10 @@ export function RowsSkelly(props: {
 function SeasonsSkelly(props: { readonly count: number | undefined }) {
   return (
     <section className="flex flex-col gap-4 px-4 md:px-8">
-      <Bone className="h-8 w-28" />
-      <div className="flex gap-4 pb-2">
+      <Bone className="h-7 w-28 sm:h-8" />
+      <div className="flex gap-2 pb-2 sm:gap-4">
         {several(Math.min(props.count ?? 5, 14), (index) => (
-          <div key={index} className="flex w-40 shrink-0 flex-col gap-3">
+          <div key={index} className={cn("flex shrink-0 flex-col gap-3", shelfPosterWidth)}>
             <Bone className="aspect-2/3 rounded-xl" />
             <div className="flex flex-col gap-1">
               <Bone className="my-0.5 h-4 w-24" />

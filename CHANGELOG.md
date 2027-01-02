@@ -36,6 +36,12 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Web: the first start shows Home as soon as its rows are there, without waiting for Live TV or your watchlist.
 - Web: your watchlist and Live TV are one press away: in the sidebar, and at the top of the page on a phone. The watchlist is no longer a row on Home.
 - Web: a TV guide with many channels opens at once.
+- Web: another order or filter keeps the titles and their number until the new ones are there.
+- Web: a category on Search opens as a page of its own, and leads back to Search as you left it.
+- Web: on a phone, rows show three posters, as large as in a library, and the edge of a fourth. The bar at the top is lower, and goes out of the way while you scroll down.
+- Web: Sign Out asks first, and says what this browser forgets and what stays.
+- Web: Get Info shows audio and subtitles as one line each, which opens.
+- Web: the bar on a phone and the sidebar always mark where you are, also in Settings and on the page of a title.
 - Web: while your server is still answering, the app is there already, with its tabs or sidebar and the outline of the page. Press a tab and it stays open once the server answers.
 - Web: Search on a phone is a page of its own, with your last five searches and the categories of your pinned film and show libraries to browse. On a wide window the search palette shows your last searches too.
 - Web: on a phone, the name of a library is its title, with its tabs as plain words under it. They stay at the top while you scroll, and the title makes room for the posters. On a wide window the name is larger and bolder than the words around it.

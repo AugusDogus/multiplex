@@ -21,7 +21,7 @@ import { homeClass } from "./Home";
 import { GridSkelly, ListSkelly } from "./Loading";
 import type { LibraryRoute, SectionRoute } from "./LibraryView";
 import { useOpenSearch } from "./openSearch";
-import type { Page } from "./page";
+import { type Page, viewOf } from "./page";
 import {
   ControlsSkelly,
   DetailsSkelly,
@@ -36,6 +36,7 @@ import { type Destination, Route } from "./router";
 import { SearchPage } from "./SearchPage";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
 import { type Remembered, Storage } from "./storage";
+import { useTab } from "./tab";
 
 const noop = () => {};
 const label = "Loading this page";
@@ -206,6 +207,7 @@ export function LoadingShell(props: {
     onTogglePin: noop,
     onRetryServer: noop,
   };
+  const tab = useTab(viewOf(route));
   const places = {
     current: route,
     onOpenLiveTv: noop,
@@ -273,6 +275,7 @@ export function LoadingShell(props: {
             ...account,
             onSettings: () => open({ kind: "Settings", page: "appearance" }),
           }}
+          tab={tab}
           picker={{ ...picker, pins: [] }}
           overlay={page.overlay}
           onOverlay={page.setOverlay}

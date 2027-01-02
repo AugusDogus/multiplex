@@ -60,6 +60,7 @@ import {
   type SidebarAllProps,
   SidebarLibraryItem,
 } from "./SidebarAll";
+import { useSteady } from "./useSteady";
 
 const settingsIcons: Readonly<Record<SettingsPage, LucideIcon>> = {
   appearance: Palette,
@@ -367,7 +368,10 @@ function AccountMenu(
     readonly onSettings: () => void;
   },
 ) {
-  const { session, userName, server, servers, homeUsers } = props;
+  const { session, userName, server } = props;
+  const [isOpen, setOpen] = useState(false);
+  const servers = useSteady(props.servers, isOpen);
+  const homeUsers = useSteady(props.homeUsers, isOpen);
   const switching = useProfileSwitch(props.onSwitchProfile);
   const name = session?.user.title ?? userName;
   const plan = session && Account.plan(session.user);
@@ -387,7 +391,7 @@ function AccountMenu(
   );
   return (
     <>
-      <Menu>
+      <Menu open={isOpen} onOpenChange={setOpen}>
         <MenuTrigger
           render={
             <SidebarMenuButton

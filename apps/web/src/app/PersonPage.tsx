@@ -114,7 +114,7 @@ function PersonView(
       ) : (
         rows(state.value).map(({ title, items }) => (
           <section key={title} className="flex flex-col gap-4">
-            <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
+            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">{title}</h2>
             <ul className={gridClass} aria-label={`${title} with ${person.name}`}>
               {items.map((item) => (
                 <li key={item.ratingKey}>

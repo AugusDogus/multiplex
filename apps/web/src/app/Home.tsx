@@ -272,7 +272,8 @@ export function BegunRow(props: {
 const restMs = 1_000;
 
 /** Around Home's rows, and around the skeleton of them. */
-export const homeClass = "flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8";
+export const homeClass =
+  "flex min-w-0 flex-1 flex-col gap-4 py-3 pb-24 sm:gap-8 sm:py-4 md:gap-10 md:pb-8";
 
 export function Home(props: HomeProps) {
   const { catalog, rooms = null, begun } = props;
@@ -374,7 +375,7 @@ function RowLink(props: {
 }) {
   const hrefOf = useServerHref();
   return (
-    <h2 className="text-2xl font-semibold tracking-tight">
+    <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
       <a
         href={hrefOf(props.route)}
         onClick={(event) => InAppLink.follow(event, props.onOpen)}
@@ -409,5 +410,5 @@ export function WatchlistTile(props: {
 }
 
 export function RowTitle({ children }: { readonly children: string }) {
-  return <h2 className="w-fit text-2xl font-semibold tracking-tight">{children}</h2>;
+  return <h2 className="w-fit text-xl font-semibold tracking-tight sm:text-2xl">{children}</h2>;
 }

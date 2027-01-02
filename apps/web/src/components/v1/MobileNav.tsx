@@ -1,6 +1,7 @@
 import { Home, Library as LibraryIcon, Search } from "lucide-react";
 import { InAppLink } from "~/app/inAppLink";
 import type { NavOverlay } from "~/app/page";
+import type { Tab } from "~/app/tab";
 import { type Destination, Route } from "~/app/router";
 import { cn } from "~/lib/utils";
 import { AccountDrawer, type AccountActions } from "./AccountDrawer";
@@ -9,6 +10,8 @@ import { LibraryPickerDrawer, type LibraryPickerProps } from "./LibraryPickerDra
 
 export interface MobileNavProps {
   readonly account: AccountActions & { readonly onSettings: () => void };
+  /** The entry that the page on screen belongs to, if it is one of them. */
+  readonly tab: Tab | undefined;
   readonly picker: LibraryPickerProps;
   readonly overlay: NavOverlay | null;
   readonly onOverlay: (overlay: NavOverlay | null) => void;
@@ -25,6 +28,7 @@ type ServerLibrary = SectionRoute & { readonly server: string };
 
 export function MobileNav({
   account,
+  tab,
   picker,
   overlay,
   onOverlay: setOverlay,
@@ -33,12 +37,10 @@ export function MobileNav({
   onNavigate,
   onSearch,
 }: MobileNavProps) {
-  const { current, pins } = picker;
-  const isHome = overlay === null && current.kind === "Home";
-  const isLibrary =
-    overlay === "libraries" ||
-    (overlay === null && (current.kind === "Library" || current.kind === "Section"));
-  const isYou = overlay === "you";
+  const { pins } = picker;
+  const shown = overlay === null ? tab : overlay === "you" ? "You" : "Library";
+  const isLibrary = shown === "Library";
+  const isYou = shown === "You";
 
   // Back to the library last open, else the first pin. Without either the picker opens.
   const [firstPin] = pins;
@@ -59,7 +61,7 @@ export function MobileNav({
         <MobileTabLink
           label="Home"
           href={Route.format(Route.home)}
-          active={isHome}
+          active={shown === "Home"}
           icon={Home}
           onClick={() => {
             setOverlay(null);
@@ -96,7 +98,7 @@ export function MobileNav({
         <MobileTabLink
           label="Search"
           href={Route.format({ kind: "Search" })}
-          active={overlay === null && current.kind === "Search"}
+          active={shown === "Search"}
           icon={Search}
           onClick={() => {
             setOverlay(null);
@@ -106,6 +108,7 @@ export function MobileNav({
         <button
           type="button"
           aria-label="You"
+          aria-current={isYou && overlay === null ? "page" : undefined}
           onClick={() => setOverlay("you")}
           className={cn(
             "flex flex-1 flex-col items-center justify-center gap-1 py-2.5 text-[11px] leading-none transition-colors",
@@ -130,7 +133,7 @@ export function MobileNav({
 
       <AccountDrawer
         {...account}
-        open={isYou}
+        open={overlay === "you"}
         onOpenChange={(open) => setOverlay(open ? "you" : null)}
       />
     </>

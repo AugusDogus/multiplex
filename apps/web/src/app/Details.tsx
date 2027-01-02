@@ -44,7 +44,7 @@ import { BelowSkelly, ChildrenSkelly } from "./pageSkeletons";
 import { PersonFace } from "./PersonPage";
 import { useNearViewport } from "./nearViewport";
 import { firstToWatch, nextEpisode, resumeEpisode } from "./nextEpisode";
-import { gridClass } from "./gridClass";
+import { gridClass, shelfPosterWidth } from "./gridClass";
 import { usePosterActions } from "./posterActions";
 import { preloadEngine } from "./preloadEngine";
 import { Route } from "./router";
@@ -182,6 +182,8 @@ function Hero(props: HeroProps) {
   const [awaitsDirectors] = useState(
     !props.isWhole && !directors && ["movie", "episode"].includes(item.type),
   );
+  // Of a show or a season hardly any server names them. One that does has them there next time.
+  const [namesDirectors] = useState(props.isWhole || directors !== undefined || awaitsDirectors);
   const facts = Facts.summary(item);
   const genres = item.Genre?.map((g) => g.tag) ?? [];
   const rating = Facts.rating(item);
@@ -247,7 +249,7 @@ function Hero(props: HeroProps) {
               {subtitle}
             </p>
           ) : null}
-          {directors ? (
+          {directors && namesDirectors ? (
             <p className="text-muted-foreground">Directed by {directors}</p>
           ) : awaitsDirectors ? (
             <div className="flex h-6 items-center">
@@ -705,7 +707,7 @@ function CastGrid({
   if (!roles || roles.length === 0) return null;
   return (
     <section className="flex flex-col gap-4">
-      <h2 className="text-2xl font-semibold tracking-tight">Cast &amp; Crew</h2>
+      <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Cast &amp; Crew</h2>
       <div className="scrollbar-hide -mx-4 flex gap-5 overflow-x-auto px-4 pb-2 md:-mx-8 md:gap-6 md:px-8">
         {roles.slice(0, 18).map((person) => (
           <CastMember
@@ -789,8 +791,8 @@ function ItemChildren(props: {
   if (item.type === "show")
     return (
       <section className="flex flex-col gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight">Seasons</h2>
-        <div className="scrollbar-hide -mx-4 flex gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
+        <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Seasons</h2>
+        <div className="scrollbar-hide -mx-4 flex gap-2 overflow-x-auto px-4 pb-2 sm:gap-4 md:-mx-8 md:px-8">
           {children.value.map((season) => (
             <SeasonCard key={season.ratingKey} season={season} onSelect={props.onSelect} />
           ))}
@@ -800,7 +802,7 @@ function ItemChildren(props: {
   if (item.type === "season")
     return (
       <section className="flex flex-col gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight">
+        <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
           {Format.episodeCount(children.value.length)}
         </h2>
         <div className="grid gap-3 sm:grid-cols-2 sm:gap-5 xl:grid-cols-3">
@@ -818,7 +820,9 @@ function ItemChildren(props: {
   if (item.type === "album")
     return (
       <section className="flex flex-col gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight">{PlayList.size(children.value)}</h2>
+        <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
+          {PlayList.size(children.value)}
+        </h2>
         <TrackList
           of="Album"
           label={`Songs on ${item.title}`}
@@ -831,7 +835,7 @@ function ItemChildren(props: {
   if (item.type === "photoalbum")
     return (
       <section className="flex flex-col gap-4">
-        <h2 className="text-2xl font-semibold tracking-tight">
+        <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
           {Format.itemCount(children.value.length)}
         </h2>
         <ul className={gridClass} aria-label={`Photos in ${item.title}`}>
@@ -865,7 +869,7 @@ function OtherChildren(props: {
   return (
     <MediaCarousel
       className="-mx-4 md:-mx-8"
-      header={<h2 className="text-2xl font-semibold tracking-tight">{props.title}</h2>}
+      header={<h2 className="text-xl font-semibold tracking-tight sm:text-2xl">{props.title}</h2>}
     >
       {props.items.map((child) => (
         <MediaPosterCard
@@ -900,7 +904,10 @@ function SeasonCard(props: {
       {...rest}
       href={hrefOf({ kind: "Item", ratingKey: season.ratingKey })}
       onClick={(event) => InAppLink.follow(event, () => props.onSelect(season))}
-      className="focus-visible:ring-ring group flex w-40 shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none"
+      className={cn(
+        "focus-visible:ring-ring group flex shrink-0 flex-col gap-3 rounded-xl focus-visible:ring-2 focus-visible:outline-none",
+        shelfPosterWidth,
+      )}
     >
       <div className="bg-muted ring-border relative aspect-2/3 overflow-hidden rounded-xl shadow-lg ring-1 transition-shadow group-hover:shadow-xl">
         <Picture

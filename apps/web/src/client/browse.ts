@@ -191,6 +191,13 @@ export const BrowseQuery = {
     };
   },
 
+  /** What the viewer changed to get from `a` to `b`, as the three menus over a library name it. */
+  changed: (a: BrowseQuery, b: BrowseQuery): "Type" | "Sort" | "Filter" => {
+    if (a.type !== b.type) return "Type";
+    const [was, is] = [BrowseQuery.sortOf(a), BrowseQuery.sortOf(b)];
+    return was.key === is.key && was.direction === is.direction ? "Filter" : "Sort";
+  },
+
   same: (a: BrowseQuery, b: BrowseQuery) =>
     new URLSearchParams(BrowseQuery.params(a)).toString() ===
     new URLSearchParams(BrowseQuery.params(b)).toString(),
