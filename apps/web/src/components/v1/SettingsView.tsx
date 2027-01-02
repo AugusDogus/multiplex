@@ -7,14 +7,6 @@ import { AddThemeDialog } from "~/components/settings/AddThemeDialog";
 import { PlaybackSettings } from "~/components/settings/PlaybackSettings";
 import { AppearanceModes, ThemeLibrary } from "~/components/settings/ThemeLibrary";
 import { Button } from "~/components/ui/button";
-import {
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogPopup,
-  DialogTitle,
-} from "~/components/ui/dialog";
 import { ThemePreferences } from "~/lib/themes/theme-preferences";
 import { ThemeStore, useThemePreferences } from "~/lib/themes/theme-store";
 import { type ResolvedTheme, useTheme } from "~/lib/themes/use-theme";
@@ -22,6 +14,7 @@ import type { VsCodeTheme } from "~/lib/themes/vscode-theme";
 import { cn } from "~/lib/utils";
 import { Account, type AccountLink } from "./account";
 import type { AccountActions } from "./AccountDrawer";
+import { Confirm } from "./Confirm";
 
 export interface SettingsViewProps {
   readonly page: SettingsPage;
@@ -243,45 +236,6 @@ function Appearance() {
         />
       ) : null}
     </>
-  );
-}
-
-/** Asks once more before something is gone. */
-function Confirm(props: {
-  readonly title: string;
-  readonly text: string;
-  readonly action: string;
-  readonly onConfirm: () => void;
-  readonly onClose: () => void;
-}) {
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
-    >
-      <DialogPopup className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{props.title}</DialogTitle>
-          <DialogDescription>{props.text}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              props.onConfirm();
-              props.onClose();
-            }}
-          >
-            {props.action}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
   );
 }
 

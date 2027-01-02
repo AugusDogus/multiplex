@@ -8,6 +8,12 @@ const { act, browser, app, servers, render, openHome, until, address, page, clic
 
 const primary = (href: string) => `nav[aria-label="Primary"] a[href="${href}"]`;
 
+/** What the phone's bar says that is open. */
+const marked = () =>
+  [...document.querySelectorAll('nav[aria-label="Primary"] [aria-current]')].map(
+    (entry) => entry.textContent,
+  );
+
 /** Goes to the page `at` as Back and Forward do. */
 async function visit(at: string) {
   browser.history.pushState({ mpxDepth: 1 }, "", at);
@@ -79,12 +85,30 @@ test("what is typed before the server answers is searched for then, and remember
   expect(page()).not.toContain("Recent");
 });
 
-test("Search offers the categories of the pinned libraries, and a tile opens one", async () => {
+test("Search offers the categories of the pinned libraries, and a tile opens a page that leads back", async () => {
   await openHome();
   await visit("/search");
   const tile = 'ul[aria-label="Movies categories"] a';
   await until(() => document.querySelector(tile) !== null, "there are no categories");
   expect(document.querySelectorAll(tile).length).toBeLessThanOrEqual(6);
+  const category = document.querySelector(tile)?.textContent ?? "";
   await click(tile);
-  expect(address()).toMatch(/^\/library\?section=1&pivot=library&genre=\d+/);
+  expect(address()).toMatch(/^\/hub\?key=%2Flibrary%2Fsections%2F1%2Fall%3Fgenre%3D\d+/);
+  expect(marked()).toEqual(["Search"]);
+  await until(() => page().includes(category), "the page does not say what it lists");
+  await click('header a[href="/search"]');
+  await until(() => address() === "/search", "the way back leads elsewhere");
+  expect(document.querySelector(tile)).not.toBeNull();
+});
+
+test("Settings belongs to You in the phone's bar, and a title to where it was opened from", async () => {
+  await openHome();
+  expect(marked()).toEqual(["Home"]);
+  await visit("/settings/playback");
+  expect(marked().map((entry) => entry?.endsWith("You"))).toEqual([true]);
+  await visit("/library?section=1&pivot=library");
+  await until(() => document.querySelector("[data-place] a") !== null, "the library is empty");
+  await click("[data-place] a");
+  await until(() => address().startsWith("/item/"), "the title did not open");
+  expect(marked()).toEqual(["Library"]);
 });

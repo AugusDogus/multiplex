@@ -59,12 +59,12 @@ export function MediaCarousel({ children, header, className }: MediaCarouselProp
   }, [slides.length]);
 
   return (
-    // Rows out of view are not styled, laid out or painted; 22rem is about what a poster row takes
+    // Rows out of view are not styled, laid out or painted; 22rem, or 16.5 on a phone, is about what a poster row takes
     // until it has been seen, and its real height after that. The browser also clips a row to its
     // box, so the margin keeps focus rings whole and lets `nearViewport` see cards 600px past it.
     <section
       className={cn(
-        "flex flex-col gap-y-4 [contain-intrinsic-block-size:auto_22rem] [content-visibility:auto] [overflow-clip-margin:600px]",
+        "flex flex-col gap-y-3 sm:gap-y-4 [contain-intrinsic-block-size:auto_22rem] max-sm:[contain-intrinsic-block-size:auto_16.5rem] [content-visibility:auto] [overflow-clip-margin:600px]",
         className,
       )}
     >
@@ -102,7 +102,7 @@ export function MediaCarousel({ children, header, className }: MediaCarouselProp
       <div
         ref={scrollRef}
         onScroll={updateScrollButtons}
-        className="scrollbar-hide flex w-full max-w-full gap-4 overflow-x-auto overscroll-x-contain px-4 pb-4 [-webkit-overflow-scrolling:touch] md:px-8"
+        className="scrollbar-hide flex w-full max-w-full gap-2 sm:gap-4 overflow-x-auto overscroll-x-contain px-4 pb-4 [-webkit-overflow-scrolling:touch] md:px-8"
       >
         {slides.map((slide) => (
           <div key={isValidElement(slide) ? slide.key : undefined} className="min-w-0 shrink-0">

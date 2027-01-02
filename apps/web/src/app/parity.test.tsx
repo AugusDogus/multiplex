@@ -856,6 +856,7 @@ test("the phone nav has exactly the contract's tabs", () => {
         onSettings: noop,
         onSignOut: noop,
       }}
+      tab="Home"
       picker={{
         current: Route.home,
         pinning: null,

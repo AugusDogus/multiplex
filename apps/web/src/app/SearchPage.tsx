@@ -5,7 +5,7 @@ import type { BrowseValue } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import type { Library } from "../client/library";
-import { CategoryTile, categoryRoute, LibraryTabs, type SectionRoute } from "./LibraryView";
+import { categoryPage, CategoryTile, type HubRoute, LibraryTabs } from "./LibraryView";
 import { ClearRecent, FoundBody, SearchNews } from "./CommandPalette";
 import type { Catalog } from "./Home";
 import { tileGridClass } from "./gridClass";
@@ -74,7 +74,7 @@ export function SearchPage(props: {
   /** What is under way, such as opening a result on another server. */
   readonly status?: string | null;
   readonly onSelect: (found: Found) => void;
-  readonly onOpenCategory: (route: SectionRoute) => void;
+  readonly onOpenCategory: (route: HubRoute) => void;
 }) {
   const { client, catalog, search, recent } = props;
   const { text, setText, isFocused } = search;
@@ -88,7 +88,8 @@ export function SearchPage(props: {
   }, [isFocused]);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col pb-24 md:pb-10">
+    // The bar at the bottom, and as much room above it as between two tiles.
+    <div className="flex min-w-0 flex-1 flex-col pb-[calc(env(safe-area-inset-bottom)+--spacing(18))] md:pb-10">
       <HiddenHeading>Search</HiddenHeading>
       <form
         role="search"
@@ -97,9 +98,10 @@ export function SearchPage(props: {
           recent.add(query);
           field.current?.blur();
         }}
-        className="surface-grain bg-background sticky top-0 z-30 shrink-0 px-4 pt-4 pb-3 md:static md:px-8"
+        // Only the field itself is there: what scrolls shows beside it, and can be pressed.
+        className="pointer-events-none sticky top-0 z-30 shrink-0 px-4 pt-3 pb-3 md:static md:px-8"
       >
-        <label className="bg-muted has-focus-visible:ring-ring flex min-h-12 cursor-text items-center gap-3 rounded-full px-4 has-focus-visible:ring-2">
+        <label className="frost bg-muted/80 has-focus-visible:ring-ring pointer-events-auto flex min-h-12 cursor-text items-center gap-3 rounded-full px-4 has-focus-visible:ring-2">
           {props.status ? (
             <Spinner label={props.status} className="text-muted-foreground size-5" />
           ) : (
@@ -262,7 +264,7 @@ function useTiles(client: WebClient, catalog: Catalog, library: Library | undefi
 function BrowseSections(props: {
   readonly client: WebClient;
   readonly catalog: Catalog;
-  readonly onOpenCategory: (route: SectionRoute) => void;
+  readonly onOpenCategory: (route: HubRoute) => void;
 }) {
   const { client, catalog } = props;
   const [first, second, third] = browsedLibraries(catalog);
@@ -290,7 +292,7 @@ function BrowseSections(props: {
             ) : (
               <ul className={tileGridClass} aria-label={`${title} categories`}>
                 {tiles.map((category) => {
-                  const route = categoryRoute(library.section.key, category);
+                  const route = categoryPage(library.section.key, category);
                   return (
                     <li key={category.key}>
                       <CategoryTile

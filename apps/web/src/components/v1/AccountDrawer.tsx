@@ -8,7 +8,7 @@ import {
   Settings,
   Users,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { ProfileRows, type SwitchProfile } from "~/app/Profiles";
 import { useBackStep } from "~/app/useBackStep";
 import type { Session } from "~/client/auth";
@@ -18,6 +18,7 @@ import { Button } from "~/components/ui/button";
 import { Drawer, DrawerPopup, DrawerTitle } from "~/components/ui/drawer";
 import { Account } from "./account";
 import { AccountFace } from "./AccountFace";
+import { useSteady } from "./useSteady";
 
 export interface AccountActions {
   /** Unknown until the account has answered. */
@@ -48,7 +49,12 @@ export function AccountDrawer(
     readonly onSettings: () => void;
   },
 ) {
-  const { session, servers, server, homeUsers } = props;
+  const { session, server } = props;
+  const servers = useSteady(props.servers, props.open);
+  const homeUsers = useSteady(props.homeUsers, props.open);
+  const popup = useRef<HTMLDivElement>(null);
+  /** As tall as the account itself, whatever list is in it. */
+  const [height, setHeight] = useState<number>();
   const [view, setView] = useState<View>("Account");
   /** The list that was open last, whose row gets the focus back. */
   const [last, setLast] = useState<View>("Account");
@@ -56,6 +62,7 @@ export function AccountDrawer(
   const plan = session && Account.plan(session.user);
 
   function show(next: View) {
+    if (view === "Account") setHeight(popup.current?.offsetHeight);
     setView(next);
     setLast(next);
   }
@@ -66,7 +73,12 @@ export function AccountDrawer(
 
   return (
     <Drawer open={props.open} onOpenChange={(open) => (open ? props.onOpenChange(true) : close())}>
-      <DrawerPopup className="max-h-[85vh]" showBar>
+      <DrawerPopup
+        ref={popup}
+        className="max-h-[85vh]"
+        showBar
+        style={view === "Account" ? undefined : { height }}
+      >
         {view === "Account" ? (
           <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pt-5 pb-[calc(env(safe-area-inset-bottom)+--spacing(4))]">
             <div className="flex shrink-0 items-center gap-3.5 pb-1">

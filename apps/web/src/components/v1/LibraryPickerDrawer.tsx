@@ -73,7 +73,8 @@ export function LibraryPickerDrawer({
 
   return (
     <Drawer open={open} onOpenChange={handleOpenChange}>
-      <DrawerPopup className="max-h-[85vh]" showBar>
+      {/* As tall for the pinned ones as for all. */}
+      <DrawerPopup className="h-[70vh]" showBar>
         {view === "favorites" && pins.length > 0 ? (
           <>
             <DrawerHeader className="border-b text-left">

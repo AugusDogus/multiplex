@@ -55,6 +55,7 @@ function App({ app }: { readonly app: Shown }) {
         account={account}
         page={page}
         notices={notices}
+        onSignOut={account.signOut}
       />
     </KeptImages>
   );

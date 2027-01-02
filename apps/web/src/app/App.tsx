@@ -15,12 +15,14 @@ import { Linking } from "./Linking";
 import { LoadingShell } from "./LoadingShell";
 import { KeptImages } from "./serverImages";
 import { SignedIn } from "./SignedIn";
+import { useSignOut } from "./SignOut";
 import { FrontDoor } from "../site/FrontDoor";
 
 export function App() {
   const page = usePage();
   const notices = useNotice();
   const account = useAccount(page, notices);
+  const signOut = useSignOut(account.signOut);
   const { screen } = account;
 
   if (screen.kind === "Connect") {
@@ -42,38 +44,44 @@ export function App() {
     const remembered = Storage.remembered();
     const waiting = waitingFor(remembered);
     return (
-      <ReachPage
-        // Another profile starts with nothing open.
-        key={token}
-        client={client}
-        token={token}
-        state={screen.state}
-        waiting={waiting}
-        shell={
-          <LoadingShell
-            client={client}
-            page={page}
-            user={remembered}
-            serverName={waiting.server}
-            onMoved={() => account.followAddress(client, token)}
-            onSignOut={account.signOut}
-          />
-        }
-        {...account.reachActions(client, token)}
-        onSignOut={account.signOut}
-      />
+      <>
+        <ReachPage
+          // Another profile starts with nothing open.
+          key={token}
+          client={client}
+          token={token}
+          state={screen.state}
+          waiting={waiting}
+          shell={
+            <LoadingShell
+              client={client}
+              page={page}
+              user={remembered}
+              serverName={waiting.server}
+              onMoved={() => account.followAddress(client, token)}
+              onSignOut={signOut.ask}
+            />
+          }
+          {...account.reachActions(client, token)}
+          onSignOut={signOut.ask}
+        />
+        {signOut.dialog}
+      </>
     );
   }
 
   if (screen.kind === "Returning")
     return (
-      <LoadingShell
-        client={makeClient(Endpoints.live())}
-        page={page}
-        user={undefined}
-        serverName={undefined}
-        onSignOut={account.signOut}
-      />
+      <>
+        <LoadingShell
+          client={makeClient(Endpoints.live())}
+          page={page}
+          user={undefined}
+          serverName={undefined}
+          onSignOut={signOut.ask}
+        />
+        {signOut.dialog}
+      </>
     );
 
   if (screen.kind === "Linking")
@@ -96,7 +104,9 @@ export function App() {
         account={account}
         page={page}
         notices={notices}
+        onSignOut={signOut.ask}
       />
+      {signOut.dialog}
     </KeptImages>
   );
 }

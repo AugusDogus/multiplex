@@ -1,4 +1,5 @@
 import { Play, Users } from "lucide-react";
+import { shelfPosterWidth } from "~/app/gridClass";
 import { InAppLink } from "~/app/inAppLink";
 import { Faces } from "~/app/pictures";
 import { Route } from "~/app/router";
@@ -7,6 +8,7 @@ import { Facts } from "~/client/facts";
 import type { MediaItem } from "~/client/library";
 import type { Room } from "~/client/together";
 import { Skeleton } from "~/components/ui/skeleton";
+import { cn } from "~/lib/utils";
 import { MediaCarousel } from "./MediaCarousel";
 import { RoomMenu } from "./RoomMenu";
 
@@ -26,7 +28,7 @@ export function WatchTogetherRow(props: WatchTogetherRowProps) {
 
   return (
     <MediaCarousel
-      header={<h2 className="text-2xl font-semibold tracking-tight">Watch Together</h2>}
+      header={<h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Watch Together</h2>}
     >
       {rooms.map((room) => (
         <WatchTogetherRoomCard
@@ -61,14 +63,14 @@ function WatchTogetherRoomCard({
     found.kind === "Known" ? Facts.titles(found.item).title : room.title || "Watch Together";
 
   return (
-    <div className="group relative flex w-[160px] shrink-0 flex-col gap-2">
+    <div className={cn("group relative flex shrink-0 flex-col gap-2", shelfPosterWidth)}>
       <a
         href={href}
         aria-label={`Open Watch Together room for ${title}`}
         onClick={(event) => InAppLink.follow(event, onOpen)}
         className="focus-visible:ring-ring flex flex-col gap-2 rounded-md focus-visible:ring-2 focus-visible:outline-none"
       >
-        <div className="bg-muted relative h-[240px] w-[160px] overflow-hidden rounded-md shadow-lg transition-[transform,box-shadow] duration-200 ease-out group-hover:shadow-xl">
+        <div className="bg-muted relative aspect-2/3 w-full overflow-hidden rounded-md shadow-lg transition-[transform,box-shadow] duration-200 ease-out group-hover:shadow-xl">
           <RoomPoster
             client={source.client}
             title={found}

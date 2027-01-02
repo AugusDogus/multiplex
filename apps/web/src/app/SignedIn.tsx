@@ -69,6 +69,7 @@ import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
 import { Storage } from "./storage";
+import { useTab } from "./tab";
 import { useHomeUsers } from "./useHomeUsers";
 import { UnsentPlaces } from "./unsentPlaces";
 import type { Notices } from "./useNotice";
@@ -84,6 +85,8 @@ export function SignedIn(props: {
   readonly account: Account;
   readonly page: Page;
   readonly notices: Notices;
+  /** Asks first. */
+  readonly onSignOut: () => void;
 }) {
   const { ready: atHome, account, page, notices } = props;
   /** As the page on screen sees it: that can be on another server than Home. */
@@ -376,6 +379,8 @@ export function SignedIn(props: {
       ? { kind: "Section", sectionKey: activeSectionKey }
       : view;
   const current = routeOf(shownView, stage);
+  /** What the sidebar marks: a title stands for the place it was opened from. */
+  const place = stage.kind === "Together" ? current : shownView;
   const places = {
     current,
     liveTvOn,
@@ -387,7 +392,8 @@ export function SignedIn(props: {
   const shownAddress = isCovered ? undefined : Route.format(Route.on(routeOf(view, stage), here));
   const { scrollArea, box } = useScrollPlace(shownAddress);
   useNotedPictures(shownAddress);
-  const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items);
+  const tab = useTab(view);
+  const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items, tab);
 
   function navigate(destination: Destination) {
     if (destination === "Home") nav.open(home);
@@ -430,7 +436,7 @@ export function SignedIn(props: {
     homeUsers,
     onSwitchProfile: switchToProfile,
     onSwitchServer: (id: string) => void elsewhere.moveHome(id),
-    onSignOut: account.signOut,
+    onSignOut: props.onSignOut,
   };
   const tabs =
     activeSectionKey !== undefined && libraryRoute !== undefined ? (
@@ -474,7 +480,7 @@ export function SignedIn(props: {
                 <SidebarProvider className="h-full min-h-0 overflow-hidden" inert={isCovered}>
                   <AppSidebar
                     {...accountActions}
-                    current={current}
+                    current={place}
                     {...libraryPicker}
                     liveTvOn={liveTvOn}
                     onOpenWatchlist={openWatchlist}
@@ -760,6 +766,7 @@ export function SignedIn(props: {
                       ...accountActions,
                       onSettings: () => nav.open({ kind: "Settings", page: "appearance" }),
                     }}
+                    tab={tab}
                     picker={{ ...libraryPicker, current }}
                     overlay={page.overlay}
                     onOverlay={page.setOverlay}

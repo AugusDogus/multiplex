@@ -10,12 +10,13 @@ import {
   Users,
 } from "lucide-react";
 import { memo, type MouseEvent, useState } from "react";
+import { shelfPosterWidth } from "~/app/gridClass";
 import { InAppLink } from "~/app/inAppLink";
 import { posterSize } from "~/app/itemPictures";
 import { useNearViewport } from "~/app/nearViewport";
 import { useServerPicture } from "~/app/serverImages";
 import { useRest } from "~/app/useRest";
-import { Button } from "~/components/ui/button";
+import { Button, type ButtonProps } from "~/components/ui/button";
 import { Menu, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { cn } from "~/lib/utils";
 import { MediaProgressBar } from "./MediaProgressBar";
@@ -50,8 +51,8 @@ const ART_CLASSES: Record<PosterCardShape, string> = {
 };
 
 const WIDTH_CLASSES: Record<PosterCardShape, string> = {
-  poster: "w-[160px]",
-  square: "w-[160px]",
+  poster: shelfPosterWidth,
+  square: shelfPosterWidth,
   photo: "w-[240px]",
   channel: "w-[240px]",
 };
@@ -120,6 +121,21 @@ export const PosterPlace = memo(function PosterPlace(props: {
   );
 });
 
+function OptionsButton({ title, ...props }: ButtonProps & { readonly title: string }) {
+  return (
+    <Button
+      {...props}
+      type="button"
+      variant="glass"
+      size="icon-sm"
+      aria-label={`Options for ${title}`}
+      className="rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97] max-md:size-7 max-md:after:absolute max-md:after:-inset-2"
+    >
+      <MoreHorizontal />
+    </Button>
+  );
+}
+
 export function MediaPosterCard({
   title,
   subtitle,
@@ -146,6 +162,8 @@ export function MediaPosterCard({
   const rest = useRest(onRest);
   const [failedSrc, setFailedSrc] = useState<string | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** A list can have hundreds of cards, so a menu is made once its button has been pressed. */
+  const [hasOpened, setHasOpened] = useState(false);
   const artworkSrc =
     picture.kind === "Shown" && picture.url !== failedSrc ? picture.url : undefined;
   const PlaceholderIcon = PLACEHOLDER_ICONS[shape];
@@ -307,24 +325,24 @@ export function MediaPosterCard({
                 <Users className="size-3.5" />
               </Button>
             ) : null}
-            <Menu open={menuOpen} onOpenChange={setMenuOpen}>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="icon-sm"
-                    aria-label={`Options for ${title}`}
-                    className="rounded-full shadow-lg transition-transform duration-150 ease-out active:scale-[0.97] max-md:size-7 max-md:after:absolute max-md:after:-inset-2"
-                  />
-                }
-              >
-                <MoreHorizontal />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <TitleMenuItems {...actions} onOpen={onOpen} />
-              </MenuPopup>
-            </Menu>
+            {hasOpened ? (
+              <Menu open={menuOpen} onOpenChange={setMenuOpen}>
+                <MenuTrigger render={<OptionsButton title={title} />} />
+                <MenuPopup align="end">
+                  <TitleMenuItems {...actions} onOpen={onOpen} />
+                </MenuPopup>
+              </Menu>
+            ) : (
+              <OptionsButton
+                title={title}
+                aria-haspopup="menu"
+                aria-expanded={false}
+                onClick={() => {
+                  setHasOpened(true);
+                  setMenuOpen(true);
+                }}
+              />
+            )}
           </div>
         ) : null}
 

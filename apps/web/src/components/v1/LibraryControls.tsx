@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { ArrowDown, ArrowUp, ChevronDown } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, type LucideIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { runResult } from "~/app/run";
 import { type BrowseFilter, BrowseQuery, type BrowseType, type BrowseValue } from "~/client/browse";
@@ -35,11 +35,13 @@ export function LibraryControls(props: {
   /** What the first type is called, if there are several, until then. */
   readonly firstType: string | undefined;
   readonly query: BrowseQuery;
+  /** The menu whose choice is on its way, while the last list still shows. */
+  readonly waitsFor?: ReturnType<typeof BrowseQuery.changed> | undefined;
   readonly total: number | undefined;
   readonly isPhone?: boolean;
   readonly onChange: (next: BrowseQuery) => void;
 }) {
-  const { query, onChange } = props;
+  const { query, waitsFor, onChange } = props;
   const types = props.types ?? [];
   const isLoading = props.types === undefined;
   const type = activeType(types, query);
@@ -52,13 +54,16 @@ export function LibraryControls(props: {
   const Direction = sort.direction === "desc" ? ArrowDown : ArrowUp;
   const sortTitle = type?.sorts.find((option) => option.key === sort.key)?.title ?? "Title";
 
+  // A server that has not named any, or never does, still lists by title.
+  const sorts = type === undefined || type.sorts.length === 0 ? byTitle : type.sorts;
+
   const isPhone = props.isPhone === true;
   const filter =
     isLoading || filters.length > 0 ? (
       <Menu open={filtersOpen} onOpenChange={setFiltersOpen}>
         <Trigger isPhone={isPhone} label={`Filter: ${filtered ? "Filtered" : "All"}`}>
           {filtered ? "Filtered" : "All"}
-          <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
+          <Mark of={ChevronDown} isWaiting={waitsFor === "Filter"} />
         </Trigger>
         <MenuPopup align="start" className="max-h-[60vh]">
           <MenuCheckboxItem
@@ -112,7 +117,7 @@ export function LibraryControls(props: {
       <Menu>
         <Trigger isPhone={isPhone} label={`Show: ${type.title}`}>
           {type.title}
-          <ChevronDown className="text-muted-foreground size-4" aria-hidden="true" />
+          <Mark of={ChevronDown} isWaiting={waitsFor === "Type"} />
         </Trigger>
         <MenuPopup align="start">
           {types.map((option) =>
@@ -146,11 +151,11 @@ export function LibraryControls(props: {
           isPhone={isPhone}
           label={`Sort by ${sortTitle}, ${sort.direction === "desc" ? "descending" : "ascending"}`}
         >
-          <Direction className="text-muted-foreground size-4" aria-hidden="true" />
+          <Mark of={Direction} isWaiting={waitsFor === "Sort"} />
           {isPhone ? sortTitle : `By ${sortTitle}`}
         </Trigger>
         <MenuPopup align="start" className="max-h-[60vh]">
-          {(type?.sorts ?? []).map((option) => (
+          {sorts.map((option) => (
             <MenuItem
               key={option.key}
               className="flex items-center justify-between gap-4"
@@ -174,6 +179,18 @@ export function LibraryControls(props: {
         </span>
       )}
     </div>
+  );
+}
+
+const byTitle: BrowseType["sorts"] = [{ key: "titleSort", title: "Title" }];
+
+/** The icon in a button, or a spinner in its place, which is as large. */
+function Mark(props: { readonly of: LucideIcon; readonly isWaiting: boolean }) {
+  const { of: Icon } = props;
+  return props.isWaiting ? (
+    <Spinner className="text-muted-foreground size-4" aria-label="Sorting and filtering" />
+  ) : (
+    <Icon className="text-muted-foreground size-4" aria-hidden="true" />
   );
 }
 

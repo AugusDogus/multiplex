@@ -7,6 +7,7 @@ import { LibraryTabs } from "./LibraryView";
 import type { Navigation } from "./navigation";
 import type { Stage, View } from "./page";
 import { Route, settingsPages } from "./router";
+import type { Tab } from "./tab";
 
 /** Up from an item: its library, then its show and season. */
 function itemCrumbs(
@@ -62,6 +63,8 @@ export function breadcrumbs(
   catalog: Catalog,
   nav: Navigation,
   items: ItemPages,
+  /** Where the page was opened from. */
+  tab?: Tab | undefined,
 ): readonly AppHeaderBreadcrumb[] {
   const item =
     stage.kind === "Details" ? stage.item : stage.kind === "Photo" ? stage.behind : undefined;
@@ -80,7 +83,19 @@ export function breadcrumbs(
       // With the tabs of its library in the header, the page itself names the list.
       return [{ label: library ?? view.title, isLibrary: library !== undefined }];
     case "Hub":
-      return [{ label: view.title }];
+      return [
+        ...(tab === "Search"
+          ? [
+              {
+                label: "Search",
+                href: Route.format({ kind: "Search" }),
+                // As it was left, with what was typed and how far down it was.
+                onClick: () => nav.back({ kind: "Search" }),
+              },
+            ]
+          : []),
+        { label: view.title },
+      ];
     case "Person":
       return [{ label: view.name }];
     case "Watchlist":
