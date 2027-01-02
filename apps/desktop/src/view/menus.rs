@@ -385,10 +385,10 @@ fn account_rows(s: &DesktopState) -> Vec<El> {
 }
 
 fn profile_rows(s: &DesktopState) -> Vec<El> {
-    let current = s.account.as_ref().and_then(|account| account.uuid.as_ref());
+    let current = s.current_profile();
     let rows = s.profiles.iter().map(|profile| {
         let chosen = profile.clone();
-        let is_current = current == Some(&profile.uuid);
+        let is_current = current == Some(profile.uuid.as_str());
         let entry = menu_choice(
             format!("profile-{}", profile.uuid),
             is_current,

@@ -67,13 +67,15 @@ fn ways(gone: &Reaching) -> El {
                 move |s| s.open_other_server(id.clone()),
             )
         }))
-        .child(button(
-            "gone-servers",
-            "Choose Server",
-            Some(&ICON_MONITOR),
-            Tone::Secondary,
-            DesktopState::choose_server,
-        ))
+        .children(gone.may_have_servers().then(|| {
+            button(
+                "gone-servers",
+                "Choose Server",
+                Some(&ICON_MONITOR),
+                Tone::Secondary,
+                DesktopState::choose_server,
+            )
+        }))
 }
 
 /// The same in the middle of a page that has nothing else.

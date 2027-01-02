@@ -284,6 +284,131 @@ fn a_server_that_does_not_answer_is_named_and_can_be_left() -> TestResult {
     Ok(())
 }
 
+/// The card for a profile without a server, with this many Plex Home profiles. `Guest` is signed in.
+fn stranded(why: Why, titles: &[&str]) -> Result<(Live, Vec<Profile>), Box<dyn std::error::Error>> {
+    let (mut rt, commands, updates) = arriving()?;
+    let profiles: Vec<_> = titles
+        .iter()
+        .map(|title| Profile {
+            uuid: title.to_lowercase(),
+            title: (*title).into(),
+            protected: *title == "Maya",
+            thumb: None,
+        })
+        .collect();
+    let state = Reaching {
+        failure: Some(Unreached::plex(why)),
+        next: Next::Waiting(3),
+        profile: Some("guest".into()),
+        ..Reaching::first(None, Some("Guest".into()))
+    };
+    let card = Update::SignIn(SignIn::Reaching(Box::new(state)));
+    deliver(&mut rt, &updates, card)?;
+    Ok(((rt, commands, updates), profiles))
+}
+
+#[test]
+fn the_card_offers_another_profile_only_if_plex_tv_lists_one() -> TestResult {
+    for (why, titles, is_offered) in [
+        (Why::NoServers, &["Guest", "Maya"][..], true),
+        (Why::Server, &["Guest", "Maya"], true),
+        (Why::ServerError, &["Guest", "Maya"], true),
+        (Why::Refused, &["Guest", "Maya"], true),
+        (Why::NoServers, &["Guest"], false),
+        (Why::Plex, &["Guest", "Maya"], false),
+        (Why::PlexError, &["Guest", "Maya"], false),
+    ] {
+        let ((mut rt, _commands, updates), profiles) = stranded(why, titles)?;
+        assert!(rt.find("reach-profiles").is_none(), "{why:?}");
+        // The profiles come after the card, and take the focus from nothing.
+        rt.update(|_, tx| tx.focus_and_reveal("reach-sign-out", true));
+        rt.frame(0.);
+        let focused = |rt: &rune::Runtime<DesktopState>| {
+            let focused = rt.elements().into_iter().find(|e| e.focused);
+            focused.and_then(|e| e.key)
+        };
+        let before = focused(&rt).ok_or("nothing has the focus")?;
+        assert!(before.ends_with("reach-sign-out"), "{before}");
+        deliver(&mut rt, &updates, Update::Profiles(profiles))?;
+        assert_eq!(focused(&rt), Some(before));
+        let offered = rt.find("reach-profiles");
+        assert_eq!(offered.is_some(), is_offered, "{why:?} {titles:?}");
+        // An account without a server has none to choose.
+        let servers = rt.find("reach-servers");
+        assert_eq!(servers.is_none(), why == Why::NoServers, "{why:?}");
+        if let Some((_, y)) = offered {
+            let below = |key: &str| rt.find(key).is_some_and(|(_, other)| other > y);
+            assert!(below("reach-sign-out") && !below("reach-again") && !below("reach-servers"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_profile_is_chosen_from_the_card_with_the_tries_held() -> TestResult {
+    let ((mut rt, commands, updates), profiles) = stranded(Why::NoServers, &["Guest", "Maya"])?;
+    deliver(&mut rt, &updates, Update::Profiles(profiles))?;
+    let holds = |state: &mut DesktopState| {
+        state.poll_live();
+        commands.try_iter().find_map(|command| match command {
+            Command::HoldReaching(on) => Some(on),
+            _ => None,
+        })
+    };
+    // Close and the profile that is signed in both lead back to the card.
+    for leaves in ["dialog-close", "settings-profile-guest"] {
+        rt.click("reach-profiles");
+        assert_eq!(holds(&mut rt.state), Some(true));
+        rt.frame(0.);
+        rt.click(leaves);
+        assert!(matches!(rt.state.panel, Panel::Closed), "{leaves}");
+        assert_eq!(holds(&mut rt.state), Some(false));
+        rt.frame(0.);
+    }
+    rt.click("reach-profiles");
+    rt.frame(0.);
+    assert_eq!(rt.state.current_profile(), Some("guest"));
+    assert_eq!(holds(&mut rt.state), Some(true));
+    rt.click("settings-profile-maya");
+    // Its PIN holds them too, also while the card changes behind it.
+    assert_eq!(holds(&mut rt.state), None);
+    deliver(
+        &mut rt,
+        &updates,
+        waiting_for(Some(Why::Server), Next::Trying),
+    )?;
+    assert!(rt.find("profile-pin").is_some());
+    if let Panel::ProfilePin { pin, .. } = &mut rt.state.panel {
+        *pin = TextEdit::new("1234");
+    }
+    rt.state.pin_changed();
+    assert!(
+        commands
+            .try_iter()
+            .any(|c| matches!(c, Command::Profile(id, Some(pin)) if id == "maya" && pin == "1234"))
+    );
+    assert_eq!(holds(&mut rt.state), Some(false));
+    // A PIN that is wrong leaves the card where it is, and says so.
+    let refused = crate::net::Error::Status("switch".into(), 403);
+    let words = refused.to_string();
+    deliver(&mut rt, &updates, Update::Failed(refused))?;
+    assert!(rt.find("reach-again").is_some() && reads(&rt, &words));
+    Ok(())
+}
+
+#[test]
+fn a_profile_that_is_left_takes_its_library_along_but_not_the_searches() -> TestResult {
+    let (mut rt, _commands, updates) = online()?;
+    deliver(&mut rt, &updates, installed(0, 1, None))?;
+    rt.state
+        .change_prefs(|prefs| prefs.searches.remember("anna", "orbit"));
+    deliver(&mut rt, &updates, Update::Switched)?;
+    assert!(rt.state.shelves.is_empty() && rt.state.account.is_none());
+    assert!(rt.state.is_arriving() && rt.find("nav-home").is_some());
+    assert_eq!(rt.state.prefs.searches.of("anna"), ["orbit"]);
+    Ok(())
+}
+
 #[test]
 fn a_pin_field_takes_four_digits_and_then_switches() -> TestResult {
     let (mut rt, commands, _updates) = online()?;

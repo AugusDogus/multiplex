@@ -100,6 +100,8 @@ pub struct Reaching {
     /// The server and the viewer this computer remembers.
     pub server: Option<String>,
     pub user: Option<String>,
+    /// The Plex Home profile that is signed in, once plex.tv has said so.
+    pub profile: Option<String>,
     /// Why the last try failed; none has yet without it.
     pub failure: Option<Unreached>,
     /// Whether the first try has taken long enough to say so.
@@ -113,6 +115,7 @@ impl Reaching {
         Self {
             server,
             user,
+            profile: None,
             failure: None,
             slow: false,
             next: Next::Trying,
@@ -133,13 +136,23 @@ impl Reaching {
         self.failure.is_some() || self.slow
     }
 
+    /// Whether it is plex.tv that does not answer, or only with an error.
+    pub(crate) fn is_plex_away(&self) -> bool {
+        let why = self.failure.as_ref().map(|failure| failure.why);
+        matches!(why, Some(Why::Plex | Why::PlexError))
+    }
+
+    /// Whether there may be a server to choose: not once plex.tv said that the account has none.
+    pub(crate) fn may_have_servers(&self) -> bool {
+        let why = self.failure.as_ref().map(|failure| failure.why);
+        why != Some(Why::NoServers)
+    }
+
     pub fn title(&self) -> String {
         match &self.failure {
             None => format!("Waiting for {}", self.server_name()),
             Some(failure) if failure.why == Why::NoServers => "No server to connect to".into(),
-            Some(failure) if matches!(failure.why, Why::Plex | Why::PlexError) => {
-                "Cannot reach plex.tv".into()
-            }
+            Some(_) if self.is_plex_away() => "Cannot reach plex.tv".into(),
             Some(_) => format!("Cannot reach {}", self.server_name()),
         }
     }

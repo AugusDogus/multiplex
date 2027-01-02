@@ -7,7 +7,7 @@ use super::{
     a, c, font,
     icons::{
         ICON_ALERT, ICON_CHECK, ICON_COPY, ICON_DOWNLOAD, ICON_EXTERNAL, ICON_LOG_OUT,
-        ICON_MONITOR, ICON_PLEX, ICON_REFRESH, MULTIPLEX_LOGO,
+        ICON_MONITOR, ICON_PLEX, ICON_REFRESH, ICON_USERS, MULTIPLEX_LOGO,
     },
     spinner, subheading,
 };
@@ -191,7 +191,7 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
                     )
                     .w_full()
                 }))
-                .child(
+                .children(reaching.may_have_servers().then(|| {
                     button(
                         "reach-servers",
                         "Choose Server",
@@ -199,8 +199,18 @@ fn reach(s: &DesktopState, reaching: &Reaching) -> El {
                         Tone::Secondary,
                         DesktopState::choose_server,
                     )
-                    .w_full(),
-                )
+                    .w_full()
+                }))
+                .children(s.offers_profiles().then(|| {
+                    button(
+                        "reach-profiles",
+                        "Switch Profile",
+                        Some(&ICON_USERS),
+                        Tone::Secondary,
+                        DesktopState::choose_profile,
+                    )
+                    .w_full()
+                }))
                 .child(
                     button(
                         "reach-sign-out",

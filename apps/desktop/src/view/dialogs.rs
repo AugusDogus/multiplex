@@ -11,7 +11,7 @@ use super::{
     },
     downloads, font,
     icons::*,
-    item_count, note, skeleton, spinner,
+    item_count, note, settings, skeleton, spinner,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource, discover_key},
@@ -44,6 +44,7 @@ pub(super) fn dialog_of(s: &DesktopState) -> Option<El> {
             footer: vec![],
         }),
         Panel::Servers => servers(s.unreached()?),
+        Panel::Profiles => profiles(s),
         Panel::ProfilePin { profile, pin } => profile_pin(s, profile, pin),
         Panel::JoinRoom(edit) => join_room(edit),
         Panel::AddToPlaylist {
@@ -365,7 +366,9 @@ fn servers(reaching: &Reaching) -> El {
         label: "Choose Server".into(),
         title: "Choose Server".into(),
         description: Some(
-            if choices.is_empty() {
+            if !reaching.may_have_servers() {
+                reaching.why()
+            } else if choices.is_empty() {
                 "plex.tv lists your servers, and it has not answered yet."
             } else {
                 "The next start opens the one you choose, too."
@@ -374,6 +377,24 @@ fn servers(reaching: &Reaching) -> El {
         ),
         width: DIALOG_W,
         body: vec![col().w_full().gap(space::SM).children(rows)],
+        footer: vec![cancel()],
+    })
+}
+
+/// Switch Profile, while the server does not answer: the tiles of the Account settings.
+fn profiles(s: &DesktopState) -> El {
+    let tiles = s.profiles().iter();
+    dialog(Dialog {
+        label: "Switch Profile".into(),
+        title: "Switch Profile".into(),
+        description: None,
+        width: DIALOG_W,
+        body: vec![
+            col()
+                .w_full()
+                .gap(space::SM)
+                .children(tiles.map(|profile| settings::profile_tile(s, profile).w_full())),
+        ],
         footer: vec![cancel()],
     })
 }

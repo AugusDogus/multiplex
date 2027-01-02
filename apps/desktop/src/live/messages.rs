@@ -305,6 +305,8 @@ pub(crate) enum Update {
     SignedOut(Client),
     /// plex.tv takes the sign-in no more.
     Refused,
+    /// Another Plex Home profile is signed in, whose server is still to be found.
+    Switched,
     Section(Weak<()>, SectionContent),
     /// The types, filters and sorts of the library being browsed.
     Meta(Weak<()>, LibraryMeta),

@@ -194,16 +194,35 @@ impl DesktopState {
         self.panel = Panel::Servers;
     }
 
+    /// Whether the card offers another Plex Home profile: plex.tv answers, and lists more than one.
+    pub(crate) fn offers_profiles(&self) -> bool {
+        self.profiles.len() > 1 && self.reaching().is_some_and(|r| !r.is_plex_away())
+    }
+
+    pub(crate) fn choose_profile(&mut self) {
+        self.panel = Panel::Profiles;
+    }
+
+    /// The Plex Home profile that is signed in, as far as it is known.
+    pub(crate) fn current_profile(&self) -> Option<&str> {
+        let account = self.account.as_ref().and_then(|a| a.uuid.as_deref());
+        account.or_else(|| self.reaching()?.profile.as_deref())
+    }
+
     pub(crate) fn open_other_server(&mut self, machine_id: String) {
         self.choose_server();
         self.send_online(Command::OpenServer(machine_id));
     }
 
-    /// Holds the tries while the viewer chooses a server or uses a download, and hurries them for a
+    /// Holds the tries while the viewer chooses a server or a profile, or uses a download, and hurries them for a
     /// network that is back, or a viewer who is.
     pub(super) fn follow_reaching(&mut self) {
         let busy = self.reaching().is_some()
-            && (self.local.is_some() || matches!(self.panel, Panel::Servers | Panel::Downloads));
+            && (self.local.is_some()
+                || matches!(
+                    self.panel,
+                    Panel::Servers | Panel::Profiles | Panel::ProfilePin { .. } | Panel::Downloads
+                ));
         if std::mem::replace(&mut self.holds_reaching, busy) != busy {
             self.send_online(Command::HoldReaching(busy));
         }
