@@ -47,6 +47,11 @@ public final class AppModel {
     /// Whether a sign-in was saved when the app started.
     @ObservationIgnored private let hasSignIn: Bool
     public private(set) var session: PlexSession?
+    /// Who plex.tv says is signed in, and the servers it lists for them, while none of those has opened.
+    private var arriving: PlexSession?
+    private(set) var foundServers: [ServerChoice] = []
+    /// Who is signed in, whether or not a server is there.
+    var signedIn: PlexSession? { session ?? arriving }
     public private(set) var servers: [VerifiedServer] = [] { didSet { downloads.servers = servers } }
     public private(set) var server: VerifiedServer?
     public private(set) var continueWatching: [MediaItem] = []
@@ -725,7 +730,7 @@ public final class AppModel {
     /// profiles need their 4-digit PIN; a wrong PIN fails with `homePinRejected` and keeps the
     /// current profile.
     public func switchHomeProfile(_ user: HomeUser, pin: String?) async -> Result<Void, PlexError> {
-        guard let session else { return .failure(.cancelled(operation: "Switch Plex Home user")) }
+        guard let session = signedIn else { return .failure(.cancelled(operation: "Switch Plex Home user")) }
         do throws(PlexError) {
             let switched = try await PlexHomeClient.switchUser(
                 context,
@@ -770,12 +775,18 @@ public final class AppModel {
                 guard let self else { return .refused }
                 return await self.openAccount(token: token, persist: persist, on: self.preferredServer, tries: tries)
             },
-            onChange: { [weak self] in self?.phase = .reaching($0) },
+            onChange: { [weak self] in self?.reaching($0) },
             onOpened: { [weak self] opened in self?.show(opened, persist: persist) },
             onRefused: { [weak self] in self?.signInRefused(persist: persist) }
         )
         reconnect = link
         link.start()
+    }
+
+    private func reaching(_ state: Reaching) {
+        phase = .reaching(state)
+        // The card offers them. A try that only starts has nothing new to ask with.
+        if state.hasCard, homeUsers.isEmpty, state.failure == nil || state.next != .trying { Task { await loadHomeUsers() } }
     }
 
     private func openAccount(token: String, persist: Bool, on server: String?, tries: Int) async -> Attempt<OpenedAccount<HomeLoad>> {
@@ -785,10 +796,12 @@ public final class AppModel {
             preferred: server,
             tries: tries,
             onSignedIn: { session in
+                arriving = session
                 guard persist else { return }
                 UserDefaults.standard.set(session.user.uuid, forKey: activeProfileDefaultsKey)
                 downloads.setScope(profileUUID: session.user.uuid, serverMachineIdentifier: server)
             },
+            onFound: { foundServers = $0.choices },
             load: { session, server, servers async throws(PlexError) in
                 await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: servers)
                 keeper.use(profile: session.user.uuid, servers: servers, token: session.token)
@@ -852,6 +865,8 @@ public final class AppModel {
         reconnect?.stop()
         reconnect = nil
         reachingAccount = nil
+        arriving = nil
+        foundServers = []
         pickTask?.cancel()
         serverPick = nil
         lookup?.stop()
@@ -912,17 +927,21 @@ public final class AppModel {
         }
     }
 
-    public func refreshAccountExtras() async {
-        guard let session, let scope = accountScope else { return }
+    private func loadHomeUsers() async {
+        guard let token = signedIn?.token else { return }
         do throws(PlexError) {
-            let users = try await PlexHomeClient.users(context, token: session.token)
-            if accountScope == scope { homeUsers = users }
+            let users = try await PlexHomeClient.users(context, token: token)
+            if signedIn?.token == token { homeUsers = users }
         } catch let .httpStatus(_, _, status) where status == 403 || status == 404 {
-            if accountScope == scope { homeUsers = [] }
+            if signedIn?.token == token { homeUsers = [] }
         } catch {
             Self.log.error("Plex Home users unavailable: \(error.description, privacy: .public)")
         }
+    }
 
+    public func refreshAccountExtras() async {
+        guard let session, let scope = accountScope else { return }
+        await loadHomeUsers()
         do throws(PlexError) {
             let list = try await FriendsClient.list(context, token: session.token)
             if accountScope == scope { friends = list }
@@ -1000,8 +1019,7 @@ public final class AppModel {
             let found = try await Discovery.survey(context, token: session.token)
             guard accountScope == scope else { return known }
             found.verified.forEach(join)
-            return found.verified.map { ServerChoice($0, reachable: true) }
-                + found.unreachable.map { ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: false) }
+            return found.choices
         } catch {
             return known
         }

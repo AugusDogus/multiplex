@@ -14,7 +14,7 @@ struct HomeProfileRows: View {
 
     var body: some View {
         ForEach(app.homeUsers) { user in
-            let isCurrent = user.uuid == app.session?.user.uuid
+            let isCurrent = user.uuid == app.signedIn?.user.uuid
             MultiplexSheetRow(
                 title: user.displayName,
                 subtitle: detail(user),

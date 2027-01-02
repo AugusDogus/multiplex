@@ -389,6 +389,26 @@ struct ReachingTests {
         #expect(Unreached(.plex).other == nil)
     }
 
+    @Test func theWayToAnotherProfileIsThereWhilePlexTVAnswersAndThereIsOne() {
+        let profiles = (1...2).map { HomeUser(id: $0, uuid: "\($0)", title: "Profile \($0)") }
+        var state = Reaching(server: "Haus")
+        #expect(state.offersProfiles(profiles), "a slow server is as good a reason")
+        for why in ReachWhy.allCases {
+            state.failure = Unreached(why)
+            #expect(state.offersProfiles(profiles) == (why != .plex && why != .plexError))
+            #expect(!state.offersProfiles(Array(profiles.prefix(1))) && !state.offersProfiles([]))
+        }
+    }
+
+    @Test func anAccountWithoutAServerHasNoneToChoose() {
+        var state = Reaching(server: "Haus")
+        #expect(state.offersServers)
+        for why in ReachWhy.allCases {
+            state.failure = Unreached(why)
+            #expect(state.offersServers == (why != .noServers))
+        }
+    }
+
     @Test func aRowSaysHowItsServerIs() {
         #expect(cabin.line(nil) == "Reachable" && haus.line(.opening("cabin")) == "Not reachable")
         #expect(cabin.line(.opening("cabin")) == "Connecting to Cabin")
@@ -403,6 +423,7 @@ private final class Network: HTTPTransport {
         var failing: [String: Int] = [:]
         /// The access tokens plex.tv hands out, one each time it is asked; the last one stays.
         var tokens = ["access"]
+        var hasServers = true
         /// The only one Haus lets in.
         var known = "access"
         /// Whether plex.tv is gone once Haus has refused.
@@ -422,7 +443,7 @@ private final class Network: HTTPTransport {
                 return (200, #"{"id":1,"uuid":"u","username":"augie","title":"Augie"}"#)
             case "/api/v2/resources":
                 let token = will.tokens.count > 1 ? will.tokens.removeFirst() : will.tokens[0]
-                let servers = [("Haus", true), ("Cabin", false)].map { name, owned in
+                let servers = (will.hasServers ? [("Haus", true), ("Cabin", false)] : []).map { name, owned in
                     let id = name.lowercased()
                     return #"{"name":"\#(name)","product":"Plex Media Server","provides":"server","clientIdentifier":"\#(id)","owned":\#(owned),"accessToken":"\#(token)","connections":[{"protocol":"https","address":"a","port":32400,"uri":"https://\#(id).plex.direct:32400","local":true,"relay":false}]}"#
                 }
@@ -445,9 +466,11 @@ private final class Network: HTTPTransport {
 @Suite("Opening the account")
 @MainActor
 struct AccountOpenerTests {
-    private func open(_ network: Network, preferred: String? = "haus") async -> Attempt<OpenedAccount<Int>> {
+    private func open(
+        _ network: Network, preferred: String? = "haus", onFound: @MainActor (ServerSurvey) -> Void = { _ in }
+    ) async -> Attempt<OpenedAccount<Int>> {
         let ctx = PlexContext(endpoints: .live, identity: Fixtures.identity, transport: network)
-        return await AccountOpener.open(ctx, token: "token", preferred: preferred) { _, server, _ async throws(PlexError) in
+        return await AccountOpener.open(ctx, token: "token", preferred: preferred, onFound: onFound) { _, server, _ async throws(PlexError) in
             try await LibraryClient.libraries(ctx, server).count
         }
     }
@@ -474,6 +497,16 @@ struct AccountOpenerTests {
         #expect(opened(await open(network, preferred: "gone")) == "Cabin", "a server that has left the account gives way")
         network.will.withLock { $0.failing = [:] }
         #expect(opened(await open(network)) == "Haus")
+    }
+
+    @Test func itSaysWhichServersThereAreOnceTheyAreKnown() async {
+        var found: [[ServerChoice]] = []
+        _ = await open(network(failing: ["haus": 0])) { found.append($0.choices) }
+        #expect(found.map { $0.map(\.name) } == [["Cabin", "Haus"]] && found.first?.map(\.reachable) == [true, false])
+        found = []
+        #expect(why(await open(Network(.init(hasServers: false))) { found.append($0.choices) })?.why == .noServers)
+        #expect(why(await open(network(failing: ["plex": 0])) { found.append($0.choices) })?.why == .plex)
+        #expect(found.isEmpty)
     }
 
     @Test func anErrorKeepsTheSignIn() async {

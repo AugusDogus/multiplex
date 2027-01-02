@@ -13,6 +13,7 @@ public enum AccountOpener {
     /// account does not have that one. Another server never stands in for one that does not answer.
     /// - Parameters:
     ///   - tries: How many failed before: a slow server gets longer each time.
+    ///   - onFound: Hears which servers the account has, before the one that is wanted opens.
     ///   - load: Reads what Home needs. Throwing means that the server cannot be opened now.
     @MainActor
     public static func open<Home: Sendable>(
@@ -21,6 +22,7 @@ public enum AccountOpener {
         preferred: String?,
         tries: Int = 0,
         onSignedIn: @MainActor (PlexSession) -> Void = { _ in },
+        onFound: @MainActor (ServerSurvey) -> Void = { _ in },
         load: @MainActor (PlexSession, VerifiedServer, [VerifiedServer]) async throws(PlexError) -> Home
     ) async -> Attempt<OpenedAccount<Home>> {
         let session: PlexSession
@@ -30,10 +32,10 @@ public enum AccountOpener {
             return ofPlex(error)
         }
         if !Task.isCancelled { onSignedIn(session) }
-        let opened = await openServer(ctx, session, preferred: preferred, tries: tries, load: load)
+        let opened = await openServer(ctx, session, preferred: preferred, tries: tries, onFound: onFound, load: load)
         // plex.tv may have a newer access token for a server that refuses this one.
         guard case let .failed(why) = opened, why.why == .refused else { return opened }
-        return await openServer(ctx, session, preferred: preferred, tries: tries, load: load)
+        return await openServer(ctx, session, preferred: preferred, tries: tries, onFound: onFound, load: load)
     }
 
     @MainActor
@@ -42,6 +44,7 @@ public enum AccountOpener {
         _ session: PlexSession,
         preferred: String?,
         tries: Int,
+        onFound: @MainActor (ServerSurvey) -> Void,
         load: @MainActor (PlexSession, VerifiedServer, [VerifiedServer]) async throws(PlexError) -> Home
     ) async -> Attempt<OpenedAccount<Home>> {
         let survey: ServerSurvey
@@ -50,6 +53,7 @@ public enum AccountOpener {
         } catch {
             return ofPlex(error)
         }
+        if !Task.isCancelled { onFound(survey) }
         if let wanted = survey.unreachable.first(where: { $0.machineIdentifier == preferred }) {
             return .failed(.ofUnverified(wanted, survey))
         }

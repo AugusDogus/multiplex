@@ -85,6 +85,14 @@ public struct ServerChoice: Sendable, Equatable, Identifiable {
     }
 }
 
+extension ServerSurvey {
+    /// Every server of the account, and whether it says who it is.
+    public var choices: [ServerChoice] {
+        verified.map { ServerChoice($0, reachable: true) }
+            + unreachable.map { ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: false) }
+    }
+}
+
 /// The server picked from the list, by machine identifier: while it opens, or once it did not.
 public enum ServerPick: Sendable, Equatable {
     case opening(String)
@@ -137,10 +145,8 @@ public struct Unreached: Sendable, Equatable {
 
     /// `id` cannot be opened, whatever it answered to its name.
     private static func of(_ why: ReachWhy, _ id: String, _ survey: ServerSurvey) -> Unreached {
-        let servers = survey.verified.map {
-            ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: $0.machineIdentifier != id)
-        } + survey.unreachable.map {
-            ServerChoice(machineIdentifier: $0.machineIdentifier, name: $0.name, reachable: false)
+        let servers = survey.choices.map {
+            ServerChoice(machineIdentifier: $0.id, name: $0.name, reachable: $0.reachable && $0.id != id)
         }
         return Unreached(why, server: servers.first { $0.id == id }, servers: servers)
     }
@@ -166,6 +172,14 @@ public struct Reaching: Sendable, Equatable {
     public init(server: String? = nil, user: String? = nil) {
         self.server = server
         self.user = user
+    }
+
+    /// Whether a server can be chosen. An account that has none has nothing to choose.
+    public var offersServers: Bool { failure?.why != .noServers }
+
+    /// Whether another of `profiles` can be opened, which takes plex.tv.
+    public func offersProfiles(_ profiles: [HomeUser]) -> Bool {
+        profiles.count > 1 && failure?.why != .plex && failure?.why != .plexError
     }
 
     /// Whether there is more to say than that it connects.
