@@ -190,7 +190,7 @@ test("library browsing offers filters, sorts and categories, and only a full ite
     MediaContainer: { Meta: { Type: [{ title: "Movies", Sort: { length: 7 } }] } },
   });
   expect(await get("/library/sections/1/categories")).toMatchObject({
-    MediaContainer: { size: 4 },
+    MediaContainer: { size: 4, Directory: [{ type: "directory" }, {}, {}, {}] },
   });
   expect((await rows("/library/sections/1/all?year=2024")).map((r) => r.ratingKey)).toEqual([
     "101",
