@@ -4150,6 +4150,16 @@ static void test_last_home(void) {
            "shelf %zu fits on a memory card", i);
   }
   EXPECT(mpx_loader_home_top(&loader, &app, 2u) == NULL, "there is no third");
+  MpxShelf named = *mpx_loader_home_top(&loader, &app, 0u);
+  strcpy(named.items[0].title, "~Half Seen");
+  for (size_t cap = 1u; cap < 1024u; ++cap) {
+    char tight[1025];
+    memset(tight, '#', sizeof(tight));
+    EXPECT(mpx_home_write(&app, &named, tight, cap) < cap && tight[cap] == '#',
+           "%zu bytes are enough for what it writes", cap);
+  }
+  char tilde[1024];
+  (void)mpx_home_write(&app, &named, tilde, sizeof(tilde));
 
   connect_loader(&server, MPX_TIER_2);
   mpx_home_read(&app, kept[0]);
@@ -4162,6 +4172,11 @@ static void test_last_home(void) {
   settle_still(&server, "Half Seen");
   EXPECT(app.home_count == 2u && !app.home_pushed, "and is brought up to date (%zu)",
          app.home_count);
+
+  app.home_count = 0u;
+  mpx_home_read(&app, tilde);
+  EXPECT(!strcmp(app.home[0].items[0].title, "~Half Seen"),
+         "a title may begin like a shortened path");
 
   /* Somebody else's is not shown, and a damaged one does no harm. */
   start_live(MPX_TIER_2);
