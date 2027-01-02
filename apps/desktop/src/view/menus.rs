@@ -9,7 +9,7 @@ use super::{
     a, c,
     controls::{
         BUTTON_H, Tone, button, enabled, floating, icon_button, menu, menu_choice, menu_item,
-        menu_label, menu_removal, separator, sized_menu, switch,
+        menu_label, menu_removal, menu_row, separator, sized_menu, switch,
     },
     detail, episode_code, font,
     icons::*,
@@ -26,7 +26,7 @@ use crate::{
     playback_defaults::PlaybackSetting,
     prefs::CaptionSize,
     quality::{Quality, Speed},
-    state::{DesktopState, Menu, Panel, PlayerPane, SettingsPage},
+    state::{AccountPane, DesktopState, Menu, Panel, PlayerPane, SettingsPage},
     tokens::{self, palette as p, space, veil},
 };
 
@@ -41,7 +41,7 @@ pub(super) fn open_menu(s: &DesktopState, open: &Menu) -> Option<El> {
     Some(match open {
         Menu::Item { anchor, item } => item_menu(s, anchor, item),
         Menu::Library { anchor, source } => library_menu(s, anchor, source),
-        Menu::User => user_menu(s),
+        Menu::User(pane) => user_menu(s, *pane),
         Menu::Type => type_menu(s),
         Menu::Filter(list) => filter_menu(s, list.as_deref())?,
         Menu::Sort => sort_menu(s)?,
@@ -264,18 +264,45 @@ fn library_menu(s: &DesktopState, anchor: &str, source: &std::sync::Arc<PinnedSo
     )
 }
 
-fn user_menu(s: &DesktopState) -> El {
-    let link = |key: &'static str, glyph, label: &str, url: &'static str| {
-        menu_item(key, Some(glyph), label, |s| s.panel = Panel::Closed)
-            .role("link")
-            .chain_on_press(move |s: &mut DesktopState, tx: &mut Tx| {
-                if let Err(error) = tx.open_url(url) {
-                    s.status = format!("Could not open the browser. {error} Visit {url} yourself.");
-                }
-            })
+/// Who is signed in, and what can be changed about that.
+fn user_menu(s: &DesktopState, pane: AccountPane) -> El {
+    let (back, rows) = match pane {
+        AccountPane::Root => (None, account_rows(s)),
+        AccountPane::Profiles => (Some("Switch Profile"), profile_rows(s)),
+        AccountPane::Servers => (Some("Server"), server_rows(s)),
     };
+    let back = back.map(|title| {
+        menu_item("account-back", Some(&ICON_ARROW_LEFT), title, |s| {
+            s.open_account(AccountPane::Root)
+        })
+        .label(format!("Back from {title}"))
+    });
+    sized_menu(
+        // Over the sidebar, not over what is on the page.
+        "user-menu",
+        Side::Top,
+        Align::Start,
+        "Account",
+        Some(USER_MENU_W),
+        back,
+        rows,
+    )
+}
+
+fn small(line: impl Into<String>) -> El {
+    text(line.into())
+        .font(font(TypeRole::Overline, 0.0))
+        .color(c(p().text_secondary))
+        .truncate()
+}
+
+fn account_rows(s: &DesktopState) -> Vec<El> {
     let mut rows = vec![];
-    if let Some(account) = &s.account {
+    let waits = s.reaching().and_then(|reaching| reaching.user.as_deref());
+    let account = s.account.as_ref();
+    if let Some(name) = account.map(|account| account.name()).or(waits) {
+        let thumb = account.and_then(|account| account.thumb.as_deref());
+        let plan = account.and_then(|account| account.pass());
         rows.push(
             row()
                 .w_full()
@@ -283,77 +310,66 @@ fn user_menu(s: &DesktopState) -> El {
                 .gap(space::SM)
                 .px(space::XS)
                 .py(space::SM)
-                .child(portrait(
-                    s,
-                    account.name(),
-                    account.thumb.as_deref(),
-                    AVATAR,
-                ))
+                .child(portrait(s, name, thumb, AVATAR))
                 .child(
                     col()
                         .grow(1.0)
                         .min_w(0.0)
                         .child(
-                            text(account.name().to_owned())
+                            text(name.to_owned())
                                 .font(font(TypeRole::Caption, 100.0))
                                 .color(c(p().text_primary))
                                 .truncate(),
                         )
-                        .children(account.email.as_ref().map(|email| {
-                            text(email.clone())
-                                .font(font(TypeRole::Overline, 0.0))
-                                .color(c(p().text_secondary))
-                                .truncate()
-                        })),
+                        .children(plan.map(|plan| small(plan).key("account-plan"))),
                 ),
         );
         rows.push(separator());
-        let (plan, url) = account.plan();
-        rows.push(link("menu-plan", &ICON_SPARKLES, plan, url));
-        rows.push(separator());
     }
-    if s.profiles.len() > 1 {
-        let current = s.account.as_ref().and_then(|account| account.uuid.as_ref());
-        for profile in &s.profiles {
-            let chosen = profile.clone();
-            let mut entry = menu_choice(
-                format!("profile-{}", profile.uuid),
-                current == Some(&profile.uuid),
-                profile.title.clone(),
-                move |s| s.switch_profile(chosen.clone()),
-            );
-            if profile.protected {
-                entry = entry.child(
-                    icon(&ICON_LOCK, space::MD)
-                        .role("img")
-                        .label("Needs a PIN")
-                        .color(c(p().text_tertiary)),
-                );
-            }
-            rows.push(entry);
-        }
-        rows.push(separator());
+    let list = |key: &'static str, glyph, label: &'static str, value: String, pane| {
+        menu_row(key, format!("{label}, {value}"), move |s| {
+            s.open_account(pane)
+        })
+        .child(icon(glyph, space::LG).color(c(p().text_secondary)))
+        .child(
+            text(label)
+                .shrink_by(0.0)
+                .font(font(TypeRole::Caption, 0.0))
+                .color(c(p().text_primary)),
+        )
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_end()
+                .child(small(value).shrink().min_w(0.0)),
+        )
+        .child(icon(&ICON_CHEVRON_RIGHT, space::LG).color(c(p().text_tertiary)))
+    };
+    let profiles = s.profiles.len();
+    if profiles > 1 {
+        rows.push(list(
+            "menu-profiles",
+            &ICON_USERS,
+            "Switch Profile",
+            format!("{profiles} profiles"),
+            AccountPane::Profiles,
+        ));
     }
-    if s.account.is_some() {
-        rows.push(link(
-            "menu-account",
-            &ICON_ACCOUNT,
-            "Plex Account",
-            "https://app.plex.tv/desktop/#!/settings/account",
+    if s.servers.len() > 1 {
+        rows.push(list(
+            "menu-servers",
+            &ICON_MONITOR,
+            "Server",
+            s.server_name.clone().unwrap_or_default(),
+            AccountPane::Servers,
         ));
-        rows.push(link(
-            "menu-billing",
-            &ICON_BILLING,
-            "Plex Billing",
-            "https://clients.plex.tv/users/payments",
-        ));
-        rows.push(separator());
     }
     rows.push(menu_item(
         "menu-settings",
         Some(&ICON_SETTINGS),
         "Settings",
-        |s| s.open_settings(SettingsPage::Appearance),
+        |s| s.open_settings(SettingsPage::default()),
     ));
     rows.push(separator());
     rows.push(menu_item(
@@ -365,15 +381,66 @@ fn user_menu(s: &DesktopState) -> El {
             s.send(Command::SignOut)
         },
     ));
-    sized_menu(
-        // Over the sidebar, not over what is on the page.
-        "user-menu",
-        Side::Top,
-        Align::Start,
-        "Account",
-        Some(USER_MENU_W),
-        rows,
-    )
+    rows
+}
+
+fn profile_rows(s: &DesktopState) -> Vec<El> {
+    let current = s.account.as_ref().and_then(|account| account.uuid.as_ref());
+    let rows = s.profiles.iter().map(|profile| {
+        let chosen = profile.clone();
+        let is_current = current == Some(&profile.uuid);
+        let entry = menu_choice(
+            format!("profile-{}", profile.uuid),
+            is_current,
+            profile.title.clone(),
+            move |s| {
+                if is_current {
+                    s.panel = Panel::Closed;
+                } else {
+                    s.switch_profile(chosen.clone())
+                }
+            },
+        );
+        entry.children(profile.protected.then(|| {
+            icon(&ICON_LOCK, space::MD)
+                .role("img")
+                .label("Needs a PIN")
+                .color(c(p().text_tertiary))
+        }))
+    });
+    rows.collect()
+}
+
+fn server_rows(s: &DesktopState) -> Vec<El> {
+    let rows =
+        s.servers.iter().enumerate().map(|(i, server)| {
+            let is_current = s.active_server == Some(i);
+            let words = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(menu_label(server.name.clone()))
+                .children((!server.about.is_empty()).then(|| small(server.about.clone())));
+            let press = move |s: &mut DesktopState| {
+                s.panel = Panel::Closed;
+                if !is_current {
+                    s.send(Command::Switch(i));
+                }
+            };
+            menu_row(
+                format!("account-server-{i}"),
+                format!("{}, {}", server.name, server.about),
+                press,
+            )
+            .role("menuitemradio")
+            .checked(is_current)
+            .gap(space::XS)
+            .py(space::XS)
+            .child(el().size(space::LG, space::LG).children(
+                is_current.then(|| icon(&ICON_CHECK, space::LG).color(c(p().text_primary))),
+            ))
+            .child(words)
+        });
+    rows.collect()
 }
 
 fn type_menu(s: &DesktopState) -> El {
@@ -849,16 +916,19 @@ fn player_menu(s: &DesktopState, pane: PlayerPane) -> El {
         .label(format!("Back from {title}"))
         .h(BUTTON_H)
     });
-    let rows = back
-        .into_iter()
-        .flat_map(|back| [back, separator()])
-        .chain(rows)
-        .collect();
     let (label, width) = match pane {
         PlayerPane::Queue => ("Up Next", QUEUE_MENU_W),
         _ => ("Playback settings", PLAYER_MENU_W),
     };
-    sized_menu(POSITION, Side::Top, Align::End, label, Some(width), rows)
+    sized_menu(
+        POSITION,
+        Side::Top,
+        Align::End,
+        label,
+        Some(width),
+        back,
+        rows,
+    )
 }
 
 /// A queued title. Pressing it plays it; its button takes it out.
@@ -953,6 +1023,7 @@ fn room_menu(s: &DesktopState) -> El {
         Align::End,
         "Watch Together",
         Some(ROOM_MENU_W),
+        None,
         std::iter::once(header)
             .chain(seats)
             .chain([footer])

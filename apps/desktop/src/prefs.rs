@@ -1,7 +1,8 @@
-//! Choices that outlive the app: appearance, themes, playback and caption size.
+//! What outlives the app: appearance, themes, playback, caption size, and the last searches.
 //!
 //! Only the interactive binary opts into disk storage, as with [`crate::credentials`].
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -36,6 +37,50 @@ impl CaptionSize {
     }
 }
 
+/// How many searches are remembered for each profile.
+const SEARCHES: usize = 5;
+
+/// What each Plex profile searched for last on this computer, the newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Searches(BTreeMap<String, Vec<String>>);
+
+impl Searches {
+    pub fn of(&self, profile: &str) -> &[String] {
+        self.0.get(profile).map_or(&[], Vec::as_slice)
+    }
+
+    /// Words searched for before move to the front, however they were written.
+    pub(crate) fn remember(&mut self, profile: &str, words: &str) {
+        let words = words.trim();
+        if words.is_empty() {
+            return;
+        }
+        let list = self.0.entry(profile.to_owned()).or_default();
+        list.retain(|known| known.to_lowercase() != words.to_lowercase());
+        list.insert(0, words.to_owned());
+        list.truncate(SEARCHES);
+    }
+
+    pub(crate) fn forget(&mut self, profile: &str, words: &str) {
+        if let Some(list) = self.0.get_mut(profile) {
+            list.retain(|known| known != words);
+        }
+    }
+
+    pub(crate) fn forget_profile(&mut self, profile: &str) {
+        self.0.remove(profile);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -46,6 +91,7 @@ pub struct Prefs {
     pub caption_size: CaptionSize,
     pub playback: PlaybackDefaults,
     pub picks: Picks,
+    pub searches: Searches,
 }
 
 impl Default for Prefs {
@@ -57,6 +103,7 @@ impl Default for Prefs {
             caption_size: CaptionSize::Medium,
             playback: PlaybackDefaults::default(),
             picks: Picks::default(),
+            searches: Searches::default(),
         }
     }
 }
@@ -111,6 +158,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_profile_keeps_its_last_five_searches_without_repeating_one() {
+        let mut searches = Searches::default();
+        for words in [
+            "one", "two", "three", "four", "five", "six", " Three ", "  ",
+        ] {
+            searches.remember("anna", words);
+        }
+        assert_eq!(searches.of("anna"), ["Three", "six", "five", "four", "two"]);
+        assert!(searches.of("ben").is_empty());
+        searches.forget("anna", "six");
+        assert_eq!(searches.of("anna").len(), 4);
+        searches.forget_profile("anna");
+        assert!(searches.is_empty());
+    }
+
+    #[test]
     fn preferences_round_trip_and_survive_a_damaged_file() -> Result<(), Box<dyn std::error::Error>>
     {
         let dir = tempfile::tempdir()?;
@@ -135,6 +198,7 @@ mod tests {
             audio: Some(2),
             subtitle: None,
         });
+        prefs.searches.remember("anna", "blue exorcist");
         store.save(&prefs)?;
         assert_eq!(store.load()?, prefs);
 

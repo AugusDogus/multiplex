@@ -115,26 +115,52 @@ fn shade(opacity: f32) -> Color {
     a(ART.canvas, if light { opacity / 3.0 } else { opacity })
 }
 
-/// Pulses a placeholder while the content it is shaped like loads.
-fn skeleton(shape: El) -> El {
-    shape
-        .fill(c(p().surface3))
-        .looping(LoopSpec::opacity(SPIN_SECS * 3.0, 0.0, veil::TRACK, 1.0))
+/// A placeholder shaped like the content that loads. [`skeleton`] brings it to life.
+fn blank(shape: El) -> El {
+    shape.fill(c(p().surface3))
 }
 
-/// Stands in for something of the server's. While the server is known to be away nothing is on its
-/// way, so it stands still.
-fn server_skeleton(s: &DesktopState, shape: El) -> El {
+/// A tile, or anything else with the corners of one, that is not here yet.
+fn blank_tile(w: f32, h: f32) -> El {
+    blank(el().size(w, h).radius(tokens::tile_radius()))
+}
+
+/// A line of text that is not here yet, as high as it will be.
+fn blank_line(style: TextStyle, w: f32) -> El {
+    let (_, h) = rune::text::measure("Ag", &[], style, None);
+    let bar = blank(el().size(w, (style.size * 0.75).round()).radius(space::XS));
+    row().h(h).items_center().child(bar)
+}
+
+/// Pulses placeholders while the content they are shaped like loads.
+fn skeleton(shapes: El) -> El {
+    shapes.looping(LoopSpec::opacity(SPIN_SECS * 3.0, 0.0, veil::TRACK, 1.0))
+}
+
+/// Placeholders for something of the server's, which say what they stand for.
+fn server_skeleton(s: &DesktopState, what: &str, shapes: El) -> El {
+    pulsing(s, shapes.role("status").label(awaited(s, what)))
+}
+
+/// Placeholders for something of the server's. While it is known to be away nothing is on its way, so
+/// they stand still.
+fn pulsing(s: &DesktopState, shapes: El) -> El {
     if s.notice().is_some() {
-        shape.fill(c(p().surface3))
+        shapes
     } else {
-        skeleton(shape)
+        skeleton(shapes)
     }
+}
+
+/// How many rows, one every `pitch`, run past the bottom of the window wherever on a page they start.
+fn rows_past_window(pitch: f32) -> usize {
+    let height = rune::memo::window_height().unwrap_or(VIEW_H);
+    ((height / pitch).ceil() as usize).max(4)
 }
 
 /// What a placeholder says of itself: that `what` is being read, or what it waits for.
 fn awaited(s: &DesktopState, what: &str) -> String {
-    s.notice().map_or_else(
+    s.notice().or_else(|| s.reaching()).map_or_else(
         || format!("Loading {what}"),
         |gone| format!("Waiting for {} to show {what}", gone.server_name()),
     )
@@ -209,7 +235,9 @@ fn shell(s: &DesktopState, skin: Skin, cx: &mut Cx<DesktopState>) -> El {
     if let Some(view) = &s.photo {
         return tokens::with_palette(ART, || overlaid(s, photo::screen(s, view)));
     }
-    if let Some(sign_in) = &s.sign_in {
+    if let Some(sign_in) = &s.sign_in
+        && !s.is_arriving()
+    {
         return overlaid(s, sign_in::screen(s, sign_in)).children(offline_banner(s));
     }
     let sidebar_w = if s.sidebar_collapsed {
@@ -324,7 +352,8 @@ fn toast(s: &DesktopState) -> Option<El> {
     let stands = s.player_open() && s.is_unsaved_notice() && s.cinema.flow != Flow::Playing;
     // So does the notice over the page.
     let said = !s.player_open() && s.is_unsaved_notice() && s.notice().is_some();
-    let shown = s.is_live() && !s.status.is_empty() && s.sign_in.is_none() && !stands && !said;
+    let in_frame = s.sign_in.is_none() || s.is_arriving();
+    let shown = s.is_live() && !s.status.is_empty() && in_frame && !stands && !said;
     shown.then(|| {
         let message = controls::floating(
             row()
@@ -365,8 +394,8 @@ fn toast(s: &DesktopState) -> Option<El> {
 
 /// Left out where the card says why the server does not answer.
 fn offline_banner(s: &DesktopState) -> Option<El> {
-    let on_card =
-        s.notice().is_some() || (s.reaching().is_some() && !matches!(s.panel, Panel::Downloads));
+    let on_card = s.notice().is_some()
+        || (s.reaching().is_some() && !s.is_arriving() && !matches!(s.panel, Panel::Downloads));
     (s.is_network_down() && !on_card).then(|| {
         let label = "Offline, waiting to reconnect";
         row()
@@ -502,9 +531,15 @@ fn breadcrumbs(s: &DesktopState) -> Vec<El> {
         } else {
             crumbs.push(icon(&ICON_CHEVRON_RIGHT, space::LG).color(c(p().text_tertiary)));
         }
+        // The library that is open heads its page, which has no title of its own.
+        let style = if s.open_library_index().is_some() {
+            font(TypeRole::Body, 200.0)
+        } else {
+            font(TypeRole::Caption, 0.0)
+        };
         let crumb = text(label.clone())
             .key(format!("crumb-{i}"))
-            .font(font(TypeRole::Caption, 0.0))
+            .font(style)
             .color(c(if i == last {
                 p().text_primary
             } else {
@@ -551,8 +586,7 @@ fn header_bar(s: &DesktopState, width: f32) -> El {
         .children(breadcrumbs(s));
     let tabs = s.open_library_index().is_some() && !s.is_guide();
     let beside = tabs && width >= TABS_BESIDE_W;
-    let searches = s.server_name.is_some();
-    let search = searches.then(|| {
+    let search = s.can_search().then(|| {
         if beside && width < TABS_AND_FIELD_W {
             icon_button("search", "Search", &ICON_SEARCH, DesktopState::begin_search)
         } else {

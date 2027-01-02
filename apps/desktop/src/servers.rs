@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mpx_protocol::MediaKind;
 
-use crate::net::PinnedSource;
+use crate::net::{PinnedSource, VerifiedServerCandidate};
 
 /// One library section, with the exact pin Plex Web writes for it.
 #[derive(Clone)]
@@ -22,6 +22,8 @@ pub enum Libraries {
 pub struct Server {
     pub name: String,
     pub machine_id: String,
+    /// `Owned · Local`, as far as it is known.
+    pub about: String,
     pub libraries: Libraries,
 }
 
@@ -30,7 +32,16 @@ impl Server {
         Self {
             name: name.into(),
             machine_id: machine_id.into(),
+            about: String::new(),
             libraries: Libraries::Loading,
+        }
+    }
+
+    pub(crate) fn of(server: &VerifiedServerCandidate) -> Self {
+        let endpoint = &server.endpoint;
+        Self {
+            about: server.about(),
+            ..Self::new(&endpoint.server_name, &endpoint.machine_identifier)
         }
     }
 }

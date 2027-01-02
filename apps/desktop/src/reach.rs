@@ -133,16 +133,6 @@ impl Reaching {
         self.failure.is_some() || self.slow
     }
 
-    pub fn connecting(&self) -> String {
-        format!("Connecting to {}", self.server_name())
-    }
-
-    pub fn signed_in(&self) -> String {
-        self.user
-            .as_ref()
-            .map_or_else(|| "Signed in".into(), |user| format!("Signed in as {user}"))
-    }
-
     pub fn title(&self) -> String {
         match &self.failure {
             None => format!("Waiting for {}", self.server_name()),
@@ -232,8 +222,6 @@ mod tests {
     #[test]
     fn it_says_what_it_waits_for_and_why() {
         let first = Reaching::first(Some("Haus".into()), Some("Augie".into()));
-        assert_eq!(first.connecting(), "Connecting to Haus");
-        assert_eq!(first.signed_in(), "Signed in as Augie");
         assert!(!first.has_card());
         let slow = Reaching {
             slow: true,
@@ -253,8 +241,10 @@ mod tests {
         // It is plex.tv that is gone, not the server.
         assert_eq!(failed(Why::Plex).title(), "Cannot reach plex.tv");
         assert_eq!(failed(Why::PlexError).title(), "Cannot reach plex.tv");
-        let unknown = Reaching::first(None, None);
-        assert_eq!(unknown.connecting(), "Connecting to your Plex server");
+        assert_eq!(
+            Reaching::first(None, None).server_name(),
+            "your Plex server"
+        );
     }
 
     #[test]

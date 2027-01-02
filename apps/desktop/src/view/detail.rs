@@ -3,10 +3,10 @@ use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 
 use super::{
-    ART, PILL, a, awaited, backdrop,
+    ART, PILL, a, backdrop, blank, blank_line,
     browse::{
-        Context, INSET, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, rail,
-        scroller, tile, title_tile,
+        Context, INSET, POSTER_W, edge_progress, face, hover_layer, item_art, play_disc, poster_h,
+        rail, rails_skeleton, scroller, tile, tiles_skeleton, title_tile,
     },
     c, clamp_words,
     controls::{
@@ -15,7 +15,7 @@ use super::{
     },
     failure, font, heading,
     icons::*,
-    item_count, note, server_skeleton, tight,
+    item_count, note, pulsing, rows_past_window, server_skeleton, tight,
 };
 use crate::{
     artwork::ArtSlot,
@@ -33,6 +33,7 @@ const TEXT_W: f32 = space::XL * 32.0;
 /// Narrower pages put the poster above the text instead of beside it.
 const SIDE_BY_SIDE_W: f32 = space::XL * 26.0;
 const TITLE_LINES: usize = 4;
+const SECTION_GAP: f32 = space::XL + space::SM;
 const EPISODE_GAP: f32 = space::LG + space::XS;
 const EPISODE_W: f32 = space::XL * 12.0;
 /// As wide as the face, so that the first one starts where everything else on the page does.
@@ -74,7 +75,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
     }
     sections.extend(streams(item).map(inset));
     // Rows of tiles run to the page's edge, so they take its width and inset themselves.
-    let runs = matches!(item.kind(), Kind::Show | Kind::Artist) && !view.page.children.is_empty();
+    let runs = matches!(item.kind(), Kind::Show | Kind::Artist);
     let inside = children(s, view, if runs { width } else { column });
     sections.extend(inside.map(|section| if runs { section } else { inset(section) }));
     if !item.roles.is_empty() {
@@ -86,7 +87,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
             .role("region")
             .label(format!("{} details", item.title))
             .w_full()
-            .gap(space::XL + space::SM)
+            .gap(SECTION_GAP)
             .children(sections),
     )
 }
@@ -567,17 +568,31 @@ fn children(s: &DesktopState, view: &ItemView, width: f32) -> Option<El> {
 }
 
 fn placeholder(s: &DesktopState, kind: Kind, width: f32) -> El {
-    let (w, h) = if kind == Kind::Season {
-        let w = episode_width(width).1;
-        (w, w * 9.0 / 16.0)
-    } else {
-        (POSTER_W, POSTER_W * 1.5)
+    const WHAT: &str = "what is inside";
+    let titled = |body: El| {
+        let name = pulsing(s, blank_line(font(TypeRole::Title, 200.0), space::XL * 5.0));
+        col().w_full().gap(space::LG).child(name).child(body)
     };
-    row()
-        .role("status")
-        .label(awaited(s, "what is inside"))
-        .gap(EPISODE_GAP)
-        .children((0..3).map(|_| server_skeleton(s, el().size(w, h).radius(tokens::tile_radius()))))
+    match kind {
+        Kind::Show | Kind::Artist => rails_skeleton(s, WHAT, kind.media(), width, SECTION_GAP),
+        Kind::Season => {
+            let (across, w) = episode_width(width);
+            let still = (across, w, (w * 9.0 / 16.0).round());
+            titled(tiles_skeleton(s, WHAT, still, (space::XL, EPISODE_GAP)))
+        }
+        Kind::Album => {
+            let songs = (0..rows_past_window(BUTTON_H + space::XS))
+                .map(|_| blank(el().w_full().h(BUTTON_H).radius(tokens::tile_radius())));
+            let songs = col().w_full().gap(space::XS).children(songs);
+            titled(server_skeleton(s, WHAT, songs))
+        }
+        _ => {
+            let (w, gap) = (POSTER_W, space::LG);
+            let across = ((width + gap) / (w + gap)).floor().max(1.0) as usize;
+            let tile = (across, w, poster_h(kind.media(), w));
+            titled(tiles_skeleton(s, WHAT, tile, (gap, gap)))
+        }
+    }
 }
 
 fn episode_width(width: f32) -> (usize, f32) {

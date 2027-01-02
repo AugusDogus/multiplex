@@ -1,5 +1,5 @@
 //! Signing in through the browser, waiting for the server, and Plex Home profiles.
-use super::{DesktopState, Menu, Mode, Panel};
+use super::{AccountPane, DesktopState, LibraryTab, Menu, Mode, Panel, Screen};
 use crate::{live::Command, net::Profile, reach::Reaching};
 use rune::{TextEdit, Tx};
 
@@ -134,6 +134,18 @@ impl DesktopState {
         }
     }
 
+    /// Whether the app's own frame shows though the server has not answered: until there is something to
+    /// say about that, and on the pages that need no server.
+    pub(crate) fn is_arriving(&self) -> bool {
+        let needs_none = self.pages.is_empty()
+            && matches!(
+                self.screen,
+                Screen::Settings | Screen::Library(LibraryTab::Downloads)
+            );
+        self.reaching()
+            .is_some_and(|reaching| needs_none || !reaching.has_card())
+    }
+
     /// The server that does not answer, whether or not its library is open.
     pub(crate) fn unreached(&self) -> Option<&Reaching> {
         self.reaching().or(self.gone.as_deref())
@@ -223,7 +235,15 @@ impl DesktopState {
     }
 
     pub fn open_user_menu(&mut self) {
-        self.panel = Panel::Menu(Menu::User);
+        self.open_account(AccountPane::Root);
+    }
+
+    pub fn open_profiles(&mut self) {
+        self.open_account(AccountPane::Profiles);
+    }
+
+    pub(crate) fn open_account(&mut self, pane: AccountPane) {
+        self.panel = Panel::Menu(Menu::User(pane));
     }
 }
 

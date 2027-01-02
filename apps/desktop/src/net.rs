@@ -234,18 +234,14 @@ impl Account {
             .unwrap_or("Viewer")
     }
 
-    /// Plex Pass status, and the page about it.
-    pub fn plan(&self) -> (&str, &'static str) {
-        if self.subscription.as_ref().is_some_and(|s| s.active) {
-            (
-                self.subscription_description
-                    .as_deref()
-                    .unwrap_or("Plex Pass"),
-                "https://clients.plex.tv/subscription",
-            )
-        } else {
-            ("Get Plex Pass", "https://www.plex.tv/plans/")
-        }
+    /// The Plex Pass the account has: `Lifetime Plex Pass`.
+    pub fn pass(&self) -> Option<&str> {
+        let is_active = self.subscription.as_ref().is_some_and(|s| s.active);
+        is_active.then(|| {
+            self.subscription_description
+                .as_deref()
+                .unwrap_or("Plex Pass")
+        })
     }
 }
 
@@ -608,6 +604,22 @@ pub struct VerifiedServerCandidate {
     pub endpoint: VerifiedEndpoint,
     owned: bool,
     token: String,
+}
+
+impl VerifiedServerCandidate {
+    /// Whose it is and how it is reached: `Owned · Local`, `Shared · Relay`. One that was not asked yet
+    /// says only the first.
+    pub(crate) fn about(&self) -> String {
+        let whose = if self.owned { "Owned" } else { "Shared" };
+        let connection = &self.endpoint.connection;
+        let how = match connection {
+            _ if connection.uri.is_empty() => return whose.into(),
+            _ if connection.relay => "Relay",
+            _ if connection.local => "Local",
+            _ => "Remote",
+        };
+        format!("{whose} · {how}")
+    }
 }
 
 /// Servers still being probed when sign-in finished, by their place in the account's list. One

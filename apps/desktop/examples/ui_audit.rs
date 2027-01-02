@@ -560,6 +560,7 @@ fn home_and_sidebar(
     let locked = audit.rt.state.profiles().iter().find(|p| p.protected);
     let locked = locked.map(|p| format!("profile-{}", p.uuid));
     audit.open_menu("user-menu")?;
+    audit.click("menu-profiles")?;
     audit.click(&locked.ok_or("No protected profile to switch to.")?)?;
     audit.wait_for("dialog")?;
     audit.capture("profile-pin", "profile-pin", "A protected profile's PIN")?;
@@ -740,6 +741,8 @@ fn search_and_settings(audit: &mut Audit) -> AuditResult {
         "Languages to prefer",
     )?;
     audit.close_menu();
+    audit.click("settings-account")?;
+    audit.capture("settings-account", "settings-account", "Account settings")?;
     audit.click("settings-appearance")?;
     audit.click("add-theme")?;
     audit.wait_for("dialog")?;

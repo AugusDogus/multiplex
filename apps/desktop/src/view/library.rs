@@ -5,7 +5,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, Icon, col, el, icon, row, text};
 
 use super::{
-    ART, PILL, PRESS_SCALE, a, awaited,
+    ART, PILL, PRESS_SCALE, a, blank, blank_line, blank_tile,
     browse::{self, Context, INSET, listing, rail, scroller, sized_tile, tile, title_tile},
     c,
     controls::{
@@ -14,7 +14,8 @@ use super::{
     },
     font,
     icons::*,
-    instant, item_count, kind_icon, note, server_skeleton, whole_page_failure,
+    instant, item_count, kind_icon, note, pulsing, rows_past_window, server_skeleton,
+    whole_page_failure,
 };
 use crate::{
     artwork::{ArtSlot, ArtSource},
@@ -28,6 +29,10 @@ const CATEGORY_COLUMNS: usize = 3;
 /// Pictures in the rows of a playlist: a poster as high as a still is.
 const ROW_ART_H: f32 = space::XL * 2.0 + space::MD;
 const STILL_W: f32 = ROW_ART_H * 16.0 / 9.0;
+/// Pictures in the rows of a playlist of songs.
+const COVER_W: f32 = space::XL + space::LG;
+/// Height of what opens the type, filter and sort menus.
+const TRIGGER_H: f32 = space::XL + space::XS;
 /// Playlists are managed in a narrower column, as on Web.
 const PLAYLIST_W: f32 = space::XL * 42.0 + space::LG;
 
@@ -120,7 +125,7 @@ fn toolbar(s: &DesktopState) -> El {
             .role("button")
             .label(label.clone())
             .focusable(true)
-            .h(space::XL + space::XS)
+            .h(TRIGGER_H)
             .items_center()
             .gap(space::XS)
             .px(space::SM)
@@ -139,6 +144,8 @@ fn toolbar(s: &DesktopState) -> El {
     let mut bar = row()
         .key("library-toolbar")
         .w_full()
+        // As high before the server has said what there is to choose.
+        .min_h(space::LG + TRIGGER_H + space::SM)
         .items_center()
         .gap(space::XS)
         // The words, not the padding around them, start where the posters do.
@@ -194,6 +201,12 @@ fn toolbar(s: &DesktopState) -> El {
             );
         }
     }
+    if view.query.is_none() && view.grid.load == Load::Loading {
+        let word = |w| blank_line(font(TypeRole::Caption, 100.0), w);
+        let words = [space::XL * 2.0, space::XL * 3.0, space::XL * 2.0].map(word);
+        let pills = row().gap(space::LG).pl(space::XS).children(words);
+        bar = bar.child(pulsing(s, pills));
+    }
     bar.children(s.library_count().filter(|n| *n > 0).map(|count| {
         text(item_count(count))
             .key("library-count")
@@ -227,22 +240,30 @@ fn grid(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
                 DesktopState::clear_filters,
             ));
     }
-    listing(s, &shelf.title, &s.library.grid, width, |s, i, w| {
-        let item = s.library.grid.items.get(i);
-        item.map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
-    })
+    listing(
+        s,
+        &shelf.title,
+        &s.library.grid,
+        shelf.kind,
+        width,
+        |s, i, w| {
+            let item = s.library.grid.items.get(i);
+            item.map_or_else(el, |item| sized_tile(s, (0, i), item, Context::Browse, w))
+        },
+    )
 }
 
 fn recommended(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
     let Some(hubs) = &s.library.hubs else {
-        return browse::grid_skeleton(s, "recommendations", shelf.kind, width);
+        let gap = browse::RAIL_GAP;
+        return browse::rails_skeleton(s, "recommendations", shelf.kind, width, gap);
     };
     if hubs.is_empty() {
         return note(format!("No recommendations for {} yet.", shelf.title)).px(INSET);
     }
     col()
         .w_full()
-        .gap(space::XL + space::LG)
+        .gap(browse::RAIL_GAP)
         .children(hubs.iter().enumerate().map(|(row, hub)| {
             let tiles = hub.items.iter().enumerate();
             let tiles = tiles.map(|(i, item)| title_tile(s, (row, i), item, Context::Browse));
@@ -355,10 +376,9 @@ fn categories(s: &DesktopState, shelf: &LibraryShelf, width: f32) -> El {
             .children(tiles)
     };
     let Some(categories) = &s.library.categories else {
-        let blank = || server_skeleton(s, el().size(w, h).radius(tokens::tile_radius()));
-        return tiles((0..CATEGORY_COLUMNS * 2).map(|_| blank()).collect())
-            .role("status")
-            .label(awaited(s, &format!("categories for {}", shelf.title)));
+        let count = CATEGORY_COLUMNS * rows_past_window(h + gap);
+        let blanks = tiles((0..count).map(|_| blank_tile(w, h)).collect());
+        return server_skeleton(s, &format!("categories for {}", shelf.title), blanks);
     };
     if categories.is_empty() {
         return note(format!("No categories in {}.", shelf.title)).px(INSET);
@@ -477,19 +497,17 @@ pub(super) fn playlist_page(s: &DesktopState, width: f32) -> El {
                 .enumerate()
                 .map(|(i, item)| playlist_row(s, i, item, list.items.len(), editable)),
         ),
-        _ if is_waiting || list.load == Load::Loading => col()
-            .w_full()
-            .gap(space::SM)
-            .role("status")
-            .label(awaited(s, &playlist.title))
-            .children((0..3).map(|_| {
-                server_skeleton(
-                    s,
-                    el().w_full()
-                        .h(space::XL * 3.0)
-                        .radius(tokens::tile_radius()),
-                )
-            })),
+        _ if is_waiting || list.load == Load::Loading => {
+            let is_video = playlist.playlist_type == PlaylistType::Video;
+            let art_h = if is_video { ROW_ART_H } else { COVER_W * 1.4 };
+            let row_h = art_h + space::MD * 2.0;
+            let rows = (0..rows_past_window(row_h + space::SM))
+                .map(|_| blank(el().w_full().h(row_h).radius(tokens::tile_radius())));
+            let list = col().key("playlist-loading").w_full().gap(space::SM);
+            // The space between two films is half in the row of each.
+            let list = list.py(if is_video { space::XS } else { 0.0 });
+            server_skeleton(s, &playlist.title, list.children(rows))
+        }
         Load::Ready | Load::Loading => {
             note("This playlist is empty. Add a title from its More menu.")
         }
@@ -738,7 +756,7 @@ fn playlist_row(
         )
     };
     let open = item.clone();
-    let w = space::XL + space::LG;
+    let w = COVER_W;
     row()
         .key(format!("playlist-item-{index}"))
         .role("button")

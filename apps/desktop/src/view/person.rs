@@ -4,7 +4,7 @@ use mpx_tokens::TypeRole;
 use rune::{El, TextStyle, col, row, text};
 
 use super::{
-    browse::{Context, INSET, POSTER_W, face, grid_skeleton, rail, scroller, title_tile},
+    browse::{Context, INSET, POSTER_W, face, rail, rails_skeleton, scroller, title_tile},
     c, failure, font, heading, note, tight,
 };
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     tokens::{palette as p, space},
 };
 
+const GAP: f32 = space::XL + space::SM;
 const FACE: f32 = space::XL * 5.0 + space::SM;
 
 fn name_style() -> TextStyle {
@@ -69,11 +70,12 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
                 )
             })
             .collect(),
-        _ if *load == Load::Loading || s.awaited_server().is_some() => vec![grid_skeleton(
+        _ if *load == Load::Loading || s.awaited_server().is_some() => vec![rails_skeleton(
             s,
             &format!("what {name} is in"),
             MediaKind::Movie,
             width,
+            GAP,
         )],
         Load::Ready | Load::Loading => {
             let server = s.server_name.as_deref().unwrap_or("This server");
@@ -97,7 +99,7 @@ pub(super) fn page(s: &DesktopState, width: f32) -> El {
             .label(name.clone())
             .w_full()
             .pt(space::SM)
-            .gap(space::XL + space::SM)
+            .gap(GAP)
             .child(header)
             .children(body),
     )
