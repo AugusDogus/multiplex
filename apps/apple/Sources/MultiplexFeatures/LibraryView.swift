@@ -412,6 +412,11 @@ private struct LibraryControls: View {
                         }
                     }
                     if let type, !type.sorts.isEmpty { sortMenu(type) }
+                    if model.types.isEmpty, model.pages.total == nil {
+                        ForEach(0..<2, id: \.self) { _ in
+                            SkeletonBlock(width: theme.gap * 4, height: theme.headerControlHeight).clipShape(Capsule())
+                        }
+                    }
                 }
                 .frame(minHeight: theme.headerControlHeight)
             }

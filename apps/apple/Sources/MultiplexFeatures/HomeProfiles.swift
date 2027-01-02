@@ -20,7 +20,7 @@ struct HomeProfileRows: View {
                 subtitle: detail(user),
                 selected: isCurrent,
                 unselectedSymbol: user.isProtected ? "lock.fill" : nil,
-                inset: theme.gap * 0.7
+                inset: theme.gap * 0.8
             ) {
                 guard !isCurrent else { return }
                 if user.isProtected {
@@ -29,7 +29,7 @@ struct HomeProfileRows: View {
                     Task { await app.switchHomeUser(user, pin: nil) }
                 }
             } leading: {
-                PersonAvatar(name: user.displayName, url: app.profilePhoto(user.thumb), size: theme.gap * 1.6)
+                PersonAvatar(name: user.displayName, url: app.profilePhoto(user.thumb), size: theme.gap * 1.6, fill: theme.palette.surface4.color)
             }
             if user.id != app.homeUsers.last?.id { SettingDivider() }
         }
@@ -62,7 +62,7 @@ struct ServerRows: View {
     var body: some View {
         ForEach(app.servers) { server in
             let isCurrent = server.machineIdentifier == app.server?.machineIdentifier
-            MultiplexSheetRow(title: server.name, subtitle: server.line, selected: isCurrent, inset: theme.gap * 0.7) {
+            MultiplexSheetRow(title: server.name, subtitle: server.line, selected: isCurrent, inset: theme.gap * 0.8) {
                 guard !isCurrent else { return }
                 Task { await app.switchServer(server) }
                 onSwitch()

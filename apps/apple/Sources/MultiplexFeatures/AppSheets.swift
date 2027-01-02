@@ -154,7 +154,8 @@ private struct AccountDrawer: View {
                 .padding(.bottom, theme.gap / 2)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sizes[page, default: Size()].content = $0 }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { sizes[page, default: Size()].bar = $0 }
+        // The first page has no bar, though it says so only once another was on it.
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { sizes[page, default: Size()].bar = page == nil ? 0 : $0 }
         .scrollBounceBehavior(.basedOnSize)
         .navigationBarTitleDisplayMode(.inline)
         .containerBackground(theme.palette.surface2.color, for: .navigation)

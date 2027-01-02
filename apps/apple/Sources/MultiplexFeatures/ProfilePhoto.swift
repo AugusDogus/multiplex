@@ -51,6 +51,8 @@ struct PersonAvatar: View {
     let name: String
     let url: URL?
     let size: CGFloat
+    /// What the initials of somebody without a picture stand on.
+    var fill: Color?
     @Environment(\.displayScale) private var displayScale
     @Environment(\.multiplexTheme) private var theme
 
@@ -65,7 +67,7 @@ struct PersonAvatar: View {
                 .lineLimit(1)
         }
         .frame(width: size, height: size)
-        .background(theme.palette.surface3.color)
+        .background(fill ?? theme.palette.surface3.color)
         .clipShape(Circle())
         .accessibilityHidden(true)
     }

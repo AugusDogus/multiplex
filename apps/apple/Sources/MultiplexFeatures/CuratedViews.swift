@@ -107,7 +107,8 @@ struct CuratedListView: View {
     /// The rows of a playlist of films and episodes.
     private var filmRows: some View {
         let width = theme.gap * 2.6
-        return SkeletonRows(picture: CGSize(width: width, height: width / CGFloat(MultiplexTile.Shape.poster.aspect.ratio)), spacing: theme.gap * 0.67)
+        return SkeletonRows(picture: CGSize(width: width, height: width / CGFloat(MultiplexTile.Shape.poster.aspect.ratio)), spacing: theme.gap * 0.67, isNumbered: true)
+            .padding(.top, theme.gap / 3)
     }
 
     /// Songs are a list, and anything else here a grid.
@@ -160,6 +161,8 @@ struct CuratedListView: View {
                         Text(songs.summary)
                             .font(theme.font(.overline).monospacedDigit())
                             .foregroundStyle(theme.palette.textSecondary.color)
+                    } else if items.isLoading {
+                        SkeletonLine(font: theme.font(.overline), width: theme.posterWidth * 0.6)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

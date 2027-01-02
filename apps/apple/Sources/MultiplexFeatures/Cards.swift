@@ -275,12 +275,24 @@ struct SkeletonRows: View {
     var lines = 2
     /// Between two pictures.
     let spacing: CGFloat
+    /// The heading over the rows, and how far under it they begin.
+    var heading: (font: Font, gap: CGFloat)?
+    /// Whether every row begins with its number.
+    var isNumbered = false
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
-        VStack(spacing: spacing) {
+        VStack(alignment: .leading, spacing: spacing) {
+            if let heading {
+                SkeletonLine(font: heading.font, width: theme.posterWidth * 0.6)
+                    .padding(.bottom, heading.gap - spacing)
+            }
             ForEach(0..<Skeletons.rows(filling: theme.viewportHeight, rowHeight: picture.height + spacing), id: \.self) { _ in
                 HStack(spacing: theme.gap * 0.7) {
+                    if isNumbered {
+                        SkeletonBlock(width: theme.gap * 0.7, height: theme.size(.overline))
+                            .frame(width: theme.gap * 1.3, alignment: .trailing)
+                    }
                     SkeletonBlock(width: picture.width, height: picture.height)
                     VStack(alignment: .leading, spacing: theme.gap / 5) {
                         SkeletonLine(font: theme.font(.overline), width: theme.posterWidth * 1.2)
@@ -297,7 +309,7 @@ struct SkeletonRows: View {
 
     /// Numbers, names and lengths.
     static func songs(_ theme: MultiplexTheme) -> SkeletonRows {
-        SkeletonRows(picture: CGSize(width: theme.gap, height: theme.gap), lines: 1, spacing: 44 + theme.gap / 4 - theme.gap)
+        SkeletonRows(picture: CGSize(width: theme.gap * 1.3, height: theme.gap), lines: 1, spacing: 44 + theme.gap / 4 - theme.gap)
     }
 }
 #endif
