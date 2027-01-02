@@ -25,7 +25,6 @@ import com.sun.net.httpserver.HttpServer
 import gg.multiplex.android.playback.PlaybackService
 import gg.multiplex.android.ui.MultiplexApp
 import gg.multiplex.android.ui.screens.SIGN_OUT
-import gg.multiplex.android.ui.screens.SIGN_OUT_GOES
 import gg.multiplex.android.ui.screens.SWITCH_PROFILE
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
@@ -178,14 +177,14 @@ class ProfileWayBackTest {
         val model = onPhone()
         awaitText("No server to connect to")
         compose.onNodeWithText(SIGN_OUT).performClick()
-        awaitText(SIGN_OUT_GOES)
+        awaitText(SIGN_OUT_QUESTION)
         assertEquals("guest-token", app.graph.credentials.token)
         compose.onNodeWithText("Cancel").performClick()
-        await { !isShown(SIGN_OUT_GOES) }
+        await { !isShown(SIGN_OUT_QUESTION) }
         assertEquals("guest-token", app.graph.credentials.token)
 
         compose.onNodeWithText(SIGN_OUT).performClick()
-        awaitText(SIGN_OUT_GOES)
+        awaitText(SIGN_OUT_QUESTION)
         compose.onAllNodesWithText(SIGN_OUT).onLast().performClick()
         await { model.phase.value is Phase.SignIn }
         assertEquals(null, app.graph.credentials.token)
@@ -244,6 +243,7 @@ class ProfileWayBackTest {
     private fun AppViewModel.people() = (profiles.value as? Remote.Loaded)?.value.orEmpty()
 
     private companion object {
+        const val SIGN_OUT_QUESTION = "$SIGN_OUT?"
         const val WAIT_MS = 10_000L
         const val GUEST = """{"id":1,"uuid":"guest","username":"guest","title":"Guest","guest":true}"""
         const val SAM = """{"id":2,"uuid":"sam","username":"sam","title":"Sam","admin":true,"protected":true}"""

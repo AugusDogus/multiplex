@@ -62,5 +62,5 @@ fun MultiplexOptions(onDismiss: () -> Unit, content: @Composable ColumnScope.() 
 }
 
 /** Android's own line between phones and tablets, for the shorter side. */
-private val TABLET_WIDTH = 600.dp
+internal val TABLET_WIDTH = 600.dp
 private val CARD_WIDTH = 520.dp

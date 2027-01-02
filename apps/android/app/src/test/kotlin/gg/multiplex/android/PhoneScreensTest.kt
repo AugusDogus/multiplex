@@ -17,7 +17,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -50,6 +53,7 @@ import gg.multiplex.android.ui.primitives.pastEdge
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.screens.AccountDrawer
 import gg.multiplex.android.ui.screens.Drawer
+import gg.multiplex.android.ui.screens.DrawerFrame
 import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
@@ -58,7 +62,6 @@ import gg.multiplex.android.ui.screens.PersonRow
 import gg.multiplex.android.ui.screens.PosterGrid
 import gg.multiplex.android.ui.screens.RecentSearches
 import gg.multiplex.android.ui.screens.RoomPanel
-import gg.multiplex.android.ui.screens.SIGN_OUT_GOES
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SignOutQuestion
 import gg.multiplex.android.ui.screens.SongControls
@@ -337,18 +340,62 @@ class PhoneScreensTest {
     }
 
     @Test
-    fun `signing out asks first, and says what goes and what stays`() {
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `signing out asks first, and says only what becomes of downloads`() = signingOut("phone")
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp")
+    fun `on a tablet the question before signing out names the tablet`() = signingOut("tablet")
+
+    private fun signingOut(device: String) {
         val pressed = mutableListOf<String>()
-        var downloads by mutableIntStateOf(3)
+        var downloads by mutableIntStateOf(2)
         compose.setContent { MultiplexTheme { SignOutQuestion(downloads, { pressed += "back" }, { pressed += "out" }) } }
-        compose.onNodeWithText(SIGN_OUT_GOES).assertExists()
-        compose.onNodeWithText("Your 3 downloads. They are hidden until you sign back in.").assertExists()
+        fun words() = compose.onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
+        assertEquals(listOf("Sign Out?", "Your 2 downloads stay on this $device, hidden until you sign back in.", "Cancel", "Sign Out"), words())
+        downloads = 1
+        compose.onNodeWithText("Your download stays on this $device, hidden until you sign back in.").assertExists()
+        downloads = 0
+        compose.waitForIdle()
+        assertEquals(listOf("Sign Out?", "Cancel", "Sign Out"), words())
         compose.onNodeWithText("Cancel").performClick()
         assertEquals("nothing happens before it is confirmed", listOf("back"), pressed)
         compose.onNodeWithText("Sign Out").performClick()
         assertEquals(listOf("back", "out"), pressed)
-        downloads = 0
-        compose.onAllNodesWithText("download", substring = true).assertCountEquals(0)
+    }
+
+    private fun heightOf(tag: String) = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot().run { bottom - top }.value
+
+    @Test
+    @Config(qualifiers = "w448dp-h997dp")
+    fun `the drawer grows for a page that needs more, and never shrinks`() {
+        var page by mutableIntStateOf(300)
+        compose.setContent { MultiplexTheme { DrawerFrame(Modifier.testTag("drawer")) { Box(Modifier.fillMaxWidth().height(page.dp)) } } }
+        val heights = listOf(300, 120, 400, 300, 2_000, 120).map { page = it; compose.waitForIdle(); heightOf("drawer") }
+        listOf(300f, 300f, 400f, 400f, 997f / 2, 997f / 2).zip(heights).forEach { (wanted, height) -> assertEquals("$heights", wanted, height, 1f) }
+    }
+
+    @Test
+    @Config(qualifiers = "w448dp-h997dp")
+    fun `the drawer grows smoothly`() {
+        var page by mutableIntStateOf(200)
+        compose.setContent { MultiplexTheme { DrawerFrame(Modifier.testTag("drawer")) { Box(Modifier.fillMaxWidth().height(page.dp)) } } }
+        assertEquals("it opens at its height", 200f, heightOf("drawer"), 1f)
+        compose.mainClock.autoAdvance = false
+        page = 450
+        val seen = List(20) { compose.mainClock.advanceTimeByFrame(); heightOf("drawer") }
+        assertEquals("$seen", seen.sorted(), seen)
+        assertTrue("$seen", seen.count { it > 205f && it < 445f } >= 3)
+        assertEquals(450f, seen.last(), 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp")
+    fun `the drawer opens with nothing but the gap under Sign Out, on a tablet too`() {
+        compose.setContent { MultiplexTheme { DrawerFrame(Modifier.testTag("drawer")) { AccountDrawer(robin, profiles = 3, server = "Den") {} } } }
+        val drawer = compose.onNodeWithTag("drawer").getUnclippedBoundsInRoot()
+        val last = compose.onNode(hasClickAction() and hasText("Sign Out")).getUnclippedBoundsInRoot()
+        assertEquals("the gap at the side", (last.left - drawer.left).value, (drawer.bottom - last.bottom).value, 1f)
     }
 
     @Test
