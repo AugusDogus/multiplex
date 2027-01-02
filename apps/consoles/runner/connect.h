@@ -132,7 +132,7 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
 /* Why the last request failed. */
 static inline MpxConsoleFault mpx_console_fault(const MpxConsoleAppState *s,
                                                 MpxStatus st) {
-  const int32_t error = ((const MpxSockNetContext *)s->hal->net.ctx)->last_error;
+  const int32_t error = s->sockets != NULL ? s->sockets->last_error : 0;
   if (s->plex.last_status != 0u) {
     return (MpxConsoleFault){
         st != MPX_ERR_NOT_FOUND ? MPX_REACH_ERROR : MPX_REACH_SERVER, st,

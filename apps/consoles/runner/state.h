@@ -245,6 +245,7 @@ typedef struct MpxConsoleAppState {
   /* plex.server_away, and it did not answer when asked for it either. */
   bool server_gone;
   bool begun; /* The first connection has been tried. */
+  const MpxSockNetContext *sockets; /* Why the last connection failed. */
   uint64_t next_look_ms;
   /* The film that waits to go on (app.player_goes_on). again_until_ms is 0 while
    * none does. */

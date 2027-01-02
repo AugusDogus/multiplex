@@ -260,6 +260,7 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   memset(s, 0, sizeof(*s));
   s->hooks = hooks; /* Set by the platform before starting. */
   s->player = player;
+  s->sockets = net_ctx;
   player->hear_out = mpx_console_hear_out;
   player->hear_out_ctx = s;
   player->play_on = mpx_console_play_on;
