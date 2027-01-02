@@ -2,6 +2,7 @@
 import MultiplexCore
 import MultiplexDesign
 import MultiplexDesignTokens
+import Observation
 import SwiftUI
 
 /// Phone and iPad card sizes, shared by shelves and grids.
@@ -57,6 +58,43 @@ struct CardMenuLabel: View {
     }
 }
 
+/// Whether the page moves under the finger or on its own.
+@MainActor
+@Observable
+final class ScrollWatch {
+    /// Only one page moves at a time.
+    static let shared = ScrollWatch()
+    var isMoving = false
+}
+
+extension View {
+    /// For a scrolling page full of cards: see `CardMenu`.
+    func cardsWaitWhileMoving() -> some View {
+        onScrollPhaseChange { _, phase in
+            if ScrollWatch.shared.isMoving != phase.isScrolling { ScrollWatch.shared.isMoving = phase.isScrolling }
+        }
+        .onDisappear { ScrollWatch.shared.isMoving = false }
+    }
+}
+
+/// The `…` of a card. The system's menu button is half the work of a tile, so a card that comes in while the page moves
+/// gets its own once it stands still. Nothing on a moving page can be pressed: a touch stops it.
+struct CardMenu<Content: View>: View {
+    let name: String
+    @ViewBuilder let content: () -> Content
+    @State private var isReady = false
+
+    var body: some View {
+        if isReady || !ScrollWatch.shared.isMoving {
+            Menu(content: content) { CardMenuLabel() }
+                .accessibilityLabel(name)
+                .onAppear { isReady = true }
+        } else {
+            CardMenuLabel().accessibilityHidden(true)
+        }
+    }
+}
+
 /// A library item's card: artwork, title, one line of detail, and its menu.
 struct ItemCard: View {
     let item: MediaItem
@@ -73,8 +111,7 @@ struct ItemCard: View {
         .overlay(alignment: .topTrailing) {
             let menu = MediaItemMenu(app: app, item: item)
             if !menu.isEmpty {
-                Menu { menu } label: { CardMenuLabel() }
-                    .accessibilityLabel("More actions for \(item.title)")
+                CardMenu(name: "More actions for \(item.title)") { menu }
             }
         }
     }
