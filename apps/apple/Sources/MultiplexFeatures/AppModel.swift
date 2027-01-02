@@ -826,7 +826,7 @@ public final class AppModel {
                 await flushPendingOfflineProgress(profileUUID: session.user.uuid, servers: servers)
                 keeper.use(profile: session.user.uuid, servers: servers, token: session.token)
                 let isShown = self.session?.token == token && self.server?.machineIdentifier == server.machineIdentifier
-                let rooms = Task { await room.refreshRooms(of: session) }
+                let rooms = Task { await room.refreshRooms(of: session) { signedIn == session } }
                 let home = try await Self.loadHome(context, server, token: session.token, keeping: isShown ? libraries : [])
                 // Home opens complete, and a server that goes quiet here still counts as slow.
                 await home.settle()
