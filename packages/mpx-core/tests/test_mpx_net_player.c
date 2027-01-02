@@ -152,6 +152,13 @@ static void test_storage(const char *dir) {
     assert(storage.read_blob(&kv, bad[i], out, 3, &n) == MPX_ERR_INVALID_ARG);
     assert(storage.delete_blob(&kv, bad[i]) == MPX_ERR_INVALID_ARG);
   }
+  if (dir) {
+    /* An empty folder stands in for a file that a rename does not replace, which
+     * none is on a PS3 or a Switch. */
+    char path[300];
+    snprintf(path, sizeof(path), "%s/blob_1-X", dir);
+    assert(mkdir(path, 0700) == 0);
+  }
   OK(storage.write_blob(&kv, "blob_1-X", data, 3));
   if (dir)
     OK(mpx_kv_storage_init_posix(&kv, dir, &storage));

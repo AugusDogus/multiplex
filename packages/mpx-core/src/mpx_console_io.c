@@ -270,7 +270,12 @@ static MpxStatus kv_write(void *ctx, const char *key, const uint8_t *data,
     if (!f)
       return MPX_ERR_IO;
     bool failed = len && fwrite(data, 1, len, f) != len;
-    if (fclose(f) || failed || rename(tmp, path)) {
+    if (fclose(f) || failed) {
+      remove(tmp);
+      return MPX_ERR_IO;
+    }
+    /* A PS3 and a Switch do not put one file in the place of another. */
+    if (rename(tmp, path) && (remove(path) || rename(tmp, path))) {
       remove(tmp);
       return MPX_ERR_IO;
     }
