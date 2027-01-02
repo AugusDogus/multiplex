@@ -16,6 +16,9 @@
         "scripts/check-parity.ts"
       ]
     },
+    "apps/web": {
+      "entry": ["src/worker/main.ts"]
+    },
     "packages/tear": {
       "entry": ["src/*.tear.ts", "src/*.system.ts"]
     }

@@ -54,7 +54,7 @@ export function ProblemCard(props: {
   );
 }
 
-export const problemCard =
+const problemCard =
   "border-destructive/30 bg-destructive/10 flex items-start justify-between gap-3 rounded-xl border py-2 pr-2 pl-4 text-sm";
 
 /** Something that did not load, and the way to ask for it again. */

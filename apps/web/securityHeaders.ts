@@ -21,7 +21,7 @@ const scriptHashes = (page: string) =>
  * - `img-src https:` is artwork that Plex hosts elsewhere; the server's own arrives as `blob:`.
  * - `media-src` is the front door's clip and direct play from the server; HLS and subtitles arrive
  *   as `blob:`.
- * - `worker-src blob:` is where hls.js unpacks a stream.
+ * - `worker-src`: the service worker is this site's own, and hls.js unpacks a stream in a `blob:`.
  */
 function contentSecurityPolicy(page: string) {
   // Its address may be any port here, and CSP cannot name [::1].
@@ -33,7 +33,7 @@ function contentSecurityPolicy(page: string) {
     "font-src": ["'self'"],
     "img-src": ["'self'", "data:", "blob:", "https:", ...emulator],
     "media-src": ["'self'", "blob:", "https:", ...emulator],
-    "worker-src": ["blob:"],
+    "worker-src": ["'self'", "blob:"],
     "connect-src": [
       "'self'",
       "https:",

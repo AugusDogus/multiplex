@@ -2,6 +2,7 @@ import { extname, resolve, sep } from "node:path";
 import { Config, Effect } from "effect";
 import { LinkPreview } from "./linkPreview";
 import { securityHeaders as headersFor } from "./securityHeaders";
+import { retiredWorker } from "./src/worker/retired";
 import { SitePage } from "./src/site/sitePage";
 
 const distDir = resolve(import.meta.dir, "dist");
@@ -59,6 +60,10 @@ async function send(request: Request, path: string, cacheControl: string, status
 const port = await Effect.runPromise(Config.Port("PORT").pipe(Config.withDefault(3000)));
 const hostname = await Effect.runPromise(Config.String("HOST").pipe(Config.withDefault("::")));
 
+/** `SITE_WORKER=off` takes the service worker back from every browser that has it. No build is needed. */
+const isWorkerOff =
+  (await Effect.runPromise(Config.String("SITE_WORKER").pipe(Config.withDefault("on")))) === "off";
+
 const server = Bun.serve({
   development: false,
   hostname,
@@ -71,6 +76,14 @@ const server = Bun.serve({
       });
     }
     const { pathname } = new URL(request.url);
+    if (isWorkerOff && pathname === "/sw.js")
+      return new Response(retiredWorker, {
+        headers: {
+          "cache-control": "no-cache",
+          "content-type": "text/javascript;charset=utf-8",
+          ...securityHeaders,
+        },
+      });
     const target = resolveSafePath(pathname);
     if (target === null) {
       return new Response("Bad Request", { status: 400, headers: securityHeaders });
