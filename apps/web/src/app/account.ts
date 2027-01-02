@@ -271,7 +271,6 @@ export function useAccount(page: Page, notices: Notices) {
       showFirst(ready);
     }
     if (over === "Fresh") {
-      client.ctx.access.forget();
       // Kept before anything answers: the sign-in is good, whatever the server does.
       save(client.ctx.endpoints, token);
       const last = CatalogCache.last(client.ctx.endpoints, token);
@@ -486,7 +485,8 @@ export function useAccount(page: Page, notices: Notices) {
     write(Route.home, "replace");
     notices.clear();
     setMissing(null);
-    connect(client, token, "Fresh");
+    // One of its own: what the profile before still has to say goes out with that one's tokens.
+    connect(makeClient(client.ctx.endpoints), token, "Fresh");
   }
 
   /** Opens another profile, or resolves to why Plex refused, unless that `isOver` by then. */

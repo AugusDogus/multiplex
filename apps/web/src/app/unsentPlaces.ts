@@ -46,12 +46,13 @@ const all = (): readonly UnsentPlace[] => {
   return places !== undefined && Result.isSuccess(places) ? places.success : [];
 };
 const isOf =
-  (server: VerifiedServer, ratingKey?: string) =>
+  (server: VerifiedServer, ratingKey?: string, whose = viewer) =>
   (place: UnsentPlace): boolean =>
-    place.viewer === viewer &&
+    place.viewer === whose &&
     place.server === server.machineIdentifier &&
     (ratingKey === undefined || place.ratingKey === ratingKey);
-const find = (server: VerifiedServer, ratingKey: string) => all().find(isOf(server, ratingKey));
+const find = (server: VerifiedServer, ratingKey: string, whose = viewer) =>
+  all().find(isOf(server, ratingKey, whose));
 
 function save(places: readonly UnsentPlace[]) {
   const kept = places.slice(-limit);
@@ -134,6 +135,9 @@ export const UnsentPlaces = {
     viewer = user;
   },
 
+  /** Who is signed in now. A player that opens stays theirs, whoever comes before it has closed. */
+  viewer: () => viewer,
+
   /** A player is open. The answer says that it is not any more. */
   playing: () => {
     const player = Symbol("player");
@@ -155,14 +159,15 @@ export const UnsentPlaces = {
       /** The last place that the server took from this player. */
       readonly reportedMs: number | undefined;
     },
+    whose = viewer,
   ) => {
-    if (viewer === undefined) return;
+    if (viewer === undefined || whose === undefined) return;
     const { ratingKey, key } = item;
     const { timeMs, durationMs, watchedAtMs, reportedMs } = at;
     const finished = durationMs > 0 && timeMs >= durationMs * countsFrom(item);
     // A song starts over, so only a whole one is news.
     if (!finished && Library.isShortSong(item)) return;
-    const older = find(server, ratingKey);
+    const older = find(server, ratingKey, whose);
     // A report from earlier can fail later.
     if (older !== undefined && older.watchedAtMs > watchedAtMs) return;
     const before = older?.known ?? {
@@ -170,7 +175,7 @@ export const UnsentPlaces = {
       viewCount: item.viewCount ?? 0,
     };
     const place: UnsentPlace = {
-      viewer,
+      viewer: whose,
       server: server.machineIdentifier,
       ratingKey,
       key,
@@ -180,12 +185,12 @@ export const UnsentPlaces = {
       finished,
       known: reportedMs === undefined ? before : { ...before, offsetMs: reportedMs },
     };
-    save([...all().filter((other) => !isOf(server, ratingKey)(other)), place]);
+    save([...all().filter((other) => !isOf(server, ratingKey, whose)(other)), place]);
   },
 
   /** The server has taken a report of the title from `watchedAtMs`, so it knows better. */
-  arrived: (server: VerifiedServer, ratingKey: string, watchedAtMs: number) => {
-    const place = find(server, ratingKey);
+  arrived: (server: VerifiedServer, ratingKey: string, watchedAtMs: number, whose = viewer) => {
+    const place = find(server, ratingKey, whose);
     if (place !== undefined && place.watchedAtMs <= watchedAtMs) forget(place);
   },
 
