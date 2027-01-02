@@ -75,10 +75,9 @@ export function boot(): Screen {
   const client = makeClient(endpointsOf(saved));
   const snapshot = CatalogCache.last(client.ctx.endpoints, saved.token);
   // A link to another server must not show this one's things under the same numbers.
-  // A server with a token of its own shows as soon as plex.tv has given that.
-  if (snapshot?.access !== "Account" || !isWanted(snapshot))
+  if (snapshot === undefined || !isWanted(snapshot))
     return { kind: "Reaching", client, token: saved.token, state: Reaching.first };
-  const ready = CatalogCache.restore(client, saved.token, snapshot, saved.token);
+  const ready = CatalogCache.restore(client, saved.token, snapshot);
   return { kind: "Ready", ready, freshness: "Cached" };
 }
 

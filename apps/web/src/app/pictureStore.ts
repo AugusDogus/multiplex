@@ -17,7 +17,7 @@ const limit = 1_500;
 /** Looked at again this soon, a picture is not written again only to say so. */
 const sameUseMs = 24 * 60 * 60 * 1_000;
 /** What one page shows at its top, on any window. */
-const mostOfPage = 80;
+const mostOfPage = 60;
 
 type Kept = { readonly key: string; readonly picture: Blob; readonly usedAt: number };
 const isKept = (row: unknown): row is Kept =>
@@ -143,7 +143,22 @@ export const PictureStore = {
   },
 } as const;
 
-let early: ReadonlyMap<string, Blob> = new Map();
+export type EarlyPicture = { readonly url: string; readonly bytes: number };
+let early = new Map<string, EarlyPicture>();
+
+/** Has the browser load and decode it, which it does after the first frame otherwise. */
+async function prepared(picture: Blob): Promise<EarlyPicture> {
+  const url = URL.createObjectURL(picture);
+  const image = new Image();
+  image.src = url;
+  // One that cannot be drawn is the page's to deal with, as any other.
+  await image.decode().catch(() => {});
+  ready.push(image);
+  return { url, bytes: picture.size };
+}
+/** Held until the page has drawn them, or the browser would let go of what it has just decoded. */
+const ready: HTMLImageElement[] = [];
+const heldMs = 5_000;
 
 /** Reads what the page that opens now showed last time, while the app is still on its way. */
 export async function readEarlyPictures(): Promise<void> {
@@ -159,11 +174,22 @@ export async function readEarlyPictures(): Promise<void> {
         typeof key === "string" ? answer<unknown>(all.pictures.get(key)) : undefined,
       ),
     );
-    early = new Map(rows.filter(isKept).map(({ key, picture }) => [key, picture]));
+    early = new Map(
+      await Promise.all(
+        rows
+          .filter(isKept)
+          .map(async ({ key, picture }) => [key, await prepared(picture)] as const),
+      ),
+    );
+    setTimeout(() => ready.splice(0), heldMs);
   } catch {
     // Every picture is then looked up when it is drawn.
   }
 }
 
-/** A picture that was read early. */
-export const earlyPicture = (key: string): Blob | undefined => early.get(key);
+/** A picture that was read early, once: whoever takes it lets go of its address too. */
+export function takeEarlyPicture(key: string): EarlyPicture | undefined {
+  const picture = early.get(key);
+  early.delete(key);
+  return picture;
+}

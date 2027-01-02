@@ -1,7 +1,7 @@
 import { type RefObject, useRef, useState } from "react";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
-import { awaitedToken } from "./catalogCache";
+import { isAwaited } from "../client/access";
 import type { HomeProps } from "./Home";
 import type { PosterActionsContextValue } from "./posterActions";
 
@@ -30,6 +30,8 @@ type PageActions = Pick<HomeProps, "onOpenHub"> & {
 type Latest = {
   readonly page: PageActions;
   readonly cards: (server: VerifiedServer) => CardActions;
+  /** Whether it is Home's, whose pages open without waiting for its token. */
+  readonly isHome: (server: VerifiedServer) => boolean;
   /** A server that was there last time, once plex.tv has named it, or nothing when it does not. */
   readonly connected: (server: VerifiedServer) => Promise<VerifiedServer | undefined>;
 };
@@ -47,7 +49,8 @@ const PageActions = {
 
   cards: (latest: RefObject<Latest>, server: VerifiedServer): CardActions => {
     async function act(run: (cards: CardActions) => void) {
-      if (server.accessToken !== awaitedToken) return run(latest.current.cards(server));
+      if (!isAwaited(server) || latest.current.isHome(server))
+        return run(latest.current.cards(server));
       const named = await latest.current.connected(server);
       if (named !== undefined) run(latest.current.cards(named));
     }

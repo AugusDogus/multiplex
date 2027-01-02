@@ -3,7 +3,7 @@ import { Result } from "effect";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Pin } from "../client/auth";
 import { Endpoints } from "../client/config";
-import type { ListedServer, VerifiedServer } from "../client/discovery";
+import type { VerifiedServer } from "../client/discovery";
 import { HomePinRejected, PinExpired } from "../client/errors";
 import type { HomeUser } from "../client/home";
 import type { WebClient } from "../client/index";
@@ -270,21 +270,13 @@ export function useAccount(page: Page, notices: Notices) {
       isToday = true;
       showFirst(ready);
     }
-    /** The last Home of a server with a token of its own, once plex.tv has given that. */
-    function showLast(servers: readonly ListedServer[]) {
-      if (over !== "Fresh") return;
-      const last = CatalogCache.last(client.ctx.endpoints, token);
-      const id = last?.server.machineIdentifier;
-      const listed = servers.find((server) => server.machineIdentifier === id);
-      if (last === undefined || listed === undefined || !isWanted(last)) return;
-      showFirst(CatalogCache.restore(client, token, last, listed.accessToken));
-    }
     if (over === "Fresh") {
+      client.ctx.access.forget();
       // Kept before anything answers: the sign-in is good, whatever the server does.
       save(client.ctx.endpoints, token);
       const last = CatalogCache.last(client.ctx.endpoints, token);
-      if (last?.access === "Account" && isWanted(last))
-        showFirst(CatalogCache.restore(client, token, last, token));
+      if (last !== undefined && isWanted(last))
+        showFirst(CatalogCache.restore(client, token, last));
       else setScreen({ kind: "Reaching", client, token, state: Reaching.first });
     }
     let since = { pins: edits.pins, watchlist: edits.watchlist };
@@ -302,7 +294,9 @@ export function useAccount(page: Page, notices: Notices) {
           tries: failed,
           signal,
           onListed: (servers) => {
-            if (!signal.aborted) showLast(servers);
+            if (signal.aborted) return;
+            change(token, (ready) => Ready.named(ready, servers));
+            client.ctx.access.tell(servers);
           },
           onHome: (ready) => {
             if (!signal.aborted) showHome(ready);
@@ -357,7 +351,10 @@ export function useAccount(page: Page, notices: Notices) {
             removed: edits.removed,
           });
           const { visited } = current.ready;
-          const servers = before === "Opened" ? current.ready.servers : ready.servers;
+          const servers =
+            before === "Opened"
+              ? current.ready.servers
+              : Ready.serversNow(current.ready, ready.servers);
           return {
             kind: "Ready",
             ready: { ...ready, catalog, visited, servers },

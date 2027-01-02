@@ -112,6 +112,8 @@ const CachedCatalog = S.Struct({
   /** Absent in snapshots saved before Home opened with them, as are the next two. */
   rooms: S.optionalKey(S.Array(Room)),
   channels: S.optionalKey(S.Array(KeptChannel)),
+  /** Every server of the account, when there are others than Home's. */
+  servers: S.optionalKey(S.Array(KeptServer)),
   /** What was begun on other servers. They get their tokens from plex.tv at each start. */
   begunElsewhere: S.optionalKey(
     S.Array(S.Struct({ server: KeptServer, items: S.Array(MediaItem) })),

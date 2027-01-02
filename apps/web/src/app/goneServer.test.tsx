@@ -200,6 +200,30 @@ test("whom a server is shared with gets the last Home as soon as plex.tv has ans
   expect(app.account?.screen).toMatchObject({ kind: "Ready", freshness: "Live" });
 });
 
+test("the last Home is the first thing drawn, also of a server with a token of its own", async () => {
+  servers.account.accessToken = () => "of-the-server";
+  await openHome();
+  await until(() => window.localStorage.getItem("mpx.catalog") !== null, "Home was not kept");
+  // plex.tv takes its time, and nobody else knows that token.
+  servers.plex.delayMs = 400;
+  const refused: (string | null)[] = [];
+  servers.haus.knows = (token) => {
+    if (token !== "of-the-server") refused.push(token);
+    return token === "of-the-server";
+  };
+  await reload("/");
+  expect(page()).toContain("Afterglow");
+  expect(document.querySelector("main [aria-busy=true]")).toBeNull();
+  const before = servers.haus.asked.length;
+  // A library that is pressed meanwhile opens, and has its titles once the server has a name.
+  await click(movies);
+  expect(window.location.pathname).toBe("/library");
+  await until(() => page().includes("Recently Added in Movies"), "the library stays empty");
+  expect(servers.haus.asked.length).toBeGreaterThan(before);
+  await until(() => app.account?.screen.kind === "Ready", "the app did not open");
+  expect(refused).toEqual([]);
+});
+
 test("signing out leaves no place behind, not even that of the film that closes with it", async () => {
   await openHome();
   await press("Play First Light");

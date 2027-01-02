@@ -1,5 +1,6 @@
 import { Result } from "effect";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { isAwaited } from "../client/access";
 import type { Session } from "../client/auth";
 import type { LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
@@ -81,6 +82,8 @@ export const ServerLibraries = {
       },
       track: (servers) => {
         for (const server of servers) {
+          // It is here again in a moment, with its token.
+          if (isAwaited(server)) continue;
           const known = tracked.get(server.machineIdentifier);
           if (known?.uri === server.uri && known.accessToken === server.accessToken) continue;
           tracked.set(server.machineIdentifier, server);

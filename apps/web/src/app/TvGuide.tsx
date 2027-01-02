@@ -20,6 +20,9 @@ import { Picture, useServerPicture } from "./serverImages";
 /** As tall in the column of channels as in the programs beside it. */
 const rowHeight = "h-22 lg:h-16";
 
+/** As many channels as a tall window shows. */
+const firstRows = 20;
+
 const minuteMs = 60_000;
 const guideAgeMs = 5 * minuteMs;
 /** The part of the hours on screen from which a program is a long one. */
@@ -72,12 +75,16 @@ export function TvGuide(props: {
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(guides);
   latest.current = guides;
+  const asked = useRef({ server, channels });
+  asked.current = { server, channels };
+  const channelIds = channels.map(({ id }) => id).join();
   /** Plex corrects its listings as it goes, so an open guide reads them again now and then. */
   const reread = Math.floor((now - startMs) / guideAgeMs);
 
   useEffect(() => {
     let cancelled = false;
-    void runResult(client.guide(server, channels, Guide.window(startMs))).then((result) => {
+    const { server: on, channels: of } = asked.current;
+    void runResult(client.guide(on, of, Guide.window(startMs))).then((result) => {
       if (cancelled) return;
       if (Result.isFailure(result))
         return setReading({ kind: "Failed", problem: Problem.of(result.failure) });
@@ -92,7 +99,8 @@ export function TvGuide(props: {
     return () => {
       cancelled = true;
     };
-  }, [client, server, channels, startMs, attempt, reread, store]);
+    // The same server and channels come again as the app opens, and are no reason to ask again.
+  }, [client, server.uri, channelIds, startMs, attempt, reread, store]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -223,9 +231,10 @@ function GuideGrid(props: {
                 </div>
               ))}
             </div>
-            {guides.map((guide) => (
+            {guides.map((guide, index) => (
               <Row
                 key={guide.channel.id}
+                isFirst={index < firstRows}
                 guide={guide}
                 now={now}
                 window={window}
@@ -312,6 +321,8 @@ function ChannelButton(props: { readonly channel: Channel; readonly onClick: () 
 
 function Row(props: {
   readonly guide: ChannelGuide;
+  /** Near the top, where the page opens, it is there from the first frame. */
+  readonly isFirst: boolean;
   readonly now: number;
   readonly window: GuideWindow;
   readonly loading: boolean;
@@ -320,7 +331,7 @@ function Row(props: {
   const { guide, now, window } = props;
   // A recorder can have hundreds of channels, each with a day of programs.
   const [row, near] = useNearViewport<HTMLDivElement>();
-  if (!near) return <div ref={row} className={cn("border-t", rowHeight)} />;
+  if (!near && !props.isFirst) return <div ref={row} className={cn("border-t", rowHeight)} />;
   if (props.loading)
     return (
       <Skelly name="tv-guide-row" loading visual="shimmer">

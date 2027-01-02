@@ -1,3 +1,5 @@
+import type { ServerAccess } from "./access";
+
 /**
  * Where a client talks to. Live and Emulator share every code path; only base URLs
  * and the plain-HTTP policy differ. Plain HTTP to a media server is only ever
@@ -93,4 +95,6 @@ export const ClientIdentity = {
 export type PlexContext = {
   readonly endpoints: Endpoints;
   readonly identity: ClientIdentity;
+  /** The tokens of servers that are shown before plex.tv has named them. */
+  readonly access?: ServerAccess | undefined;
 };

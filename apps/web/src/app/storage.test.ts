@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { awaitedToken } from "../client/access";
 import { Endpoints } from "../client/config";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
-import { awaitedToken, CatalogCache, type Ready, titleOn } from "./catalogCache";
+import { CatalogCache, Ready, titleOn } from "./catalogCache";
 import { PendingAuth } from "./pendingAuth";
 import { type CatalogSnapshot, SessionFingerprint, Storage } from "./storage";
 
@@ -214,7 +215,7 @@ describe("CatalogCache", () => {
     expect(memory.getItem("mpx.catalog")).not.toContain("cabins-own");
     const last = Storage.cachedCatalog(live, account);
     if (last === undefined) throw new Error("Nothing was kept.");
-    const { catalog } = CatalogCache.restore(now.client, token, last, token);
+    const { catalog } = CatalogCache.restore(now.client, token, last);
     expect(catalog.begunElsewhere).toEqual([
       { server: { ...cabin, accessToken: awaitedToken }, items: [movie] },
     ]);
@@ -274,17 +275,39 @@ describe("CatalogCache", () => {
     const last = CatalogCache.last(Endpoints.live(), token);
     expect(last).toEqual({ ...snapshot, access: "Server" });
     if (last === undefined) throw new Error("Nothing was kept.");
-    // plex.tv has another one for it by now.
-    const restored = CatalogCache.restore(fromPartial({}), token, last, "new-server-token");
-    expect(restored.catalog.server.accessToken).toBe("new-server-token");
-    expect(restored.session.token).toBe(token);
+    // It shows without one, and has the one that plex.tv gives by now.
+    const restored = CatalogCache.restore(fromPartial({}), token, last);
+    expect(restored.catalog.server.accessToken).toBe(awaitedToken);
+    const named = Ready.named(restored, [
+      { machineIdentifier: server.machineIdentifier, accessToken: "new-server-token" },
+    ]);
+    expect(named.catalog.server.accessToken).toBe("new-server-token");
+    expect(named.servers).toEqual([named.catalog.server]);
+    expect(named.session.token).toBe(token);
+  });
+
+  test("the account's other servers stand by from the start, and stay until all have answered", () => {
+    const now = ready(token);
+    const cabin = { ...server, name: "Cabin", machineIdentifier: "cabin", accessToken: "cabins" };
+    expect(CatalogCache.save({ ...now, servers: [...now.servers, cabin] })).toBe("Saved");
+    expect(memory.getItem("mpx.catalog")).not.toContain("cabins");
+    const last = Storage.cachedCatalog(live, account);
+    if (last === undefined) throw new Error("Nothing was kept.");
+    const restored = CatalogCache.restore(now.client, token, last);
+    const awaited = { ...cabin, accessToken: awaitedToken };
+    expect(restored.servers).toEqual([server, awaited]);
+    const named = Ready.named(restored, [{ machineIdentifier: "cabin", accessToken: "cabins" }]);
+    expect(named.servers).toEqual([server, cabin]);
+    // Only Home's has answered so far.
+    const moved = { ...server, uri: "http://127.0.0.1:9" };
+    expect(Ready.serversNow(named, [moved])).toEqual([moved, cabin]);
   });
 
   test("save then restore paints the same catalog, signed with the saved session", () => {
     CatalogCache.save(ready(token));
     expect(Storage.cachedCatalog(live, account)).toEqual(snapshot);
     const client = fromPartial<WebClient>({});
-    const restored = CatalogCache.restore(client, token, snapshot, token);
+    const restored = CatalogCache.restore(client, token, snapshot);
     expect(restored.catalog.server).toEqual(server);
     expect(restored.servers).toEqual([server]);
     expect(restored.session).toEqual({ user: snapshot.user, token });

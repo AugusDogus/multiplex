@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { makeServerAccess, withAccess, withAccessNow } from "./access";
 import { Auth, type Session } from "./auth";
 import { Browse, type BrowseFilter, type BrowseQuery } from "./browse";
 import { Cast } from "./cast";
@@ -32,7 +33,11 @@ import { Watchlist } from "./watchlist";
  * One browser's view of Plex: every call goes straight to plex.tv, the media server,
  * together.plex.tv or SyncPlay, as configured by `ctx.endpoints`. There is no Multiplex hop.
  */
-export function createWebClient(ctx: PlexContext) {
+export function createWebClient(given: PlexContext) {
+  const ctx = { ...given, access: given.access ?? makeServerAccess() };
+  /** For what puts the token of a server into more than one request, or into an address. */
+  const on = <A, E>(server: VerifiedServer, run: (server: VerifiedServer) => Effect.Effect<A, E>) =>
+    withAccess(ctx, server).pipe(Effect.flatMap(run));
   return {
     ctx,
     createPin: (options?: { readonly strong?: boolean }) => Auth.createPin(ctx, options),
@@ -131,15 +136,18 @@ export function createWebClient(ctx: PlexContext) {
     removeFromWatchlist: (session: Session, discoverKey: string) =>
       Watchlist.set(ctx, session.token, discoverKey, false),
     search: (server: VerifiedServer, query: string) => Library.search(ctx, server, query),
-    xml: (server: VerifiedServer, ratingKey: string) => Library.xml(ctx, server, ratingKey),
-    image: (server: VerifiedServer, href: string) => Library.image(ctx, server, href),
-    download: (server: VerifiedServer, item: MediaItem) => Library.download(ctx, server, item),
+    xml: (server: VerifiedServer, ratingKey: string) =>
+      on(server, (named) => Library.xml(ctx, named, ratingKey)),
+    image: (server: VerifiedServer, href: string) =>
+      on(server, (named) => Library.image(ctx, named, href)),
+    download: (server: VerifiedServer, item: MediaItem) =>
+      on(server, (named) => Library.download(ctx, named, item)),
     timeline: (server: VerifiedServer, report: TimelineReport) =>
       Library.timeline(ctx, server, report),
     timelineOnExit: (server: VerifiedServer, report: TimelineReport) =>
-      Library.timelineOnExit(ctx, server, report),
+      Library.timelineOnExit(ctx, withAccessNow(ctx, server), report),
     subtitles: (server: VerifiedServer, plan: Extract<SubtitlePlan, { readonly kind: "Client" }>) =>
-      Subtitles.load(ctx, server, plan),
+      on(server, (named) => Subtitles.load(ctx, named, plan)),
     home: {
       users: (session: Pick<Session, "token">) => Home.users(ctx, session.token),
       switchUser: (session: Pick<Session, "token">, user: HomeUser, pin?: string) =>
@@ -162,7 +170,7 @@ export function createWebClient(ctx: PlexContext) {
     channels: (server: VerifiedServer) => Library.channels(ctx, server),
     /** Tunes a channel; `id` opens one already tuned again under the name it has. */
     liveStream: (server: VerifiedServer, channel: Channel, options?: { readonly id?: string }) =>
-      Library.liveStream(ctx, server, channel, options),
+      on(server, (named) => Library.liveStream(ctx, named, channel, options)),
     plan: (
       server: VerifiedServer,
       item: MediaItem,
@@ -171,15 +179,17 @@ export function createWebClient(ctx: PlexContext) {
       /** Runs first when the server makes the stream, which reads the tracks it has selected. */
       beforeStream: ReturnType<typeof Library.selectStreams> | Effect.Effect<void> = Effect.void,
     ) =>
-      planPlayback(ctx, server, item, env, options).pipe(
-        Effect.tap((intent) => (intent.kind === "Hls" ? beforeStream : Effect.void)),
-        Effect.flatMap((intent) => Playback.decide(ctx, server, item, intent)),
+      on(server, (named) =>
+        planPlayback(ctx, named, item, env, options).pipe(
+          Effect.tap((intent) => (intent.kind === "Hls" ? beforeStream : Effect.void)),
+          Effect.flatMap((intent) => Playback.decide(ctx, named, item, intent)),
+        ),
       ),
     stopTranscode: (
       server: VerifiedServer,
       session: TranscodeSession,
       options: { readonly keepalive?: boolean } = {},
-    ) => Playback.stopTranscode(server, ctx.identity, session, options),
+    ) => Playback.stopTranscode(withAccessNow(ctx, server), ctx.identity, session, options),
     rooms: {
       create: (session: Session, input: RoomInput) => Together.create(ctx, session, input),
       list: (session: Session) => Together.list(ctx, session),

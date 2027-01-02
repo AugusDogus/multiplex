@@ -2,6 +2,7 @@
 import { Result } from "effect";
 import { useRef } from "react";
 import { flushSync } from "react-dom";
+import { isAwaited } from "../client/access";
 import type { VerifiedServer } from "../client/discovery";
 import type { MediaItem } from "../client/library";
 import { type Described, Problem } from "../client/problem";
@@ -154,10 +155,11 @@ export function useServerPages(
      * the pages know of it.
      */
     connected: async ({ machineIdentifier, name }: VerifiedServer) => {
-      const isNamed = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
+      const isNamed = (s: VerifiedServer) =>
+        s.machineIdentifier === machineIdentifier && !isAwaited(s);
       const turn = page.begin();
       page.setStatus(`Opening ${name}`);
-      await account.everyServer();
+      await Promise.race([client.ctx.access.of(machineIdentifier), account.everyServer()]);
       // The pages are drawn with it a moment later.
       for (let tries = 0; tries < 50 && account.current()?.servers.some(isNamed) !== true; tries++)
         await new Promise((done) => setTimeout(done, 10));

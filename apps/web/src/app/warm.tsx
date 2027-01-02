@@ -5,7 +5,6 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
-import { awaitedToken } from "./catalogCache";
 import { heroPictures, itemPosterThumb, posterSize } from "./itemPictures";
 import { makePageCache, type PageCache, type PageCaches } from "./pageCache";
 import { useImagesOf } from "./serverImages";
@@ -58,8 +57,6 @@ function warmer(
   const under = new Set<string>();
   const start = (key: string, load: () => Promise<void>) => {
     if (under.has(key) || under.size >= atOnce || savesData()) return;
-    // plex.tv has not named the server yet.
-    if (server.accessToken === awaitedToken) return;
     under.add(key);
     void load().finally(() => under.delete(key));
   };
@@ -90,7 +87,7 @@ function warmer(
       });
     },
     posters: (items) => {
-      let isOver = savesData() || server.accessToken === awaitedToken;
+      let isOver = savesData();
       const waiting = items.values();
       async function next(): Promise<void> {
         const { value: item, done } = waiting.next();
