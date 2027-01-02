@@ -449,6 +449,15 @@ function catalog(extra: Partial<Catalog> = {}): Catalog {
   };
 }
 
+const settingsAccount = {
+  session,
+  server,
+  servers: [server, { ...server, machineIdentifier: "cabin", name: "Cabin" }],
+  homeUsers: [],
+  onSwitchProfile: () => Promise.resolve(undefined),
+  onSwitchServer: noop,
+};
+
 const friends: readonly Friend[] = [
   { id: 2, title: "Sam", thumb: "https://plex.tv/users/2/avatar" },
   { id: 3, title: "Alex" },
@@ -722,42 +731,23 @@ const screens: readonly Screen[] = [
         client={client}
         servers={[server]}
         actions={actions}
+        text=""
+        onText={noop}
+        recent={{ list: ["sintel"], add: noop, remove: noop, clear: noop }}
         onSelect={noop}
         onClose={noop}
       />
     ),
-    controls: ["Go to Home", "Open Watchlist", "Appearance settings"],
+    controls: ["Recent", "sintel", "Go to Home", "Open Watchlist", "Appearance settings"],
   },
   {
     name: "settings",
-    element: (
-      <SettingsView
-        page="appearance"
-        onOpenPage={noop}
-        session={session}
-        server={server}
-        servers={[server]}
-        homeUsers={[]}
-        onSwitchServer={noop}
-        onSwitchProfile={() => Promise.resolve(undefined)}
-      />
-    ),
+    element: <SettingsView page="appearance" onOpenPage={noop} account={settingsAccount} />,
     controls: ["Appearance", "Color scheme", "System", "Light", "Dark", "Themes", "Add theme"],
   },
   {
     name: "settings-playback",
-    element: (
-      <SettingsView
-        page="playback"
-        onOpenPage={noop}
-        session={session}
-        server={server}
-        servers={[server]}
-        homeUsers={[]}
-        onSwitchServer={noop}
-        onSwitchProfile={async () => undefined}
-      />
-    ),
+    element: <SettingsView page="playback" onOpenPage={noop} account={settingsAccount} />,
     // Agreed for every app, in this order.
     controls: [
       "Quality at Home",
@@ -767,6 +757,11 @@ const screens: readonly Screen[] = [
       "Show Subtitles",
       "Auto Play",
     ],
+  },
+  {
+    name: "settings",
+    element: <SettingsView page="account" onOpenPage={noop} account={settingsAccount} />,
+    controls: ["Server", "Cabin", "Plex Pass", "Plex Account", "Plex Billing", "About Multiplex"],
   },
   {
     name: "people-invite",
@@ -854,26 +849,32 @@ const textOf = (html: string) =>
 test("the phone nav has exactly the contract's tabs", () => {
   const html = renderToStaticMarkup(
     <MobileNav
-      session={session}
-      server={server}
-      servers={[server]}
+      account={{
+        session,
+        server,
+        servers: [server],
+        homeUsers: [],
+        onSwitchProfile: () => Promise.resolve(undefined),
+        onSwitchServer: noop,
+        onSettings: noop,
+        onSignOut: noop,
+      }}
+      picker={{
+        current: Route.home,
+        pinning: null,
+        groups: [],
+        pins: [],
+        onOpenServerSection: noop,
+        onTogglePin: noop,
+        onOpenLiveTv: noop,
+        onRetryServer: noop,
+      }}
+      overlay={null}
+      onOverlay={noop}
       lastLibrary={undefined}
       onOpenLibrary={noop}
-      homeUsers={[]}
-      onSwitchProfile={() => Promise.resolve(undefined)}
-      current={Route.home}
-      pinning={null}
-      groups={[]}
-      pins={[]}
       onNavigate={noop}
       onSearch={noop}
-      onSettings={noop}
-      onSwitchServer={noop}
-      onSignOut={noop}
-      onOpenServerSection={noop}
-      onTogglePin={noop}
-      onOpenLiveTv={noop}
-      onRetryServer={noop}
     />,
   );
   // Each tab is an icon followed by its label; the avatar's initials are not a tab.

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Facts } from "../client/facts";
 import type { MediaItem } from "../client/library";
-import type { Route } from "./router";
+import { type Route, settingsPages } from "./router";
 
 const site = "Multiplex";
 
@@ -33,8 +33,10 @@ export const PageName = {
         return view.name;
       case "Rooms":
         return "Watch Together";
+      case "Search":
+        return PageName.search;
       case "Settings":
-        return view.page === "playback" ? "Playback settings" : "Appearance settings";
+        return `${settingsPages.find(({ page }) => page === view.page)?.title} settings`;
     }
   },
 } as const;

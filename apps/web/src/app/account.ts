@@ -81,6 +81,8 @@ export function useAccount(page: Page, notices: Notices) {
   const everyServer = useRef<Promise<readonly VerifiedServer[]>>(Promise.resolve([]));
   const latest = useRef<Ready | undefined>(undefined);
   latest.current = screen.kind === "Ready" ? screen.ready : undefined;
+  /** The server that the latest try opens, if one is asked for. */
+  const wanted = useRef<string>(undefined);
   const [edits] = useState<Edits>(() => ({ pins: 0, watchlist: 0, removed: new Set() }));
 
   // Before a page asks where the viewer was in a title.
@@ -143,6 +145,7 @@ export function useAccount(page: Page, notices: Notices) {
     const stage = page.latestStage();
     if (stage.kind === "Together") stage.joined.sync.close();
     page.abandon();
+    page.setOverlay(null);
     page.toHome();
   }
 
@@ -252,6 +255,7 @@ export function useAccount(page: Page, notices: Notices) {
         // What is on screen already is on the last server, so only a fresh start follows a link.
         const linked = over === "Fresh" ? Route.server(currentRoute()) : undefined;
         const preferred = linked ?? last;
+        wanted.current = preferred;
         return openAccount(client, token, {
           preferred,
           otherwise: last,
@@ -271,7 +275,14 @@ export function useAccount(page: Page, notices: Notices) {
           const home = latest.current?.catalog.server.machineIdentifier;
           if (home !== undefined) watch.doubt(home);
         } else if (over === "Cached" && cached !== undefined) watch.show(cached, state);
-        else setScreen((now) => (now.kind === "Reaching" ? { ...now, state } : now));
+        else {
+          // What was open over the skeleton does not come back after the card that takes its place.
+          if (state.slow || state.failure !== undefined) {
+            page.setOverlay(null);
+            page.closeModal();
+          }
+          setScreen((now) => (now.kind === "Reaching" ? { ...now, state } : now));
+        }
       },
       onRejected: reject,
       onOpened: (opened) => {
@@ -400,7 +411,8 @@ export function useAccount(page: Page, notices: Notices) {
     if (chosen !== undefined && chosen !== server.machineIdentifier) return;
     if (CatalogCache.save(ready) === "NotSignedIn") return;
     Storage.saveServer(server.machineIdentifier);
-    Storage.saveRemembered({ user: ready.session.user.title, server: server.name });
+    const { title, uuid } = ready.session.user;
+    Storage.saveRemembered({ user: title, server: server.name, uuid });
   }, [screen]);
 
   // Boot only, once: later screens never re-read the saved session.
@@ -471,6 +483,12 @@ export function useAccount(page: Page, notices: Notices) {
       notices.clear();
       setMissing(null);
       setScreen({ kind: "Connect", error: null });
+    },
+
+    /** The viewer went to another page before anything answered. It can be on another server. */
+    followAddress: (client: WebClient, token: string) => {
+      const now = Route.server(currentRoute()) ?? Storage.server();
+      if (now !== wanted.current) connect(client, token, "Fresh");
     },
 
     /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */

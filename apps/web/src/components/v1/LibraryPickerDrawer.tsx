@@ -1,8 +1,7 @@
 import { ArrowLeft, ChevronDown, Pin, PinOff, Radio, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
 import type { LibraryRow, ServerGroup } from "~/app/serverLibraries";
-import type { VerifiedServer } from "~/client/discovery";
 import { SidebarPins } from "~/client/pinnedSources";
 import { Button } from "~/components/ui/button";
 import {
@@ -256,34 +255,57 @@ function DrawerLibraryItem({
   );
 }
 
-export interface LibraryHeaderDropdownProps extends LibraryPickerProps {
-  readonly libraryTitle: string;
-  readonly server: VerifiedServer;
+export interface LibraryHeaderProps {
+  /** Unknown until the server has answered. */
+  readonly title: string | undefined;
+  readonly serverName: string | undefined;
+  readonly picker: LibraryPickerProps;
+  /** What is under way, such as opening a library on another server. */
+  readonly status?: string | null;
+  /** Its tabs, which stay when the rest of this scrolls away. */
+  readonly tabs: ReactNode;
 }
 
-export function LibraryHeaderDropdown({
-  libraryTitle,
-  server,
-  ...picker
-}: LibraryHeaderDropdownProps) {
+/** The top of a library on a phone. Its name opens the other libraries. */
+export function LibraryHeader({ title, serverName, picker, status, tabs }: LibraryHeaderProps) {
   const [open, setOpen] = useState(false);
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-label={`Switch library, currently ${libraryTitle} on ${server.name}`}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        className="text-foreground active:bg-accent/60 -mx-1.5 flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left"
-      >
-        <div className="flex min-w-0 flex-col leading-tight">
-          <span className="truncate text-base font-semibold tracking-tight">{libraryTitle}</span>
-          <span className="text-muted-foreground truncate text-xs">{server.name}</span>
+      <div className="shrink-0 px-4 pt-5 pb-1">
+        {title === undefined ? (
+          <div className="flex flex-col">
+            <Skeleton className="my-0.5 h-8 w-44" />
+            <Skeleton className="my-0.75 h-3.5 w-24" />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            aria-label={`Switch library, currently ${title} on ${serverName}`}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            className="focus-visible:ring-ring flex max-w-full min-w-0 flex-col rounded-md text-left outline-none focus-visible:ring-2"
+          >
+            <span className="flex max-w-full items-center gap-3">
+              <span className="truncate text-3xl leading-9 font-bold tracking-tight">{title}</span>
+              <span className="bg-muted flex size-7 shrink-0 items-center justify-center rounded-full">
+                {status ? (
+                  <Spinner className="size-4" aria-label={status} />
+                ) : (
+                  <ChevronDown aria-hidden="true" className="size-4" />
+                )}
+              </span>
+            </span>
+            <span className="text-muted-foreground max-w-full truncate text-sm">{serverName}</span>
+          </button>
+        )}
+      </div>
+      {tabs === undefined ? null : (
+        <div className="library-tabs surface-grain frost after:bg-border sticky top-0 z-30 shrink-0 bg-(--toolbar-background) after:absolute after:inset-x-0 after:bottom-0 after:h-px">
+          {tabs}
         </div>
-        <ChevronDown className="text-muted-foreground size-4 shrink-0" />
-      </button>
+      )}
 
       <LibraryPickerDrawer open={open} onOpenChange={setOpen} {...picker} />
     </>

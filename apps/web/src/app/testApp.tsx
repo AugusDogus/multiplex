@@ -3,11 +3,12 @@ import { afterAll, afterEach, beforeAll, beforeEach } from "bun:test";
 import { fromPartial } from "@total-typescript/shoehorn";
 import type { Root } from "react-dom/client";
 import { type Account, useAccount } from "./account";
-import { currentRoute } from "./addressBar";
+import { LoadingShell } from "./LoadingShell";
 import { type Page, usePage } from "./page";
 import { ReachPage } from "./Reach";
 import { KeptImages } from "./serverImages";
 import { SignedIn } from "./SignedIn";
+import { Storage } from "./storage";
 import { testPage } from "./testPage";
 import { testServers } from "./testServers";
 import { useNotice } from "./useNotice";
@@ -25,7 +26,16 @@ function App({ app }: { readonly app: Shown }) {
       <ReachPage
         state={screen.state}
         waiting={{}}
-        route={currentRoute()}
+        shell={
+          <LoadingShell
+            client={screen.client}
+            page={page}
+            user={Storage.remembered()}
+            serverName={Storage.remembered()?.server}
+            onMoved={() => account.followAddress(screen.client, screen.token)}
+            onSignOut={account.signOut}
+          />
+        }
         {...account.reachActions(screen.client, screen.token)}
         onSignOut={account.signOut}
       />

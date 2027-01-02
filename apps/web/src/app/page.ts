@@ -77,9 +77,12 @@ export type Modal =
       readonly server: VerifiedServer;
     };
 
+/** What is open over the phone's tabs. It stays open while the first page comes in. */
+export type NavOverlay = "libraries" | "you";
+
 export const home: View = { kind: "Home" };
 export const idle: Stage = { kind: "None" };
-export const closed: Modal = { kind: "None" };
+const closed: Modal = { kind: "None" };
 
 /** The view a route is drawn over: its own destination, else Home. */
 export function viewOf(route: Route | undefined): View {
@@ -135,6 +138,9 @@ export function usePage() {
   const [server, setServer] = useState(() => Route.server(currentRoute()));
   const [modal, setModal] = useState<Modal>(closed);
   const [status, setStatus] = useState<string | null>(null);
+  const [overlay, setOverlay] = useState<NavOverlay | null>(null);
+  const [searchText, setSearchText] = useState("");
+  const isSearchFocused = useRef(false);
   const latestStage = useRef(stage);
   latestStage.current = stage;
   const latestServer = useRef(server);
@@ -164,6 +170,14 @@ export function usePage() {
     latestStage: () => latestStage.current,
     /** The server right now, for the same. */
     latestServer: () => latestServer.current,
+    overlay,
+    setOverlay,
+    /** What is typed into Search, and whether the phone's page for it has the focus. */
+    search: { text: searchText, setText: setSearchText, isFocused: isSearchFocused },
+    openPalette: () => {
+      setSearchText("");
+      setModal({ kind: "Palette" });
+    },
     setView,
     setModal,
     closeModal: () => setModal(closed),
@@ -188,6 +202,14 @@ export function usePage() {
       cover(over);
       setView(home);
       setServer(undefined);
+    },
+    /** The address names another page, of which nothing is known yet. */
+    follow: (route: Route) => {
+      latestStage.current = openingOf(route);
+      latestServer.current = Route.server(route);
+      setStage(latestStage.current);
+      setView(viewOf(route));
+      setServer(latestServer.current);
     },
     /** Whatever was still opening must not land any more. */
     abandon: () => {

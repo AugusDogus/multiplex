@@ -12,7 +12,9 @@ describe("Route.parse", () => {
     expect(at("/settings")).toEqual({ kind: "Settings", page: "appearance" });
     expect(at("/settings/appearance")).toEqual({ kind: "Settings", page: "appearance" });
     expect(at("/settings/playback")).toEqual({ kind: "Settings", page: "playback" });
+    expect(at("/settings/account")).toEqual({ kind: "Settings", page: "account" });
     expect(at("/settings/other")).toBeUndefined();
+    expect(at("/search")).toEqual({ kind: "Search" });
     expect(at("/item/42")).toEqual({ kind: "Item", ratingKey: "42" });
     expect(at("/watch/42")).toEqual({ kind: "Watch", ratingKey: "42" });
     expect(at("/room/film-night_2")).toEqual({ kind: "Room", roomId: "film-night_2" });

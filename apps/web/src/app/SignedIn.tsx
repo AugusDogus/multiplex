@@ -19,7 +19,7 @@ import { Problem } from "../client/problem";
 import { SidebarInset, SidebarProvider } from "../components/ui/sidebar";
 import { AppHeader } from "../components/v1/AppHeader";
 import { AppSidebar } from "../components/v1/AppSidebar";
-import { LibraryHeaderDropdown } from "../components/v1/LibraryPickerDrawer";
+import { LibraryHeader } from "../components/v1/LibraryPickerDrawer";
 import { LibraryPivotTabs } from "../components/v1/LibraryPivotTabs";
 import { MobileNav } from "../components/v1/MobileNav";
 import { OfflineBanner } from "../components/v1/OfflineBanner";
@@ -36,6 +36,7 @@ import { Spinner } from "./Loading";
 import { useMusic } from "./music";
 import { MusicPlayer } from "./MusicPlayer";
 import { navigation } from "./navigation";
+import { useOpenSearch } from "./openSearch";
 import { home, idle, type Page, routeOf, type View } from "./page";
 import { usePageActions } from "./pageActions";
 import { hasEpisodes, nextEpisode, resumeEpisode } from "./nextEpisode";
@@ -53,14 +54,17 @@ import { usePins } from "./pins";
 import { playing } from "./playing";
 import { PlayingSongProvider, PosterActionsProvider } from "./posterActions";
 import { useProgress } from "./progress";
+import { useRecentSearches } from "./recentSearches";
 import { ReachBanner } from "./Reach";
 import { roomPages } from "./roomPages";
 import { HomeWithRooms, Rooms } from "./Rooms";
 import { useRoomSeats } from "./roomSeats";
 import { type Destination, Route } from "./router";
+import { useMediaQuery } from "../hooks/use-media-query";
 import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { ScrollAreaProvider, useScrollPlace } from "./scrollPlace";
+import { SearchPage } from "./SearchPage";
 import { ServerImages, useRenewImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
@@ -159,8 +163,11 @@ export function SignedIn(props: {
     { nav, items, music, player, rooms, servers: elsewhere },
     notices,
   );
-  useShortcuts(page);
+  const isPhone = useMediaQuery("max-md");
+  const openSearch = useOpenSearch(page, routeOf(view, stage), nav.open);
+  useShortcuts(page, openSearch);
   const paletteActions = usePaletteActions(page, nav);
+  const recent = useRecentSearches(session.user.uuid);
   const homeUsers = useHomeUsers(client, session);
   /** The open item in full, which names its library and parents for the breadcrumbs. */
   const [loaded, setLoaded] = useState<{ readonly on: string; readonly item: MediaItem }>();
@@ -399,7 +406,9 @@ export function SignedIn(props: {
 
   /** Resolves to why Plex refused the switch, if it did. */
   async function switchToProfile(user: HomeUser, pin?: string) {
+    page.setStatus("Switching profile");
     const result = await runResult(client.home.switchUser(session, user, pin));
+    page.setStatus(null);
     if (Result.isFailure(result))
       return result.failure instanceof HomePinRejected
         ? Problem.of(result.failure)
@@ -407,6 +416,28 @@ export function SignedIn(props: {
     account.openProfile(client, result.success);
     return undefined;
   }
+
+  const accountActions = {
+    session,
+    server: homeServer,
+    servers,
+    homeUsers,
+    onSwitchProfile: switchToProfile,
+    onSwitchServer: (id: string) => void elsewhere.moveHome(id),
+    onSignOut: account.signOut,
+  };
+  const tabs =
+    activeSectionKey !== undefined && libraryRoute !== undefined ? (
+      <LibraryPivotTabs
+        pivots={pivots}
+        active={LibraryTabs.pivot(libraryRoute, pivots)}
+        routeOf={(pivot) => ({ kind: "Section", sectionKey: activeSectionKey, pivot })}
+        onSelect={(route) => nav.go(route)}
+        {...(isPhone ? { look: "Line" } : {})}
+      />
+    ) : undefined;
+  /** Whether a library itself is on screen, and not something that is over it or in it. */
+  const isLibrary = stage.kind === "None" && (view.kind === "Library" || view.kind === "Section");
 
   return (
     <ServerImages client={client} server={catalog.server}>
@@ -420,49 +451,35 @@ export function SignedIn(props: {
                 {/* The player and a photo cover the page, which nobody can use until they close. */}
                 <SidebarProvider className="h-full min-h-0 overflow-hidden" inert={isCovered}>
                   <AppSidebar
-                    session={session}
-                    server={homeServer}
+                    {...accountActions}
                     current={current}
                     {...libraryPicker}
                     onNavigate={navigate}
                     onSettings={(to) => nav.open({ kind: "Settings", page: to })}
-                    onSignOut={account.signOut}
                   />
 
                   <SidebarInset
                     {...box}
                     className="h-svh w-0 max-w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-none md:h-[calc(100svh-1rem)]"
                   >
-                    <AppHeader
-                      breadcrumbs={crumbs}
-                      center={
-                        activeSectionKey !== undefined && libraryRoute !== undefined ? (
-                          <LibraryPivotTabs
-                            pivots={pivots}
-                            active={LibraryTabs.pivot(libraryRoute, pivots)}
-                            routeOf={(pivot) => ({
-                              kind: "Section",
-                              sectionKey: activeSectionKey,
-                              pivot,
-                            })}
-                            onSelect={(route) => nav.go(route)}
-                          />
-                        ) : undefined
-                      }
-                      mobile={
-                        activeLibraryTitle ? (
-                          <LibraryHeaderDropdown
-                            libraryTitle={activeLibraryTitle}
-                            server={catalog.server}
-                            current={current}
-                            {...libraryPicker}
-                          />
-                        ) : undefined
-                      }
-                      trailing={page.status ? <Spinner label={page.status} /> : undefined}
-                      onSearch={() => page.setModal({ kind: "Palette" })}
-                      onHome={() => navigate("Home")}
-                    />
+                    {isPhone && isLibrary && activeLibraryTitle !== undefined ? (
+                      <LibraryHeader
+                        title={activeLibraryTitle}
+                        serverName={catalog.server.name}
+                        picker={{ ...libraryPicker, current }}
+                        status={page.status}
+                        tabs={tabs}
+                      />
+                    ) : isPhone && view.kind === "Search" && stage.kind === "None" ? null : (
+                      <AppHeader
+                        breadcrumbs={crumbs}
+                        // Under a collection on a phone, its name and the way back are enough.
+                        center={isPhone ? undefined : tabs}
+                        trailing={page.status ? <Spinner label={page.status} /> : undefined}
+                        onSearch={openSearch}
+                        onHome={() => navigate("Home")}
+                      />
+                    )}
 
                     {standing.kind === "Gone" ? (
                       <ReachBanner
@@ -535,12 +552,18 @@ export function SignedIn(props: {
                         <SettingsView
                           page={view.page}
                           onOpenPage={(to) => nav.open({ kind: "Settings", page: to })}
-                          session={session}
-                          server={homeServer}
+                          account={accountActions}
+                        />
+                      ) : view.kind === "Search" ? (
+                        <SearchPage
+                          client={client}
                           servers={servers}
-                          homeUsers={homeUsers}
-                          onSwitchServer={(id) => void elsewhere.moveHome(id)}
-                          onSwitchProfile={switchToProfile}
+                          catalog={catalog}
+                          search={page.search}
+                          recent={recent}
+                          status={page.status}
+                          onSelect={elsewhere.openFound}
+                          onOpenCategory={nav.open}
                         />
                       ) : view.kind === "Library" || view.kind === "Section" ? (
                         <ScrollAreaProvider value={scrollArea}>
@@ -548,6 +571,7 @@ export function SignedIn(props: {
                             client={client}
                             catalog={catalog}
                             route={view}
+                            isPhone={isPhone}
                             onRoute={(route, mode) => nav.go(route, idle, mode)}
                             onSelect={items.open}
                             onPlay={play}
@@ -712,22 +736,19 @@ export function SignedIn(props: {
                   </SidebarInset>
 
                   <MobileNav
-                    session={session}
-                    server={homeServer}
-                    servers={servers}
-                    current={current}
-                    {...libraryPicker}
+                    account={{
+                      ...accountActions,
+                      onSettings: () => nav.open({ kind: "Settings", page: "appearance" }),
+                    }}
+                    picker={{ ...libraryPicker, current }}
+                    overlay={page.overlay}
+                    onOverlay={page.setOverlay}
                     lastLibrary={
                       lastLibrary && ServerGroups.has(groups, lastLibrary) ? lastLibrary : undefined
                     }
                     onOpenLibrary={(library) => elsewhere.openLibrary(library.server, library)}
-                    homeUsers={homeUsers}
-                    onSwitchProfile={switchToProfile}
                     onNavigate={navigate}
-                    onSearch={() => page.setModal({ kind: "Palette" })}
-                    onSettings={() => nav.open({ kind: "Settings", page: "appearance" })}
-                    onSwitchServer={(id) => void elsewhere.moveHome(id)}
-                    onSignOut={account.signOut}
+                    onSearch={openSearch}
                   />
                 </SidebarProvider>
 
@@ -759,6 +780,8 @@ export function SignedIn(props: {
                   ready={ready}
                   modal={modal}
                   actions={paletteActions}
+                  search={page.search}
+                  recent={recent}
                   onFound={elsewhere.openFound}
                   onStartRoom={rooms.start}
                   onAdded={(playlist, said, server) => {

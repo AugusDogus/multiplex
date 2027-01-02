@@ -377,7 +377,7 @@ export function RoomsView(props: {
       {rooms.kind === "Failed" ? (
         <LoadFailed what="your rooms" problem={rooms.problem} />
       ) : rooms.kind === "Loading" ? (
-        <ListSkelly name="multiplex-rooms" count={3} label="Loading Watch Together rooms" />
+        <ListSkelly name="multiplex-rooms" label="Loading Watch Together rooms" />
       ) : rooms.rooms.length === 0 ? (
         <div className="bg-card/60 flex flex-col items-center gap-3 rounded-2xl border p-10 text-center">
           <div className="bg-muted flex size-12 items-center justify-center rounded-full">

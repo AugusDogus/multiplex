@@ -9,6 +9,7 @@ import { LoadFailed } from "../components/ui/problem";
 import { type ItemActions, ListView, playlistShape } from "./LibraryView";
 import { useKept } from "./kept";
 import { ListHeader } from "./ListHeader";
+import { PlaylistSkelly } from "./pageSkeletons";
 import { usePageCache } from "./warm";
 
 export function PlaylistPage(
@@ -76,23 +77,25 @@ export function PlaylistPage(
         Back
       </Button>
       {problem === undefined ? (
-        // Songs, films and photos are listed each in their own way. Until it is known which they are,
-        // only its head is drawn.
-        <ListHeader
-          about={{
-            kind: "Playlist",
-            title: props.title,
-            cover: undefined,
-            shape: "square",
-            backdrop: undefined,
-            summary: undefined,
-            route: undefined,
-          }}
-          server={server}
-          heading="h1"
-          items={undefined}
-          onPlay={props.onPlay}
-        />
+        <>
+          <ListHeader
+            about={{
+              kind: "Playlist",
+              title: props.title,
+              cover: undefined,
+              shape: "square",
+              backdrop: undefined,
+              summary: undefined,
+              route: undefined,
+            }}
+            server={server}
+            heading="h1"
+            items={undefined}
+            onPlay={props.onPlay}
+          />
+          {/* Whether these are songs, films or photos is not known yet. */}
+          <PlaylistSkelly count={undefined} label={`Loading ${props.title}`} />
+        </>
       ) : (
         <LoadFailed what={props.title} problem={problem} onRetry={retry} />
       )}

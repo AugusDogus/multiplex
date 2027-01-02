@@ -9,7 +9,7 @@ import { Storage } from "./storage";
 import { useNotice } from "./useNotice";
 import { useAccount } from "./account";
 import { currentRoute } from "./addressBar";
-import { waitingFor } from "./firstScreen";
+import { makeClient, waitingFor } from "./firstScreen";
 import { usePage } from "./page";
 import { Linking } from "./Linking";
 import { LoadingShell } from "./LoadingShell";
@@ -39,18 +39,38 @@ export function App() {
 
   if (screen.kind === "Reaching") {
     const { client, token } = screen;
+    const remembered = Storage.remembered();
+    const waiting = waitingFor(remembered);
     return (
       <ReachPage
         state={screen.state}
-        waiting={waitingFor(Storage.remembered())}
-        route={currentRoute()}
+        waiting={waiting}
+        shell={
+          <LoadingShell
+            client={client}
+            page={page}
+            user={remembered}
+            serverName={waiting.server}
+            onMoved={() => account.followAddress(client, token)}
+            onSignOut={account.signOut}
+          />
+        }
         {...account.reachActions(client, token)}
         onSignOut={account.signOut}
       />
     );
   }
 
-  if (screen.kind === "Returning") return <LoadingShell route={currentRoute()} />;
+  if (screen.kind === "Returning")
+    return (
+      <LoadingShell
+        client={makeClient(Endpoints.live())}
+        page={page}
+        user={undefined}
+        serverName={undefined}
+        onSignOut={account.signOut}
+      />
+    );
 
   if (screen.kind === "Linking")
     return (

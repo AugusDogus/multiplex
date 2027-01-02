@@ -1,9 +1,9 @@
-import { Result } from "effect";
 import {
   ArrowDown,
   ArrowUp,
   Bookmark,
   Check,
+  Clock,
   Home,
   type LucideIcon,
   Monitor,
@@ -24,34 +24,14 @@ import { cn } from "../lib/utils";
 import { itemPosterThumb } from "./itemPictures";
 import { Spinner } from "./Loading";
 import { PersonFace } from "./PersonPage";
-import {
-  type Found,
-  type FoundGroup,
-  Palette,
-  type PaletteAction,
-  type PaletteRow,
-} from "./palette";
-import { runResult } from "./run";
-import { Problem } from "../client/problem";
+import { type Found, Palette, type PaletteAction, type PaletteRow, recentTitle } from "./palette";
+import type { Recent } from "./recentSearches";
+import { type Results, useFound } from "./useFound";
 import { ProblemText } from "../components/ui/problem";
 import { ServerImages, useServerImage } from "./serverImages";
 
-const debounceMs = 150;
-
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
 const paletteKeys: readonly string[] = mac ? ["⌘", "K"] : ["Ctrl", "K"];
-
-type Results =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Searching"; readonly query: string }
-  | { readonly kind: "Failed"; readonly query: string; readonly problem: Problem }
-  | {
-      readonly kind: "Found";
-      readonly query: string;
-      readonly groups: readonly FoundGroup[];
-      /** Servers that could not be searched, so missing results are not a mystery. */
-      readonly failed: readonly string[];
-    };
 
 function Keys(props: { readonly keys: readonly string[] }) {
   return (
@@ -149,12 +129,46 @@ const RowText = (props: { readonly title: string; readonly detail: string }) => 
   </div>
 );
 
+/** What was found: its picture, its name, what it is and where it is. */
+export function FoundBody({
+  client,
+  found,
+}: {
+  readonly client: WebClient;
+  readonly found: Found;
+}) {
+  return (
+    <ServerImages client={client} server={found.server}>
+      <div className="flex w-full min-w-0 items-center gap-3">
+        {"item" in found ? (
+          <>
+            <RowThumb thumb={itemPosterThumb(found.item)} />
+            <RowText title={found.item.title} detail={subtitle(found.item)} />
+          </>
+        ) : (
+          <>
+            <PersonFace
+              name={found.person.name}
+              picture={found.person.picture}
+              className="size-10 shrink-0 [&_[data-slot=avatar-fallback]]:text-xs"
+            />
+            <RowText title={found.person.name} detail={found.person.libraries.join(" · ")} />
+          </>
+        )}
+        <span className="text-muted-foreground max-w-32 truncate text-xs">{found.server.name}</span>
+      </div>
+    </ServerImages>
+  );
+}
+
 function Row(props: {
   readonly client: WebClient;
   readonly row: PaletteRow;
   readonly active: boolean;
   readonly onHover: () => void;
   readonly onRun: () => void;
+  /** Forgets a search. */
+  readonly onRemove: (words: string) => void;
 }) {
   const { row, active } = props;
   const Icon = row.kind === "Action" ? actionIcons[row.action.icon] : undefined;
@@ -178,36 +192,39 @@ function Row(props: {
             <Check className="text-icon-muted size-4 shrink-0" aria-label="In use" />
           ) : null}
         </>
+      ) : row.kind === "Recent" ? (
+        <>
+          <Clock className="text-icon-muted size-4 shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate font-medium">{row.words}</span>
+          <button
+            type="button"
+            aria-label={`Remove ${row.words}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onRemove(row.words);
+            }}
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring -mr-1 cursor-pointer rounded p-1 outline-none focus-visible:ring-2"
+          >
+            <X className="size-3.5" />
+          </button>
+        </>
       ) : (
-        <ServerImages client={props.client} server={row.found.server}>
-          <div className="flex w-full min-w-0 items-center gap-3">
-            {"item" in row.found ? (
-              <>
-                <RowThumb thumb={itemPosterThumb(row.found.item)} />
-                <RowText title={row.found.item.title} detail={subtitle(row.found.item)} />
-              </>
-            ) : (
-              <>
-                <PersonFace
-                  name={row.found.person.name}
-                  picture={row.found.person.picture}
-                  className="size-10 shrink-0 [&_[data-slot=avatar-fallback]]:text-xs"
-                />
-                <RowText
-                  title={row.found.person.name}
-                  detail={row.found.person.libraries.join(" · ")}
-                />
-              </>
-            )}
-            <span className="text-muted-foreground max-w-32 truncate text-xs">
-              {row.found.server.name}
-            </span>
-          </div>
-        </ServerImages>
+        <FoundBody client={props.client} found={row.found} />
       )}
     </li>
   );
 }
+
+export const ClearRecent = (props: { readonly onClear: () => void }) => (
+  <button
+    type="button"
+    aria-label="Clear recent searches"
+    onClick={props.onClear}
+    className="text-muted-foreground hover:text-foreground focus-visible:ring-ring relative cursor-pointer rounded-sm outline-none after:absolute after:-inset-3 focus-visible:ring-2"
+  >
+    Clear
+  </button>
+);
 
 /** How the search goes, in the middle where its results will stand. */
 export function SearchNews(props: {
@@ -248,62 +265,23 @@ export function SearchNews(props: {
 
 export function CommandPalette(props: {
   readonly client: WebClient;
-  /** Every connected server; all of them are searched. */
-  readonly servers: readonly VerifiedServer[];
+  /** Every connected server, all of which are searched, once they are known. */
+  readonly servers: readonly VerifiedServer[] | undefined;
   readonly actions: readonly PaletteAction[];
+  readonly text: string;
+  readonly onText: (text: string) => void;
+  readonly recent: Recent;
   readonly onSelect: (found: Found) => void;
   readonly onClose: () => void;
 }) {
-  const { client, servers } = props;
-  const [text, setText] = useState("");
-  const [results, setResults] = useState<Results>({ kind: "Idle" });
+  const { client, servers, text, onText: setText, recent } = props;
+  const results = useFound(client, servers, text);
   const [active, setActive] = useState(0);
   const listId = useId();
 
-  useEffect(() => {
-    const query = text.trim();
-    if (query.length === 0) {
-      setResults({ kind: "Idle" });
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      setResults({ kind: "Searching", query });
-      void Promise.all(
-        servers.map(async (server) => ({
-          server,
-          result: await runResult(client.search(server, query)),
-        })),
-      ).then((answers) => {
-        if (cancelled) return;
-        const found = answers.flatMap(({ server, result }) =>
-          Result.isSuccess(result) ? [{ server, ...result.success }] : [],
-        );
-        const failures = answers.flatMap(({ server, result }) =>
-          Result.isFailure(result) ? [{ name: server.name, why: Problem.of(result.failure) }] : [],
-        );
-        const [first] = failures;
-        setResults(
-          found.length === 0 && first !== undefined
-            ? { kind: "Failed", query, problem: first.why }
-            : {
-                kind: "Found",
-                query,
-                groups: Palette.merge(found),
-                failed: failures.map((failure) => failure.name),
-              },
-        );
-      });
-    }, debounceMs);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [client, servers, text]);
-
   const query = text.trim();
   const found = results.kind === "Found" && results.query === query ? results.groups : [];
-  const sections = Palette.sections(props.actions, query, found);
+  const sections = Palette.sections(props.actions, query, found, recent.list);
   const rows = sections.flatMap((s) => s.rows);
   const current = rows[Math.min(active, rows.length - 1)];
 
@@ -311,9 +289,16 @@ export function CommandPalette(props: {
     if (current) document.getElementById(current.id)?.scrollIntoView({ block: "nearest" });
   }, [current]);
 
+  function search(words: string) {
+    setText(words);
+    setActive(0);
+  }
+
   function run(row: PaletteRow) {
-    if (row.kind === "Action") row.action.run();
-    else props.onSelect(row.found);
+    if (row.kind === "Action") return row.action.run();
+    if (row.kind === "Recent") return search(row.words);
+    recent.add(query);
+    props.onSelect(row.found);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -322,9 +307,10 @@ export function CommandPalette(props: {
       setActive((i) =>
         Palette.move(Math.min(i, rows.length - 1), event.key === "ArrowDown" ? 1 : -1, rows.length),
       );
-    } else if (event.key === "Enter" && current) {
+    } else if (event.key === "Enter") {
       event.preventDefault();
-      run(current);
+      if (current) run(current);
+      else recent.add(query);
     }
   }
 
@@ -347,10 +333,7 @@ export function CommandPalette(props: {
           autoFocus
           spellCheck={false}
           autoComplete="off"
-          onChange={(e) => {
-            setText(e.target.value);
-            setActive(0);
-          }}
+          onChange={(e) => search(e.target.value)}
           onKeyDown={onKeyDown}
         />
         <span className="max-md:hidden">
@@ -386,9 +369,10 @@ export function CommandPalette(props: {
           >
             <li
               role="presentation"
-              className="text-muted-foreground px-3 py-1.5 text-xs font-medium"
+              className="text-muted-foreground flex justify-between px-3 py-1.5 text-xs font-medium"
             >
               {section.title}
+              {section.title === recentTitle ? <ClearRecent onClear={recent.clear} /> : null}
             </li>
             {section.rows.map((row) => (
               <Row
@@ -398,6 +382,7 @@ export function CommandPalette(props: {
                 active={row.id === current?.id}
                 onHover={() => setActive(position.get(row.id) ?? 0)}
                 onRun={() => run(row)}
+                onRemove={recent.remove}
               />
             ))}
           </ul>

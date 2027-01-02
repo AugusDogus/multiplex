@@ -10,6 +10,7 @@ import { WatchTogetherRow } from "../components/v1/WatchTogetherRow";
 import { type Catalog, Home, homeRows, ItemTile } from "./Home";
 import { InAppLink } from "./inAppLink";
 import { type LibraryRoute, LibraryTabs, LibraryView } from "./LibraryView";
+import { browsedLibraries } from "./SearchPage";
 import { begunOf } from "./testHome";
 
 const noop = () => {};
@@ -222,6 +223,16 @@ describe("Library", () => {
     });
     expect(LibraryTabs.pinned(data).map((l) => l.section.title)).toEqual(["Anime", "Movies"]);
     expect(LibraryTabs.of(data).map(LibraryTabs.label)).toEqual(["Anime", "Movies", "TV Shows"]);
+  });
+
+  test("Search browses the pinned film and show libraries, or all of them, and three at most", () => {
+    const music = titled("3", "music", "Music", "artist");
+    const more = titled("5", "movies", "Shorts", "movie");
+    const libraries = [films, tvShows, music, anime, more];
+    const named = (pinned: readonly PinnedSource[]) =>
+      browsedLibraries(catalog({ libraries, pinned })).map((l) => l.section.title);
+    expect(named([pinOf(music), pinOf(anime)])).toEqual(["Anime"]);
+    expect(named([pinOf(music)])).toEqual(["Movies", "Shorts", "TV Shows"]);
   });
 
   test("pinning and unpinning a library updates the sidebar at once", () => {

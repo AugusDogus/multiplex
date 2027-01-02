@@ -1,6 +1,5 @@
 import { ChevronRight } from "lucide-react";
 import { memo, type MouseEvent, type ReactNode, useState } from "react";
-import { Skelly } from "use-skelly/react";
 import type { HomeHub, LibraryPivots } from "../client/browse";
 import type { VerifiedServer } from "../client/discovery";
 import { type Channel, Library, type MediaKind, type MediaItem } from "../client/library";
@@ -175,7 +174,6 @@ export interface HomeProps {
   readonly onWatchTogether: (item: MediaItem) => void;
   readonly onOpenHub: (hub: HubPage) => void;
   readonly onOpenWatchlist: () => void;
-  readonly loading?: boolean;
 }
 
 const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 14 }, (_, index) => ({
@@ -185,10 +183,6 @@ const PLACEHOLDER_ITEMS: readonly MediaItem[] = Array.from({ length: 14 }, (_, i
   title: ["A Placeholder", "Placeholder", "A Longer Placeholder"][index % 3] ?? "",
   year: 2025,
 }));
-
-const placeholderHubs: readonly HomeHub[] = ["Recently Added Movies", "Recently Added TV"].map(
-  (title) => ({ id: title, title, items: PLACEHOLDER_ITEMS }),
-);
 
 /**
  * The rows Home shows: the server's own, else (servers without `/hubs`) what each movie and show
@@ -291,80 +285,70 @@ export function BegunRow(props: {
   );
 }
 
+/** Around Home's rows, and around the skeleton of them. */
+export const homeClass = "flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8";
+
 export function Home(props: HomeProps) {
-  const { catalog, loading = false } = props;
-  const hubs = loading ? placeholderHubs : homeRows(catalog);
+  const { catalog } = props;
+  const hubs = homeRows(catalog);
   const watchlist = props.watchlist.kind === "Known" ? props.watchlist.entries : [];
   const empty = props.begun === null && hubs.length === 0;
 
   return (
-    // Unnamed, or it would measure every element on Home each time it opens, to draw this skeleton
-    // from. The placeholder cards are already its shape.
-    <Skelly loading={loading} visual="shimmer">
-      <div className="flex min-w-0 flex-1 flex-col gap-8 py-4 pb-24 md:gap-10 md:pb-8">
-        {loading ? null : props.rooms}
+    <div className={homeClass}>
+      {props.rooms}
+      {props.begun}
 
-        {loading ? (
-          <MediaCarousel header={<RowTitle>Continue Watching</RowTitle>}>
-            {PLACEHOLDER_ITEMS.map(placeholderCard)}
-          </MediaCarousel>
-        ) : (
-          props.begun
-        )}
+      {watchlist.length > 0 ? (
+        <MediaCarousel
+          header={
+            <RowLink route={{ kind: "Watchlist" }} onOpen={props.onOpenWatchlist}>
+              Watchlist
+            </RowLink>
+          }
+        >
+          {watchlist.map((entry, index) => (
+            <WatchlistTile
+              key={entry.ratingKey}
+              entry={entry}
+              priority={index < 6}
+              onSelect={props.onSelectWatchlist}
+            />
+          ))}
+        </MediaCarousel>
+      ) : null}
 
-        {!loading && watchlist.length > 0 ? (
-          <MediaCarousel
-            header={
-              <RowLink route={{ kind: "Watchlist" }} onOpen={props.onOpenWatchlist}>
-                Watchlist
-              </RowLink>
-            }
-          >
-            {watchlist.map((entry, index) => (
-              <WatchlistTile
-                key={entry.ratingKey}
-                entry={entry}
-                priority={index < 6}
-                onSelect={props.onSelectWatchlist}
-              />
-            ))}
-          </MediaCarousel>
-        ) : null}
+      {hubs.map((hub) => (
+        <MediaCarousel
+          key={hub.id}
+          header={
+            hub.key === undefined ? (
+              <RowTitle>{hub.title}</RowTitle>
+            ) : (
+              <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={props.onOpenHub} />
+            )
+          }
+        >
+          {hub.items.map((item, index) => (
+            <ItemTile
+              key={item.ratingKey}
+              item={item}
+              priority={index < 6}
+              onSelect={props.onSelect}
+              onPlay={props.onPlay}
+              onWatchTogether={props.onWatchTogether}
+            />
+          ))}
+        </MediaCarousel>
+      ))}
 
-        {hubs.map((hub) => (
-          <MediaCarousel
-            key={hub.id}
-            header={
-              loading || hub.key === undefined ? (
-                <RowTitle>{hub.title}</RowTitle>
-              ) : (
-                <HubLink hub={{ key: hub.key, title: hub.title }} onOpen={props.onOpenHub} />
-              )
-            }
-          >
-            {loading
-              ? hub.items.map(placeholderCard)
-              : hub.items.map((item, index) => (
-                  <ItemTile
-                    key={item.ratingKey}
-                    item={item}
-                    priority={index < 6}
-                    onSelect={props.onSelect}
-                    onPlay={props.onPlay}
-                    onWatchTogether={props.onWatchTogether}
-                  />
-                ))}
-          </MediaCarousel>
-        ))}
-
-        {!loading && empty ? (
-          <p className="text-muted-foreground px-4 text-sm md:px-8">
-            {catalog.server.name} has nothing to show on Home yet. Add movies or shows to it in Plex
-            and they appear here.
-          </p>
-        ) : null}
-      </div>
-    </Skelly>
+      {empty ? (
+        <p className="text-muted-foreground px-4 text-sm md:px-8">
+          {catalog.server.name} has nothing to show on Home yet. Add movies or shows to it in Plex
+          and they appear here.
+        </p>
+      ) : null}
+    </div>
   );
 }
 

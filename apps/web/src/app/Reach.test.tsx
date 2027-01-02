@@ -20,34 +20,20 @@ const failed = (why: Unreached["why"], waitMs?: number): Reaching<Unreached> => 
   failure: { why, server: { machineIdentifier: "haus", name: "Haus" }, servers },
   next: waitMs === undefined ? { kind: "Trying" } : { kind: "Waiting", atMs: Date.now() + waitMs },
 });
-const page = (
-  state: Reaching<Unreached>,
-  who: typeof waiting | object = waiting,
-  route?: Parameters<typeof ReachPage>[0]["route"],
-) =>
+const page = (state: Reaching<Unreached>) =>
   renderToStaticMarkup(
-    <ReachPage state={state} waiting={who} route={route} {...actions} onSignOut={() => {}} />,
+    <ReachPage
+      state={state}
+      waiting={waiting}
+      shell={<p>The app</p>}
+      {...actions}
+      onSignOut={() => {}}
+    />,
   );
 
-/** Before anything has answered, on the address of `route`. */
-const first = (route?: Parameters<typeof ReachPage>[0]["route"]) =>
-  page({ slow: false, next: { kind: "Trying" } }, waiting, route);
-
 describe("the page of a server that does not answer", () => {
-  test("at first the page shows as a skeleton, with the server it opens and nothing over it", () => {
-    const shown = first();
-    expect(shown).toContain("Haus");
-    expect(shown).toContain("Loading your libraries");
-    expect(shown).not.toContain("Connecting");
-    expect(shown).not.toContain("Try Again");
-  });
-
-  test("the skeleton is of the page that the address names", () => {
-    expect(first()).toContain("Continue Watching");
-    const film = first({ kind: "Item", ratingKey: "101" });
-    expect(film).toContain("Loading this title");
-    expect(film).not.toContain("Continue Watching");
-    expect(first({ kind: "Section", sectionKey: "1" })).not.toContain("Continue Watching");
+  test("at first there is only the app itself", () => {
+    expect(page({ slow: false, next: { kind: "Trying" } })).toBe("<p>The app</p>");
   });
 
   test("after six seconds it says so, and goes on trying", () => {

@@ -1,20 +1,13 @@
 import { Result } from "effect";
-import { Check, Lock } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { Check } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { Session } from "../client/auth";
-import {
-  Avatar as PlexAvatar,
-  type Friend,
-  Friends,
-  Home as HomeProfile,
-  type HomeUser,
-} from "../client/home";
+import { type Friend, Friends } from "../client/home";
 import type { WebClient } from "../client/index";
 import type { MediaItem } from "../client/library";
 import { Avatar, AvatarFallback, AvatarImage } from "../components/ui/avatar";
 import { Button } from "../components/ui/button";
 import { DialogFooter, DialogPanel } from "../components/ui/dialog";
-import { Input } from "../components/ui/input";
 import { cn } from "../lib/utils";
 import { ListSkelly } from "./Loading";
 import { Problem } from "../client/problem";
@@ -179,42 +172,6 @@ function usePicked() {
 
 const friendsLabel = (count: number) => `${count} ${count === 1 ? "friend" : "friends"}`;
 
-function PersonChip(props: {
-  readonly name: string;
-  readonly avatar: string | undefined;
-  readonly pressed?: boolean;
-  readonly disabled?: boolean;
-  readonly detail?: string | undefined;
-  readonly onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      {...(props.pressed === undefined ? {} : { "aria-pressed": props.pressed })}
-      disabled={props.disabled === true}
-      onClick={props.onClick}
-      className={cn(
-        "focus-visible:ring-ring inline-flex cursor-pointer items-center gap-2 rounded-full border py-1.5 pr-3 pl-1.5 text-sm transition-colors outline-none focus-visible:ring-2",
-        // The one in use cannot be pressed either, but it is not unavailable.
-        props.pressed !== true && "disabled:opacity-60",
-        props.pressed
-          ? "border-primary bg-primary text-primary-foreground"
-          : "border-border bg-secondary/60 text-foreground hover:bg-accent",
-      )}
-    >
-      <Avatar className="size-6">
-        {props.avatar ? <AvatarImage src={props.avatar} alt={props.name} /> : null}
-        <AvatarFallback className="text-foreground text-xs">
-          {props.name.slice(0, 1).toUpperCase()}
-        </AvatarFallback>
-      </Avatar>
-      <span className="font-medium">{props.name}</span>
-      {props.detail ? <span className="text-xs opacity-75">{props.detail}</span> : null}
-      {props.pressed ? <Check className="size-3.5" /> : null}
-    </button>
-  );
-}
-
 type InviteActions = {
   readonly item: MediaItem;
   readonly onStart: (users: readonly number[]) => Promise<void>;
@@ -375,99 +332,5 @@ export function InviteFriendsForm(
         </Button>
       </div>
     </section>
-  );
-}
-
-const bringIntoView = (element: HTMLElement | null) => element?.scrollIntoView({ block: "center" });
-
-type Switching =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Prompt"; readonly user: HomeUser; readonly error: Problem | null }
-  | { readonly kind: "Switching"; readonly user: HomeUser };
-
-/** Every profile of the Plex Home, from which one is watching now. Nothing outside a Home. */
-export function Profiles(props: {
-  readonly users: readonly HomeUser[];
-  readonly currentId: number;
-  /** Resolves to why the switch was refused, if it was. */
-  readonly onSwitch: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
-}) {
-  const [state, setState] = useState<Switching>({ kind: "Idle" });
-  const [pin, setPin] = useState("");
-
-  async function doSwitch(user: HomeUser, enteredPin?: string) {
-    setState({ kind: "Switching", user });
-    const error = await props.onSwitch(user, enteredPin);
-    setState(error === undefined ? { kind: "Idle" } : { kind: "Prompt", user, error });
-  }
-
-  function submitPin(event: FormEvent) {
-    event.preventDefault();
-    if (state.kind !== "Prompt") return;
-    void doSwitch(state.user, state.user.protected ? pin : undefined);
-  }
-
-  if (props.users.length <= 1) return null;
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-2">
-        {props.users.map((user) => {
-          const current = user.id === props.currentId;
-          return (
-            <PersonChip
-              key={user.id}
-              name={HomeProfile.label(user)}
-              avatar={PlexAvatar.httpsOnly(user.thumb)}
-              pressed={current}
-              disabled={current || state.kind === "Switching"}
-              detail={user.protected ? "PIN" : undefined}
-              onClick={() => {
-                if (user.protected) {
-                  setPin("");
-                  setState({ kind: "Prompt", user, error: null });
-                } else {
-                  void doSwitch(user);
-                }
-              }}
-            />
-          );
-        })}
-      </div>
-
-      {state.kind === "Prompt" ? (
-        <form
-          // It opens at the end of a page that may be longer than the window.
-          ref={bringIntoView}
-          onSubmit={submitPin}
-          className="bg-card/60 flex flex-wrap items-center gap-2 rounded-xl border p-3"
-        >
-          <Lock className="text-muted-foreground size-4" />
-          <span className="text-sm font-medium">{HomeProfile.label(state.user)} PIN</span>
-          <Input
-            type="password"
-            inputMode="numeric"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            placeholder="4-digit PIN"
-            autoFocus
-            className="w-36"
-            required
-          />
-          <Button type="submit" size="sm">
-            Switch
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => setState({ kind: "Idle" })}
-          >
-            Cancel
-          </Button>
-          {state.error ? <ProblemText problem={state.error} className="w-full" /> : null}
-        </form>
-      ) : null}
-    </div>
   );
 }

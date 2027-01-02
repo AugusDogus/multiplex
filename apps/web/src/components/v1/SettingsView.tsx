@@ -1,11 +1,8 @@
-import { Check, Plus, Server } from "lucide-react";
+import { Check, ExternalLink, Plus, Server } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { InAppLink } from "~/app/inAppLink";
-import { Profiles } from "~/app/People";
+import { ProfileRows } from "~/app/Profiles";
 import { Route, type SettingsPage, settingsPages } from "~/app/router";
-import type { Session } from "~/client/auth";
-import type { VerifiedServer } from "~/client/discovery";
-import type { HomeUser } from "~/client/home";
 import { AddThemeDialog } from "~/components/settings/AddThemeDialog";
 import { PlaybackSettings } from "~/components/settings/PlaybackSettings";
 import { AppearanceModes, ThemeLibrary } from "~/components/settings/ThemeLibrary";
@@ -22,18 +19,14 @@ import { ThemePreferences } from "~/lib/themes/theme-preferences";
 import { ThemeStore, useThemePreferences } from "~/lib/themes/theme-store";
 import { type ResolvedTheme, useTheme } from "~/lib/themes/use-theme";
 import type { VsCodeTheme } from "~/lib/themes/vscode-theme";
-import type { Problem } from "~/client/problem";
 import { cn } from "~/lib/utils";
+import { Account, type AccountLink } from "./account";
+import type { AccountActions } from "./AccountDrawer";
 
 export interface SettingsViewProps {
   readonly page: SettingsPage;
   readonly onOpenPage: (page: SettingsPage) => void;
-  readonly session: Session;
-  readonly server: VerifiedServer;
-  readonly servers: readonly VerifiedServer[];
-  readonly homeUsers: readonly HomeUser[];
-  readonly onSwitchServer: (machineIdentifier: string) => void;
-  readonly onSwitchProfile: (user: HomeUser, pin?: string) => Promise<Problem | undefined>;
+  readonly account: Omit<AccountActions, "userName" | "onSignOut">;
 }
 
 type OpenDialog =
@@ -42,7 +35,7 @@ type OpenDialog =
   | { readonly kind: "Reset" }
   | { readonly kind: "Remove"; readonly theme: VsCodeTheme };
 
-/** Appearance or Playback. Wide windows list them in the sidebar, phones above the page. */
+/** One page of Settings. Wide windows list them in the sidebar, phones above the page. */
 export function SettingsView(props: SettingsViewProps) {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 pb-24 md:px-8 lg:py-8">
@@ -59,13 +52,107 @@ export function SettingsView(props: SettingsViewProps) {
           </a>
         ))}
       </nav>
-      {props.page === "playback" ? <PlaybackSettings /> : <Appearance {...props} />}
+      {props.page === "playback" ? (
+        <PlaybackSettings />
+      ) : props.page === "account" ? (
+        <AccountSettings {...props.account} />
+      ) : (
+        <Appearance />
+      )}
     </div>
   );
 }
 
-/** Colors, then which Plex Home profile and server this browser uses. */
-function Appearance(props: SettingsViewProps) {
+/** Who is watching and from which server, then what Plex keeps of the account on its own pages. */
+function AccountSettings(props: SettingsViewProps["account"]) {
+  const { session, server, servers, homeUsers } = props;
+  const email = session?.user.email;
+  return (
+    <>
+      <h1 className="text-2xl font-semibold">Account</h1>
+      {homeUsers.length > 1 ? (
+        <Group title="Profile">
+          <ul className="grid gap-2 sm:grid-cols-2">
+            <ProfileRows
+              users={homeUsers}
+              currentId={session?.user.id}
+              className={choiceClass}
+              onSwitch={props.onSwitchProfile}
+            />
+          </ul>
+        </Group>
+      ) : null}
+      {servers.length > 1 ? (
+        <Group title="Server">
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {servers.map((entry) => {
+              const isCurrent = entry.machineIdentifier === server?.machineIdentifier;
+              return (
+                <li key={entry.machineIdentifier}>
+                  <button
+                    type="button"
+                    aria-current={isCurrent ? "true" : undefined}
+                    onClick={() => props.onSwitchServer(entry.machineIdentifier)}
+                    className={choiceClass}
+                  >
+                    <Server className="text-muted-foreground size-4 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                    {isCurrent ? <Check className="size-4 shrink-0" /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </Group>
+      ) : null}
+      <Group title="Plex">
+        <div className={cardClass}>
+          {email ? (
+            <div className={cn(cardRow, "justify-between")}>
+              <span className="font-medium">E-mail</span>
+              <span className="text-muted-foreground min-w-0 truncate">{email}</span>
+            </div>
+          ) : null}
+          {Account.links(session?.user).map((link) => (
+            <LinkRow key={link.href} {...link} />
+          ))}
+        </div>
+      </Group>
+      <Group title="Multiplex">
+        <div className={cardClass}>
+          <LinkRow label="About Multiplex" href="/about" />
+        </div>
+      </Group>
+    </>
+  );
+}
+
+const choiceClass =
+  "bg-card/60 hover:bg-accent/20 focus-visible:ring-ring border-border/70 aria-[current=true]:border-ring flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-[14px] border px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 aria-[current=true]:font-medium";
+const cardClass =
+  "bg-card/60 border-border/70 divide-border/70 divide-y overflow-hidden rounded-[14px] border text-base sm:text-sm";
+const cardRow = "flex min-h-14 items-center gap-3 px-4 py-2.5";
+
+/** A page outside the app, which opens beside it. */
+function LinkRow({ label, href }: AccountLink) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={cn(
+        cardRow,
+        "hover:bg-accent/40 focus-visible:ring-ring font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset",
+      )}
+    >
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <ExternalLink aria-hidden="true" className="text-muted-foreground size-4 shrink-0" />
+    </a>
+  );
+}
+
+/** Colors, for this browser. */
+function Appearance() {
   const { theme, setTheme } = useTheme();
   const snapshot = useThemePreferences();
   const [dialog, setDialog] = useState<OpenDialog>({ kind: "None" });
@@ -131,43 +218,6 @@ function Appearance(props: SettingsViewProps) {
             Reset saved themes
           </Button>
         </div>
-      ) : null}
-
-      {props.homeUsers.length > 1 ? (
-        <Group title="Profile">
-          <Profiles
-            users={props.homeUsers}
-            currentId={props.session.user.id}
-            onSwitch={props.onSwitchProfile}
-          />
-        </Group>
-      ) : null}
-
-      {props.servers.length > 1 ? (
-        <Group title="Server">
-          <ul className="grid gap-2 sm:grid-cols-2">
-            {props.servers.map((entry) => {
-              const active = entry.machineIdentifier === props.server.machineIdentifier;
-              return (
-                <li key={entry.machineIdentifier}>
-                  <button
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => props.onSwitchServer(entry.machineIdentifier)}
-                    className={cn(
-                      "bg-card/60 hover:bg-accent/20 focus-visible:ring-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[14px] border px-3 py-2.5 text-left text-sm outline-none focus-visible:ring-2",
-                      active ? "border-ring font-medium" : "border-border/70",
-                    )}
-                  >
-                    <Server className="text-muted-foreground size-4 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                    {active ? <Check className="size-4 shrink-0" /> : null}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </Group>
       ) : null}
 
       {dialog.kind === "Add" ? <AddThemeDialog onClose={close} /> : null}

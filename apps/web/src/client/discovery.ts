@@ -44,6 +44,8 @@ export type VerifiedServer = {
   readonly accessToken: string;
   readonly local: boolean;
   readonly relay: boolean;
+  /** Whether it is the account's own. Nobody knows of one that was saved. */
+  readonly owned?: boolean;
 };
 
 /** What plex.tv alone says of a server. */
@@ -236,6 +238,7 @@ export const Discovery = {
                 accessToken: resource.accessToken ?? token,
                 local: connection.local === true,
                 relay: connection.relay === true,
+                owned: resource.owned === true,
               },
             };
           }),
