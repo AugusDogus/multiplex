@@ -335,6 +335,49 @@ fn back_to_a_long_library_leads_to_the_same_tile() -> TestResult {
 }
 
 #[test]
+fn posters_are_asked_for_before_they_are_scrolled_to() -> TestResult {
+    let (mut rt, commands, updates) = grid()?;
+    let names: Vec<_> = (0..400).map(|i| i.to_string()).collect();
+    let mut items = films(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    for item in &mut items {
+        item.thumb = Some(format!("/{}", item.rating_key));
+    }
+    let page = Titles {
+        start: 0,
+        sent: items.len(),
+        total: items.len(),
+        items,
+    };
+    let request = rt.state.library.grid_request();
+    deliver(&mut rt, &updates, Update::Grid(request, Ok(page)))?;
+    let furthest = |rt: &mut rune::Runtime<DesktopState>, down: f32| {
+        run(rt);
+        rt.update(|_, tx| tx.scroll_to_instant(crate::state::spot::PAGE, 0.0, down));
+        run(rt);
+        rt.update(|state, _| {
+            state.poll_live();
+        });
+        let asked = commands.try_iter().filter_map(|command| match command {
+            Command::Art(_, wanted) => Some(wanted),
+            _ => None,
+        });
+        asked
+            .flatten()
+            .filter_map(|art| art.key.parse::<usize>().ok())
+            .max()
+    };
+    let (row, across) = (rt.state.grid_pitch.get(), rt.state.grid_columns.get());
+    let window = rt.state.window_height.get();
+    for down in [0.0, 2000.0] {
+        let last = furthest(&mut rt, down).ok_or("nothing asked for")?;
+        let seen = ((down + window) / row).ceil() as usize * across;
+        assert!(last >= seen + 2 * across, "{down}: {last} of {seen}");
+        assert!(last < 200, "{last}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_new_order_waits_a_moment_for_its_pictures() -> TestResult {
     use std::time::{Duration, Instant};
     let (mut rt, _commands, updates) = grid()?;

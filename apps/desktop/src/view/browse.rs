@@ -807,6 +807,8 @@ pub(super) fn poster_grid(
 ) -> El {
     let (across, w) = columns(width);
     s.grid_columns.set(across);
+    let tile_h = poster_h(kind, w) + words_h();
+    s.grid_pitch.set(tile_h + ROW_GAP);
     let palette = p();
     col()
         .key("poster-grid")
@@ -818,7 +820,7 @@ pub(super) fn poster_grid(
         .virtual_grid_cols(across)
         .virtual_grid(
             count,
-            (w, poster_h(kind, w) + words_h()),
+            (w, tile_h),
             |_: &DesktopState, i| format!("cell-{i}").into(),
             // Rows are built after the page, once its palette is no longer set.
             move |s: &DesktopState, i| // The grid names each cell, so the tile inside keeps its own key.

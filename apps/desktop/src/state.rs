@@ -403,6 +403,8 @@ pub struct DesktopState {
     pub(crate) rail_ends: HashMap<String, RailEnds>,
     /// Tiles across the grid on screen, for moving through it by key.
     pub(crate) grid_columns: Cell<usize>,
+    /// From the top of one row of that grid to the next.
+    pub(crate) grid_pitch: Cell<f32>,
     pub screen: Screen,
     pub settings_page: SettingsPage,
     pub sidebar_collapsed: bool,
@@ -512,6 +514,7 @@ impl DesktopState {
             library_pivot: LibraryPivot::default(),
             rail_ends: HashMap::new(),
             grid_columns: Cell::new(1),
+            grid_pitch: Cell::new(0.0),
             screen: Screen::Home,
             sidebar_collapsed: false,
             settings_page: SettingsPage::default(),

@@ -48,6 +48,7 @@ Nothing has been released yet. This is Multiplex 2, written new after version 1,
 - Desktop: the first start shows Home without waiting for Live TV.
 - Desktop: your watchlist and Live TV are entries in the sidebar. The watchlist and "Recent Playlists" are no longer rows on Home.
 - Desktop: Play, Shuffle and Watch Together can be pressed at once. They wait after the press if they have to.
+- Desktop: posters in a library are fetched before you scroll to them.
 - Desktop: another order or filter keeps the titles and their number until the new ones are there.
 - Desktop: Back leads to exactly where you were on Home, in a library or on a page.
 - Desktop: the menu of an episode leads to its show and its season.
