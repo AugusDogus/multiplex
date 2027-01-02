@@ -8,19 +8,26 @@ import SwiftUI
 enum CardLayout {
     static func isCompact(_ sizeClass: UserInterfaceSizeClass?) -> Bool { sizeClass == .compact }
 
-    /// Grid of cards shaped like `shape`: fixed columns on a phone, as many as fit elsewhere.
-    static func grid(for shape: MultiplexTile.Shape, theme: MultiplexTheme, isCompact: Bool) -> (columns: [GridItem], width: CGFloat?) {
-        guard isCompact else {
-            let width = MultiplexTile.width(for: shape, theme: theme)
-            return ([GridItem(.adaptive(minimum: width, maximum: width), spacing: theme.gap, alignment: .top)], width)
+    /// The narrowest card of a wide grid, as a part of its width on a shelf.
+    private static let narrowest: CGFloat = 0.8
+
+    /// Grid of cards shaped like `shape`, from one edge of the page to the other: fixed columns on a phone, as many as
+    /// fit elsewhere.
+    static func grid(for shape: MultiplexTile.Shape, theme: MultiplexTheme, isCompact: Bool) -> (columns: [GridItem], width: CGFloat) {
+        let count: Int, width: CGFloat, gap: CGFloat
+        if isCompact {
+            count = compactColumns(for: shape)
+            width = theme.compactGridWidth(columns: count)
+            gap = theme.compactGap
+        } else {
+            let onShelf = MultiplexTile.width(for: shape, theme: theme)
+            let room = CGFloat(theme.viewportWidth) - theme.edgeInset * 2
+            gap = theme.gap
+            count = max(1, Int((room + gap) / (onShelf * narrowest + gap)))
+            // Nothing is measured yet in the first moment.
+            width = room > 0 ? (room - gap * CGFloat(count - 1)) / CGFloat(count) : onShelf
         }
-        let count = compactColumns(for: shape)
-        let width = theme.compactGridWidth(columns: count)
-        let columns = Array(
-            repeating: GridItem(.fixed(width), spacing: theme.compactGap, alignment: .top),
-            count: count
-        )
-        return (columns, width)
+        return (Array(repeating: GridItem(.fixed(width), spacing: gap, alignment: .top), count: count), width)
     }
 
     /// Three across on a phone; stills and channel logos are wide, so two keep them legible.
@@ -252,15 +259,12 @@ struct SkeletonGrid: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        let isCompact = CardLayout.isCompact(sizeClass)
-        let grid = CardLayout.grid(for: shape, theme: theme, isCompact: isCompact)
-        let width = grid.width ?? theme.posterWidth
-        let across = max(1, Int((theme.viewportWidth - theme.edgeInset * 2 + (isCompact ? theme.compactGap : theme.gap)) / (width + (isCompact ? theme.compactGap : theme.gap))))
-        let rows = Skeletons.rows(filling: theme.viewportHeight, rowHeight: width / shape.aspect.ratio + theme.gap)
+        let grid = CardLayout.grid(for: shape, theme: theme, isCompact: CardLayout.isCompact(sizeClass))
+        let rows = Skeletons.rows(filling: theme.viewportHeight, rowHeight: grid.width / shape.aspect.ratio + theme.gap)
         LazyVGrid(columns: grid.columns, alignment: .leading, spacing: theme.gap) {
-            ForEach(0..<across * rows, id: \.self) { _ in
+            ForEach(0..<grid.columns.count * rows, id: \.self) { _ in
                 // A photo has no line under its name.
-                SkeletonTile(shape: shape, width: width, lines: shape == .photo ? 1 : 2)
+                SkeletonTile(shape: shape, width: grid.width, lines: shape == .photo ? 1 : 2)
             }
         }
         .padding(.horizontal, theme.edgeInset)

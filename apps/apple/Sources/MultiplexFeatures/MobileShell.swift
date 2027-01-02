@@ -110,9 +110,12 @@ struct PageChrome: ViewModifier {
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
     @State private var isKeyboardUp = false
+    @State private var width: CGFloat?
 
     func body(content: Content) -> some View {
         content
+            .environment(\.multiplexTheme, width.map(theme.onPage(width:)) ?? theme)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .multiplexTabBarEdgeProtection()
             .safeAreaInset(edge: .top, spacing: 0) {
                 if hasNotices { PageNotices() }
