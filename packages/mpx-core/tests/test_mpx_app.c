@@ -310,6 +310,9 @@ static void test_menu(void) {
     EXPECT(says("Movies") && !says("TV Shows") && says("All Libraries"),
            "with a pin the rest move under All Libraries");
     press(MPX_BTN_DOWN);
+    EXPECT(mpx_nav_menu_here(&app) + 1u == app.menu_focus && says("Watchlist"),
+           "the Watchlist is under Home");
+    press(MPX_BTN_DOWN);
     press(MPX_BTN_ACCEPT);
     EXPECT(app.screen == MPX_SCREEN_LIBRARY && app.library == 0u &&
                app.tab == MPX_TAB_RECOMMENDED && !app.menu_open,
@@ -332,12 +335,18 @@ static void test_menu(void) {
   }
 }
 
+/* The first library is under Home and the Watchlist in the menu. */
+static void go_to_movies(void) {
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+}
+
 /* Paging: a library of any size, in a fixed window. */
 static void test_grid(void) {
   start_live(MPX_TIER_2);
-  press(MPX_BTN_LEFT);
-  press(MPX_BTN_DOWN);
-  press(MPX_BTN_ACCEPT);
+  go_to_movies();
   press(MPX_BTN_R1);
   EXPECT(app.tab == MPX_TAB_LIBRARY && app.row == 2u,
          "shoulders change tabs and keep focus in the grid");
@@ -388,8 +397,12 @@ static void test_grid(void) {
   press(MPX_BTN_ACCEPT);
   EXPECT(app.panel_depth == 0u && app.sort == 1u &&
              strstr(grid->path, "sort=addedAt:desc") != NULL &&
-             grid->focus == 0u && grid->load == MPX_LOAD_WANTED,
-         "date added, from the top: %s", grid->path);
+             grid->again == MPX_AGAIN_OTHER,
+         "date added: %s", grid->path);
+  render("a new sort that is on its way");
+  EXPECT(says("900 items") && says("By Date Added") && grid->total == 900u &&
+             grid->load == MPX_LOAD_READY,
+         "what was there stays until the answer comes");
   /* The same one again turns it around, and the letters go with A to Z only. */
   press(MPX_BTN_ACCEPT);
   EXPECT(strstr(grid->path, "sort=addedAt:desc") != NULL, "not yet");
@@ -402,8 +415,7 @@ static void test_grid(void) {
   press(MPX_BTN_ACCEPT);
   app.panel[0].focus = 0u;
   press(MPX_BTN_ACCEPT);
-  EXPECT(app.sort == 0u && !app.sort_back &&
-             app.letters_load == MPX_LOAD_WANTED,
+  EXPECT(app.sort == 0u && !app.sort_back && app.letters_due,
          "another one starts the usual way round: %s", grid->path);
 }
 
@@ -465,9 +477,7 @@ static void test_next_shelf(void) {
 static void test_focused_poster_is_whole(void) {
   for (size_t t = 0u; t < TIERS; ++t) {
     start_live(tiers[t]);
-    press(MPX_BTN_LEFT);
-    press(MPX_BTN_DOWN);
-    press(MPX_BTN_ACCEPT);
+    go_to_movies();
     press(MPX_BTN_R1);
     MpxList *grid = &app.grid.list;
     grid->total = 40u;
@@ -493,9 +503,7 @@ static void test_focused_poster_is_whole(void) {
 }
 
 static void open_first_library(void) {
-  press(MPX_BTN_LEFT);
-  press(MPX_BTN_DOWN);
-  press(MPX_BTN_ACCEPT);
+  go_to_movies();
   app.tab_mask = 31u;
   press(MPX_BTN_UP);
 }
@@ -507,9 +515,7 @@ static void test_tabs(void) {
                                      "Playlists", "Categories"};
   for (size_t t = 0u; t < TIERS; ++t) {
     start_live(tiers[t]);
-    press(MPX_BTN_LEFT);
-    press(MPX_BTN_DOWN);
-    press(MPX_BTN_ACCEPT);
+    go_to_movies();
     render("tabs before the server answered");
     EXPECT(says("Recommended") && says("Library") && !says("Collections"),
            "no tab is offered before it is known to have something");
@@ -2662,8 +2668,8 @@ static void test_waiting_start(void) {
     render("the menu meanwhile");
     EXPECT(app.menu_open && says("Movies") && says("TV Shows") && says("Live TV"),
            "the menu is whole already");
-    press(MPX_BTN_DOWN);
-    press(MPX_BTN_DOWN);
+    for (int i = 0; i < 3; ++i)
+      press(MPX_BTN_DOWN);
     press(MPX_BTN_ACCEPT);
     press(MPX_BTN_R1);
     press(MPX_BTN_DOWN);
@@ -4104,13 +4110,258 @@ static void test_loader_home(void) {
          "a refused token goes back to the runner");
 }
 
+/* ---- Nothing on screen moves ------------------------------------------------ */
+
+static const char *focused_title(void) {
+  const MpxCatalogItem *item = mpx_app_focused_item(&app);
+  return item != NULL ? item->title : "";
+}
+
+/* Steps until it rests, with the same title in focus all the while. */
+static void settle_still(Server *server, const char *title) {
+  MpxLoaderEvent event = MPX_LOADER_NONE;
+  for (int i = 0; i < 200 && event != MPX_LOADER_IDLE; ++i) {
+    EXPECT(step(server, &event) == MPX_OK, "loads");
+    EXPECT(!strcmp(focused_title(), title), "focus goes from '%s' to '%s'", title,
+           focused_title());
+  }
+}
+
+/* The first Home comes whole at its top, and a later one is there from the start. */
+static void test_last_home(void) {
+  Server server = {.together_down = true};
+  connect_loader(&server, MPX_TIER_2);
+  MpxLoaderEvent event = MPX_LOADER_NONE;
+  bool shown = false;
+  for (int i = 0; i < 200 && event != MPX_LOADER_IDLE; ++i) {
+    (void)step(&server, &event);
+    render("a first start");
+    const bool first = says("Continue Watching"), next = says("Recently Added Movies");
+    EXPECT(first == next, "the first two shelves come together");
+    EXPECT(!shown || first, "and do not go again");
+    shown = first;
+  }
+  EXPECT(shown, "Home is there");
+  char kept[2][MPX_RECALL_HOME];
+  for (size_t i = 0u; i < 2u; ++i) {
+    const MpxShelf *top = mpx_loader_home_top(&loader, &app, i);
+    EXPECT(mpx_home_write(&app, top, kept[i], 1024u) > 0u &&
+               strlen(kept[i]) < 1024u,
+           "shelf %zu fits on a memory card", i);
+  }
+  EXPECT(mpx_loader_home_top(&loader, &app, 2u) == NULL, "there is no third");
+
+  connect_loader(&server, MPX_TIER_2);
+  mpx_home_read(&app, kept[0]);
+  mpx_home_read(&app, kept[1]);
+  render("the next start");
+  EXPECT(says("Continue Watching") && says("Recently Added Movies") &&
+             says("Half Seen"),
+         "the last Home is the first thing drawn");
+  mpx_loader_start(&loader, &app, "http://together.test");
+  settle_still(&server, "Half Seen");
+  EXPECT(app.home_count == 2u && !app.home_pushed, "and is brought up to date (%zu)",
+         app.home_count);
+
+  /* Somebody else's is not shown, and a damaged one does no harm. */
+  start_live(MPX_TIER_2);
+  app.home_count = 0u;
+  strcpy(app.profile_name, "Another");
+  mpx_home_read(&app, kept[0]);
+  EXPECT(app.home_count == 0u, "another profile does not see it");
+  start_live(MPX_TIER_2);
+  for (size_t n = 0u; n < strlen(kept[0]); ++n) {
+    char cut[1024];
+    app.home_count = 0u;
+    memcpy(cut, kept[0], n);
+    cut[n] = '\0';
+    mpx_home_read(&app, cut);
+    render("half a Home");
+  }
+}
+
+/* A room that is made while Home is open goes in over what the viewer sees. */
+static void test_room_arrives(void) {
+  Server server = {.together_down = true};
+  connect_loader(&server, MPX_TIER_2);
+  settle(&server);
+  render("Home without rooms");
+  const MpxRect before = find_text("Continue Watching")->rect;
+  server.together_down = false;
+  wait_ms(25000u);
+  settle_still(&server, "Half Seen");
+  render("Home with one");
+  const MpxDrawCmd *after = find_text("Continue Watching");
+  EXPECT(app.home[0].items[0].type == MPX_ITEM_ROOM && app.home_row == 1u &&
+             after != NULL && after->rect.y == before.y,
+         "nothing on screen moves for it");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_SEARCH);
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  EXPECT(app.home_row == 0u, "the next look at Home begins with it");
+}
+
+/* A page that was open before shows what it had, and is then read again. */
+static void test_known_pages(void) {
+  static MpxKnownRows rows[24];
+  static MpxKnownPage pages[3];
+  Server server = {.together_down = true};
+  connect_loader(&server, MPX_TIER_2);
+  app.known = (MpxKnown){.rows = rows, .row_cap = 24u, .pages = pages, .page_cap = 3u};
+  mpx_known_forget(&app);
+  settle(&server);
+  mpx_nav_open_library(&app, 0u);
+  mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+  app.row = 2u;
+  settle(&server);
+  EXPECT(app.grid.list.total == 900u && focused_title()[0] != '\0', "a library");
+  char first[MPX_APP_TITLE_MAX];
+  strcpy(first, focused_title());
+  const size_t letters = app.letter_count;
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  settle(&server);
+  mpx_nav_open_library(&app, 0u);
+  mpx_nav_set_tab(&app, MPX_TAB_LIBRARY);
+  app.row = 2u;
+  wait_ms(16u);
+  render("the same library again");
+  EXPECT(says(first) && says("900 items") && app.letter_count == letters &&
+             letters > 0u,
+         "its titles, how many there are, and the letters are there at once");
+  server.logged = 0u;
+  settle_still(&server, first);
+  EXPECT(count_requests(&server, "/library/sections/1/all") > 0u,
+         "and it is read again");
+
+  /* Another sort waits for its answer behind what is there. */
+  app.sort = 1u;
+  mpx_nav_renew_grid(&app, 1u);
+  render("a new sort");
+  EXPECT(says(first) && says("900 items"), "the old tiles stay");
+  settle(&server);
+  EXPECT(app.grid.list.again == MPX_AGAIN_NO && app.grid.list.focus == 0u &&
+             strstr(app.grid.list.path, "addedAt") != NULL && app.letter_count == 0u,
+         "until the new ones take their place");
+
+  /* A title's page, with its cast. */
+  MpxCatalogItem item = title(MPX_ITEM_EPISODE, "77", "Low Tide");
+  mpx_app_open_found(&app, &item);
+  settle(&server);
+  EXPECT(app.shelves[0].list.total == 2u, "a cast");
+  (void)mpx_app_set_screen(&app, MPX_SCREEN_HOME);
+  mpx_app_open_found(&app, &item);
+  wait_ms(16u);
+  render("the same title again");
+  EXPECT(says("Cast") && says("Tom Okafor"), "its cast is there at once");
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_RIGHT);
+  settle(&server);
+  EXPECT(app.shelves[0].list.focus == 1u && app.row == 1u && !app.detail.again,
+         "and focus stays while it is read again");
+  mpx_loader_reset(&loader, &app, "http://together.test");
+  EXPECT(rows[0].key == 0u && pages[0].key == 0u, "another server knows nothing of it");
+  app.known = (MpxKnown){0};
+}
+
+/* The buttons of a title are where they are before the server has answered, and none
+ * of them opens an empty menu. */
+static void test_steady_buttons(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem movie = title(MPX_ITEM_MOVIE, "11", "Tideline");
+    movie.on_plex = true;
+    MpxItemAction before[5], after[5];
+    mpx_app_open_found(&app, &movie);
+    const size_t n = mpx_nav_actions(&app, &app.item, before);
+    app.detail.load = MPX_LOAD_READY;
+    app.detail.watchlist_asked = true;
+    app.detail.watchlist = MPX_WATCHLIST_OFF;
+    EXPECT(n == 5u && mpx_nav_actions(&app, &app.item, after) == n &&
+               !memcmp(before, after, sizeof(before)),
+           "the same buttons before and after (%zu)", n);
+    app.detail.watchlist = MPX_WATCHLIST_UNKNOWN;
+    app.detail.watchlist_asked = false;
+    mpx_nav_act(&app, &app.item, MPX_ACTION_WATCHLIST);
+    EXPECT(app.detail.watchlist_wanted && app.request.kind == MPX_REQUEST_NONE,
+           "a press waits until it is known what it does");
+
+    start_live(tiers[t]);
+    MpxCatalogItem show = title(MPX_ITEM_SHOW, "12", "Harbor");
+    show.summary[0] = '\0';
+    show.watched = true;
+    mpx_app_open_found(&app, &show);
+    const size_t m = mpx_nav_actions(&app, &app.item, after);
+    EXPECT(m > 0u && after[m - 1u] != MPX_ACTION_MORE, "no button for nothing");
+    press(MPX_BTN_MENU);
+    EXPECT(app.panel_depth == 0u, "nor does the pad open an empty menu");
+  }
+}
+
+static void test_watchlist_page(void) {
+  Server server = {.together_down = true};
+  connect_loader(&server, MPX_TIER_4);
+  settle(&server);
+  for (size_t i = 0u; i < app.home_count; ++i)
+    EXPECT(strcmp(app.home[i].list.heading, "Watchlist") != 0,
+           "Home has no Watchlist");
+  EXPECT(count_requests(&server, "/library/sections/watchlist") == 0u,
+         "and does not ask for it");
+  press(MPX_BTN_LEFT);
+  press(MPX_BTN_DOWN);
+  press(MPX_BTN_ACCEPT);
+  settle(&server);
+  render("the Watchlist");
+  EXPECT(mpx_nav_on_watchlist(&app) && says("Nothing on your Watchlist yet") &&
+             count_requests(&server, "/library/sections/watchlist") > 0u,
+         "it has a page of its own");
+  MpxMenuRow rows[MPX_MENU_ROWS];
+  const size_t here = mpx_nav_menu_here(&app);
+  (void)mpx_nav_menu_rows(&app, rows);
+  EXPECT(rows[here].kind == MPX_MENU_WATCHLIST, "and the menu says where one is");
+}
+
+/* A line of Get Info opens the tracks it stands for, and Back returns to it. */
+static void test_folded_tracks(void) {
+  for (size_t t = 0u; t < TIERS; ++t) {
+    start_live(tiers[t]);
+    MpxCatalogItem movie = title(MPX_ITEM_MOVIE, "11", "Tideline");
+    mpx_panel_options(&app, &movie, false);
+    mpx_panel_open(&app, MPX_PANEL_INFO);
+    app.request.kind = MPX_REQUEST_NONE;
+    app.info_count = 70u;
+    for (size_t i = 0u; i < 70u; ++i) {
+      app.info[i] = (MpxInfoRow){.folded = i > 1u};
+      snprintf(app.info[i].value, sizeof(app.info[i].value), "Track %zu", i);
+    }
+    strcpy(app.info[0].value, "Media");
+    app.info[1].tracks = 68u;
+    strcpy(app.info[1].label, "Subtitles");
+    strcpy(app.info[1].value, "34 languages");
+    render("folded");
+    EXPECT(says("Subtitles") && says("34 languages") && !says("Track 2") &&
+               app.info_end,
+           "one line for all of them");
+    press(MPX_BTN_DOWN);
+    press(MPX_BTN_ACCEPT);
+    render("open");
+    EXPECT(mpx_panel_top(&app) == MPX_PANEL_TRACKS && says("Track 2"),
+           "it opens");
+    for (int i = 0; i < 80; ++i) {
+      press(MPX_BTN_DOWN);
+      render("further down");
+    }
+    EXPECT(says("Track 69"), "and goes on to the last");
+    press(MPX_BTN_BACK);
+    render("back");
+    EXPECT(says("34 languages") && mpx_panel_top(&app) == MPX_PANEL_INFO,
+           "Back folds them again");
+  }
+}
+
 static void test_loader_pages(void) {
   Server server = {0};
   connect_loader(&server, MPX_TIER_2);
   settle(&server);
-  press(MPX_BTN_LEFT);
-  press(MPX_BTN_DOWN);
-  press(MPX_BTN_ACCEPT);
+  go_to_movies();
   press(MPX_BTN_R1);
   server.logged = 0u;
   settle(&server);
@@ -4156,10 +4407,10 @@ static void test_loader_people(void) {
   EXPECT(says("TV-14") && genres,
          "who it is for stands apart from the facts");
   EXPECT(app.shelves[0].list.total == 2u, "its cast");
-  /* On a show, Play says which episode it starts. */
+  /* On a show, the line over Play says which episode it starts. */
   app.item.type = MPX_ITEM_SHOW;
   render("a show");
-  EXPECT(says("Play S2 \xC2\xB7 E3"), "the next episode: '%s'", app.detail.next);
+  EXPECT(says("Play") && says("Next: S2 \xC2\xB7 E3"), "the next episode: '%s'", app.detail.next);
   app.item.type = MPX_ITEM_EPISODE;
   static const struct {
     const char *heading;
@@ -4306,9 +4557,7 @@ static void test_loader_unknown(void) {
   Server server = {.unknown = true};
   connect_loader(&server, MPX_TIER_2);
   settle(&server);
-  press(MPX_BTN_LEFT);
-  press(MPX_BTN_DOWN);
-  press(MPX_BTN_ACCEPT);
+  go_to_movies();
   press(MPX_BTN_R1);
   settle(&server);
   const MpxGrid *grid = &app.grid;
@@ -6599,6 +6848,12 @@ int main(void) {
   test_plain_errors();
   test_loader_home();
   test_loader_pages();
+  test_last_home();
+  test_room_arrives();
+  test_known_pages();
+  test_steady_buttons();
+  test_watchlist_page();
+  test_folded_tracks();
   test_person_shelves();
   test_loader_people();
   test_auto_play();

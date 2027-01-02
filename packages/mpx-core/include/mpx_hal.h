@@ -131,6 +131,9 @@ typedef struct MpxStorageHal {
   MpxStatus (*write_blob)(void *ctx, const char *key, const uint8_t *data,
                           size_t len);
   MpxStatus (*delete_blob)(void *ctx, const char *key);
+  /* A disk, which has room for pictures too, and for values of any length. A
+   * memory card takes what MPX_KV_SLOTS and MPX_KV_VALUE_MAX say. */
+  bool roomy;
 } MpxStorageHal;
 
 /* Aggregate Console Platform HAL */

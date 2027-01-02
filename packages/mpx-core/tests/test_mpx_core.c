@@ -2847,7 +2847,10 @@ static MpxStatus info_http(void *ctx, const char *method, const char *url,
       "{\"streamType\":2,\"displayTitle\":\"English\",\"channels\":6,"
       "\"bitrate\":640,\"default\":true},{\"streamType\":4},"
       "{\"streamType\":3,\"displayTitle\":\"SRT\",\"forced\":true,"
-      "\"hearingImpaired\":false}]}]},{\"container\":\"mp4\"}]}]}}";
+      "\"hearingImpaired\":false,\"language\":\"English\"},"
+      "{\"streamType\":3,\"displayTitle\":\"French (SRT)\",\"codec\":\"srt\","
+      "\"language\":\"French\",\"hearingImpaired\":true},"
+      "{\"streamType\":3,\"codec\":\"ass\",\"language\":\"German\"}]}]},{\"container\":\"mp4\"}]}]}}";
   EXPECT(strstr(url, "/library/metadata/42?") != NULL, "asks for the item");
   if (sizeof(payload) - 1u > cap)
     return MPX_ERR_BUFFER_TOO_SMALL;
@@ -2858,18 +2861,36 @@ static MpxStatus info_http(void *ctx, const char *method, const char *url,
 }
 
 static void run_media_info_tests(void) {
-  static const MpxInfoRow want[] = {
-      {"", "Version 1"},          {"Container", "MKV"},
-      {"Resolution", "4k (3840\xC3\x97" "2160)"},
-      {"Video codec", "H.264"},   {"Bitrate", "8.2 Mbps"},
-      {"Audio channels", "6"},    {"File", "/m/A Film.mkv"},
-      {"Size", "1.4 GB"},         {"Duration", "1h 40m"},
-      {"", "Video: 4K"},          {"Codec", "HEVC"},
-      {"Bit depth", "10-bit"},    {"Frame rate", "23.976 fps"},
-      {"", "Audio: English"},     {"Channels", "6"},
-      {"Bitrate", "640 kbps"},    {"Default", "Yes"},
-      {"", "Subtitle: SRT"},      {"Forced", "Yes"},
-      {"", "Version 2"},          {"Container", "MP4"}};
+  static const struct {
+    const char *label, *value;
+    unsigned tracks;
+    bool folded;
+  } want[] = {
+      {"", "Version 1", 0u, false},
+      {"Container", "MKV", 0u, false},
+      {"Resolution", "4k (3840\xC3\x97" "2160)", 0u, false},
+      {"Video codec", "H.264", 0u, false},
+      {"Bitrate", "8.2 Mbps", 0u, false},
+      {"Audio channels", "6", 0u, false},
+      {"File", "/m/A Film.mkv", 0u, false},
+      {"Size", "1.4 GB", 0u, false},
+      {"Duration", "1h 40m", 0u, false},
+      {"", "Video: 4K", 0u, false},
+      {"Codec", "HEVC", 0u, false},
+      {"Bit depth", "10-bit", 0u, false},
+      {"Frame rate", "23.976 fps", 0u, false},
+      {"Audio", "1 track", 2u, false},
+      {"", "English", 0u, true},
+      {" ", "6 \xC2\xB7 640 kbps \xC2\xB7 Default", 0u, true},
+      {"Subtitles", "3 languages", 6u, false},
+      {"", "SRT", 0u, true},
+      {" ", "Forced", 0u, true},
+      {"", "French (SRT)", 0u, true},
+      {" ", "SRT \xC2\xB7 SDH", 0u, true},
+      {"", "Subtitles", 0u, true},
+      {" ", "ASS", 0u, true},
+      {"", "Version 2", 0u, false},
+      {"Container", "MP4", 0u, false}};
   enum { WANT = sizeof(want) / sizeof(want[0]) };
   int asked = 0;
   MpxNetHal net = {.ctx = &asked, .http_request = info_http};
@@ -2886,7 +2907,8 @@ static void run_media_info_tests(void) {
          "%zu rows of media info", count);
   for (size_t i = 0u; i < count && i < WANT; ++i)
     EXPECT(!strcmp(rows[i].label, want[i].label) &&
-               !strcmp(rows[i].value, want[i].value),
+               !strcmp(rows[i].value, want[i].value) &&
+               rows[i].tracks == want[i].tracks && rows[i].folded == want[i].folded,
            "row %zu is '%s' '%s'", i, rows[i].label, rows[i].value);
   EXPECT(mpx_plex_load_info(&client, "42", rows, 3u, &count) == MPX_OK &&
              count == 3u,

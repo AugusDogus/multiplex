@@ -803,32 +803,58 @@ static void music_bar_focus(MpxApp *app) {
   app->on_song = true;
 }
 
+/* A film with more tracks than fit on a page, which are behind a line each. */
 static void media_info(MpxApp *app) {
-  static const MpxInfoRow rows[] = {
+  static const char *const rows[][2] = {
       {"", "Media"},
       {"Container", "MKV"},
       {"Resolution", "1080 (1920\xC3\x97" "1080)"},
-      {"Video codec", "HEVC"},
-      {"Frame rate", "24p"},
-      {"Bitrate", "8.2 Mbps"},
       {"File", "/srv/media/Movies/Solaris Drift (2026)/"
                "Solaris.Drift.2026.1080p.BluRay.x265.DTS-HD.MA.5.1.mkv"},
       {"Size", "6.1 GB"},
-      {"Duration", "1h 44m"},
-      {"", "Video: 1080p (HEVC Main 10)"},
-      {"Codec", "HEVC"},
-      {"Bit depth", "10-bit"},
-      {"", "Audio: English (DTS-HD MA 5.1)"},
-      {"Channels", "5.1(side)"},
-      {"Language", "English"},
-      {"Default", "Yes"}};
+      {"Audio", "English, French"},
+      {"", "English (DTS-HD MA 5.1)"},
+      {" ", "DTS \xC2\xB7 5.1(side) \xC2\xB7 Selected \xC2\xB7 Default"},
+      {"", "French (AC3 5.1)"},
+      {" ", "AC3 \xC2\xB7 5.1(side)"},
+      {"Subtitles", "34 languages"}};
   app->is_demo_mode = false;
   rest(app);
   app->panel_item = *movie(app, 0u);
   app->panel_depth = 1u;
-  app->panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_INFO};
-  memcpy(app->info, rows, sizeof(rows));
+  app->panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_INFO, .focus = 5u};
   app->info_count = sizeof(rows) / sizeof(rows[0]);
+  for (size_t i = 0u; i < app->info_count; ++i) {
+    app->info[i] = (MpxInfoRow){.folded = i > 5u && i < 10u,
+                                .tracks = i == 5u ? 4u : i == 10u ? 68u : 0u};
+    mpx_copy_text(app->info[i].label, sizeof(app->info[i].label), rows[i][0]);
+    mpx_copy_text(app->info[i].value, sizeof(app->info[i].value), rows[i][1]);
+  }
+}
+
+static void media_tracks(MpxApp *app) {
+  media_info(app);
+  app->info_open = 5u;
+  app->panel_depth = 2u;
+  app->panel[1] = (MpxPanelLevel){.kind = MPX_PANEL_TRACKS};
+}
+
+static void sign_out(MpxApp *app) {
+  app->is_demo_mode = false;
+  rest(app);
+  app->panel_depth = 1u;
+  app->panel_sure = true;
+  app->panel[0] = (MpxPanelLevel){.kind = MPX_PANEL_PROFILE, .focus = 4u};
+}
+
+static void watchlist(MpxApp *app) {
+  app->is_demo_mode = false;
+  rest(app);
+  mpx_nav_open_list(app, mpx_watchlist_path, "Watchlist", MPX_ITEM_MOVIE);
+  for (uint32_t i = 0u; i < 4u; ++i)
+    mpx_list_put(&app->grid.list, app->grid.items, i, movie(app, i));
+  app->grid.list.total = 4u;
+  app->grid.list.load = MPX_LOAD_READY;
 }
 
 static void show_panel(MpxApp *app, MpxPanelKind kind) {
@@ -1828,6 +1854,9 @@ const Scene scenes[] = {
     {"player-failed-live", player_failed_live},
     {"player-failed-room", player_failed_room},
     {"media-info", media_info},
+    {"media-tracks", media_tracks},
+    {"sign-out", sign_out},
+    {"watchlist", watchlist},
     {"playlists", playlists},
     {"playlist-name", playlist_name},
     {"filters", filters},

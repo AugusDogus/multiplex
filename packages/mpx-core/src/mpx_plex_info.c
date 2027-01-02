@@ -9,6 +9,7 @@
 typedef struct Info {
   MpxInfoRow *rows;
   size_t cap, count;
+  bool folds; /* What is added now is behind a line that opens. */
 } Info;
 
 /* Text, or a number as the server wrote it. */
@@ -37,6 +38,7 @@ static void row(Info *info, const char *label, const char *value) {
   if (!value[0] || info->count == info->cap)
     return;
   MpxInfoRow *r = &info->rows[info->count++];
+  *r = (MpxInfoRow){.folded = info->folds};
   mpx_copy_text(r->label, sizeof(r->label), label);
   mpx_copy_text(r->value, sizeof(r->value), value);
 }
@@ -51,14 +53,19 @@ static void codec(Info *info, const char *label, MpxStrSlice obj,
   row(info, label, strcmp(name, "H264") ? name : "H.264");
 }
 
+static void kbps(MpxStrSlice obj, char out[96]) {
+  const uint64_t rate = amount(obj, "bitrate");
+  out[0] = '\0';
+  if (rate >= 1000)
+    snprintf(out, 96, "%" PRIu64 ".%u Mbps", (rate + 50) / 1000,
+             (unsigned)((rate + 50) % 1000 / 100));
+  else if (rate)
+    snprintf(out, 96, "%" PRIu64 " kbps", rate);
+}
+
 static void bitrate(Info *info, MpxStrSlice obj) {
-  const uint64_t kbps = amount(obj, "bitrate");
-  char value[32] = "";
-  if (kbps >= 1000)
-    snprintf(value, sizeof(value), "%" PRIu64 ".%u Mbps", (kbps + 50) / 1000,
-             (unsigned)((kbps + 50) % 1000 / 100));
-  else if (kbps)
-    snprintf(value, sizeof(value), "%" PRIu64 " kbps", kbps);
+  char value[96];
+  kbps(obj, value);
   row(info, "Bitrate", value);
 }
 
@@ -87,63 +94,111 @@ static void file_size(Info *info, uint64_t bytes) {
   row(info, "Size", bytes ? value : "");
 }
 
-static void yes(Info *info, const char *label, MpxStrSlice obj,
-                const char *key) {
-  bool on = false;
-  if (mpx_json_find_bool(obj, key, &on) == MPX_OK && on)
-    row(info, label, "Yes");
-}
-
-static void read_stream(Info *info, MpxStrSlice s) {
-  static const char *const kinds[] = {"Video", "Audio", "Subtitle"};
-  const uint64_t type = amount(s, "streamType");
-  if (type < 1 || type > 3)
-    return;
+/* The picture. A file has one, which is all there. */
+static void read_video(Info *info, MpxStrSlice s) {
   char value[96], title[MPX_INFO_VALUE_MAX];
   if (!field(s, "extendedDisplayTitle", value, sizeof(value))[0])
     field(s, "displayTitle", value, sizeof(value));
-  snprintf(title, sizeof(title), "%s%s%s", kinds[type - 1], value[0] ? ": " : "",
-           value);
+  snprintf(title, sizeof(title), "Video%s%s", value[0] ? ": " : "", value);
   row(info, "", title);
   codec(info, "Codec", s, "codec");
-  if (type == 1) {
-    char size[48];
-    pixels(s, size);
-    row(info, "Resolution", size);
-    if (field(s, "bitDepth", value, 16)[0])
-      strcat(value, "-bit");
-    row(info, "Bit depth", value);
-    if (field(s, "frameRate", value, 32)[0]) {
-      /* 23.976000213623047 */
-      char *dot = strchr(value, '.');
-      if (dot != NULL && strlen(dot) > 4)
-        dot[4] = '\0';
-      while (dot != NULL && (value[strlen(value) - 1] == '0'))
-        value[strlen(value) - 1] = '\0';
-      if (value[strlen(value) - 1] == '.')
-        value[strlen(value) - 1] = '\0';
-      strcat(value, " fps");
-    }
-    row(info, "Frame rate", value);
-    row(info, "Profile", field(s, "profile", value, sizeof(value)));
-    bitrate(info, s);
-    return;
+  char size[48];
+  pixels(s, size);
+  row(info, "Resolution", size);
+  if (field(s, "bitDepth", value, 16)[0])
+    strcat(value, "-bit");
+  row(info, "Bit depth", value);
+  if (field(s, "frameRate", value, 32)[0]) {
+    /* 23.976000213623047 */
+    char *dot = strchr(value, '.');
+    if (dot != NULL && strlen(dot) > 4)
+      dot[4] = '\0';
+    while (dot != NULL && (value[strlen(value) - 1] == '0'))
+      value[strlen(value) - 1] = '\0';
+    if (value[strlen(value) - 1] == '.')
+      value[strlen(value) - 1] = '\0';
+    strcat(value, " fps");
   }
+  row(info, "Frame rate", value);
+  row(info, "Profile", field(s, "profile", value, sizeof(value)));
+  bitrate(info, s);
+}
+
+/* "AC3 \xC2\xB7 5.1 \xC2\xB7 Forced": all that is known of a track, in a line. */
+static void read_track(Info *info, MpxStrSlice s, unsigned type) {
+  static const char *const flags[][2] = {{"selected", "Selected"},
+                                         {"default", "Default"},
+                                         {"forced", "Forced"},
+                                         {"hearingImpaired", "SDH"}};
+  char title[MPX_INFO_VALUE_MAX], value[96], facts[MPX_INFO_VALUE_MAX] = "";
+  if (!field(s, "extendedDisplayTitle", title, sizeof(title))[0] &&
+      !field(s, "displayTitle", title, sizeof(title))[0])
+    mpx_copy_text(title, sizeof(title), type == 2 ? "Audio" : "Subtitles");
+  row(info, "", title);
+  const size_t at = info->count;
+  codec(info, "", s, "codec");
+  if (info->count > at) /* It only put the name into words. */
+    mpx_copy_text(facts, sizeof(facts), info->rows[--info->count].value);
   if (type == 2) {
     if (!field(s, "audioChannelLayout", value, sizeof(value))[0])
       field(s, "channels", value, sizeof(value));
-    row(info, "Channels", value);
+    mpx_join_text(facts, sizeof(facts), value);
+    kbps(s, value);
+    mpx_join_text(facts, sizeof(facts), value);
   }
-  row(info, "Language", field(s, "language", value, sizeof(value)));
-  if (type == 2) {
-    bitrate(info, s);
-    yes(info, "Selected", s, "selected");
-  } else {
-    row(info, "Format", field(s, "format", value, sizeof(value)));
-    yes(info, "Forced", s, "forced");
-    yes(info, "SDH", s, "hearingImpaired");
+  for (size_t i = type == 2 ? 0u : 1u; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+    bool on = false;
+    if (mpx_json_find_bool(s, flags[i][0], &on) == MPX_OK && on)
+      mpx_join_text(facts, sizeof(facts), flags[i][1]);
   }
-  yes(info, "Default", s, "default");
+  row(info, " ", facts);
+}
+
+/* The tracks of one kind: a line that says which languages they are in, and behind
+ * it each of them. */
+static void read_tracks(Info *info, MpxStrSlice streams, unsigned type) {
+  enum { NAMED = 2, LANGUAGES = 64 };
+  uint32_t seen[LANGUAGES];
+  char names[MPX_INFO_VALUE_MAX] = "", language[48];
+  unsigned tracks = 0, languages = 0;
+  MpxStrSlice rows = streams, s;
+  for (bool first = true; mpx_json_array_next(&rows, &first, &s) == MPX_OK;) {
+    if (amount(s, "streamType") != type)
+      continue;
+    ++tracks;
+    if (!field(s, "language", language, sizeof(language))[0])
+      continue;
+    uint32_t hash = UINT32_C(2166136261);
+    for (const char *p = language; *p != '\0'; ++p)
+      hash = (hash ^ (uint8_t)*p) * UINT32_C(16777619);
+    unsigned i = 0;
+    while (i < languages && seen[i] != hash)
+      ++i;
+    if (i < languages || languages == LANGUAGES)
+      continue;
+    seen[languages++] = hash;
+    if (languages <= NAMED) {
+      const size_t n = strlen(names);
+      snprintf(names + n, sizeof(names) - n, "%s%s", n ? ", " : "", language);
+    }
+  }
+  if (!tracks)
+    return;
+  if (languages > NAMED)
+    snprintf(names, sizeof(names), "%u languages", languages);
+  else if (!languages)
+    snprintf(names, sizeof(names), "%u track%s", tracks, tracks == 1 ? "" : "s");
+  const size_t line = info->count;
+  row(info, type == 2 ? "Audio" : "Subtitles", names);
+  if (info->count == line)
+    return;
+  info->folds = true;
+  rows = streams;
+  for (bool first = true; mpx_json_array_next(&rows, &first, &s) == MPX_OK;)
+    if (amount(s, "streamType") == type && info->cap - info->count >= 2)
+      read_track(info, s, type);
+  info->folds = false;
+  info->rows[line].tracks = (uint8_t)(info->count - line - 1);
 }
 
 static void read_version(Info *info, MpxStrSlice media, const char *label) {
@@ -173,9 +228,14 @@ static void read_version(Info *info, MpxStrSlice media, const char *label) {
       (void)mpx_format_duration((uint32_t)ms, value, sizeof(value));
     row(info, "Duration", value);
     bool each = true;
-    if (mpx_json_find_value(part, "Stream", &streams) == MPX_OK)
-      while (mpx_json_array_next(&streams, &each, &stream) == MPX_OK)
-        read_stream(info, stream);
+    if (mpx_json_find_value(part, "Stream", &streams) != MPX_OK)
+      continue;
+    MpxStrSlice all = streams;
+    while (mpx_json_array_next(&all, &each, &stream) == MPX_OK)
+      if (amount(stream, "streamType") == 1)
+        read_video(info, stream);
+    read_tracks(info, streams, 2);
+    read_tracks(info, streams, 3);
   }
 }
 

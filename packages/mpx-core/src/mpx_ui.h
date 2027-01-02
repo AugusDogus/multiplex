@@ -194,6 +194,7 @@ typedef enum MpxMenuKind {
   MPX_MENU_PROFILE,
   MPX_MENU_SEARCH,
   MPX_MENU_HOME,
+  MPX_MENU_WATCHLIST,
   MPX_MENU_LIBRARY,
   MPX_MENU_LIVE,
   MPX_MENU_ALL,
@@ -204,7 +205,7 @@ typedef struct MpxMenuRow {
   uint16_t library;
   const char *label, *icon;
 } MpxMenuRow;
-enum { MPX_MENU_ROWS = MPX_APP_LIBRARIES + 6 };
+enum { MPX_MENU_ROWS = MPX_APP_LIBRARIES + 7 };
 size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]);
 size_t mpx_nav_menu_here(const MpxApp *app);
 void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed);
@@ -234,6 +235,30 @@ const char *mpx_nav_library_icon(MpxItemType type);
 /* Something can be done with it besides opening it. */
 bool mpx_nav_has_options(const MpxCatalogItem *item);
 
+/* The account's Watchlist, which is a list like any other but on plex.tv. */
+extern const char mpx_watchlist_path[];
+/* Whether its page is open. */
+bool mpx_nav_on_watchlist(const MpxApp *app);
+/* The open library sorted or narrowed in another way: what it shows stays until the
+ * answer is there. chip is the button that says which, 0 or 1. */
+void mpx_nav_renew_grid(MpxApp *app, uint8_t chip);
+/* The answer to that takes the place of all there was. */
+void mpx_list_renewed(MpxApp *app, MpxList *list, MpxCatalogItem *items);
+
+/* What pages seen before showed (mpx_known.c). recall fills in the open page. */
+void mpx_known_recall(MpxApp *app);
+/* rows are those of list from start on. */
+void mpx_known_put_rows(MpxApp *app, const MpxList *list, uint32_t start,
+                        const MpxCatalogItem *rows, size_t count);
+/* The open title, and its cast unless that is NULL. */
+void mpx_known_put_item(MpxApp *app, const MpxShelf *cast);
+/* What the open library recommends. */
+void mpx_known_put_recommended(MpxApp *app);
+/* What is known of the open library itself. */
+MpxKnownLibrary *mpx_known_library(MpxApp *app);
+/* The shelves of a title's page, once its cast is known. */
+void mpx_item_shelves(MpxApp *app, const MpxShelf *cast);
+
 /* A drawn keyboard, for search and for names. */
 typedef enum MpxKeysEdge {
   MPX_KEYS_STAY,
@@ -258,6 +283,9 @@ uint32_t mpx_ui_capital(uint32_t cp);
 void mpx_panel_open(MpxApp *app, MpxPanelKind kind);
 /* From a grid with its focus on a photo. */
 void mpx_photo_open(MpxApp *app);
+/* Whether mpx_panel_options would have a row. */
+bool mpx_panel_has_options(const MpxApp *app, const MpxCatalogItem *item,
+                           bool on_page);
 /* The options of item. on_page: from its own page, which has buttons too. */
 void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page);
 MpxPanelKind mpx_panel_top(const MpxApp *app);

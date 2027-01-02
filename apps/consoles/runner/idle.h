@@ -23,6 +23,19 @@ static inline void mpx_console_draw(MpxConsoleAppState *s) {
   (void)hal->gfx.end_frame(hal->gfx.ctx);
 }
 
+/* The last Home with its pictures, as far as this console could keep them. */
+static inline void mpx_console_show_kept(MpxConsoleAppState *s) {
+  if (!s->app.home_shown) {
+    return;
+  }
+  (void)mpx_app_tick(&s->app, NULL, s->now_ms);
+  mpx_console_draw(s); /* Which also says what pictures it needs. */
+  if (mpx_artwork_put_kept(&s->artwork, &s->app, &s->hal->gfx, &s->hal->storage,
+                           s->plex_io, sizeof(s->plex_io))) {
+    mpx_console_draw(s);
+  }
+}
+
 /* One look at the controller while a request waits. The answer still belongs
  * to the frame that asked, so a seek is kept for the next one. */
 static inline void mpx_console_idle_tick(MpxConsoleAppState *s,

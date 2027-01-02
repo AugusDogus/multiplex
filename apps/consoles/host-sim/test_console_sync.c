@@ -836,31 +836,44 @@ static void go_home(Client *c) {
 
 /* Moves Home's focus to a title, on the shelf called heading or on any that
  * has it. */
-static void focus_title(Client *c, const char *heading, const char *key) {
-  MpxApp *app = &c->s->app;
-  go_home(c);
-  for (size_t row = 0u; row < app->home_count; ++row) {
-    const MpxShelf *shelf = &app->home[row];
+static bool find_on_home(const MpxApp *app, const char *heading, const char *key,
+                         size_t *row, uint32_t *col) {
+  for (*row = 0u; *row < app->home_count; ++*row) {
+    const MpxShelf *shelf = &app->home[*row];
     if (shelf->list.source != MPX_SOURCE_SERVER ||
         (heading != NULL && strcmp(shelf->list.heading, heading) != 0)) {
       continue;
     }
-    for (uint32_t col = 0u; col < shelf->list.total; ++col) {
-      const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, col);
-      if (item == NULL || strcmp(item->rating_key, key) != 0) {
-        continue;
+    for (*col = 0u; *col < shelf->list.total; ++*col) {
+      const MpxCatalogItem *item = mpx_list_at(&shelf->list, shelf->items, *col);
+      if (item != NULL && strcmp(item->rating_key, key) == 0) {
+        return true;
       }
-      while (app->home_row != row) {
-        press(c, app->home_row < row ? MPX_BTN_DOWN : MPX_BTN_UP);
-      }
-      while (shelf->list.focus != col) {
-        press(c, shelf->list.focus < col ? MPX_BTN_RIGHT : MPX_BTN_LEFT);
-      }
+    }
+  }
+  return false;
+}
+
+/* One step at a time: a shelf that comes late goes in over the focused one. */
+static void focus_title(Client *c, const char *heading, const char *key) {
+  const MpxApp *app = &c->s->app;
+  go_home(c);
+  for (int steps = 0; steps < 100; ++steps) {
+    size_t row;
+    uint32_t col;
+    CHECK(find_on_home(app, heading, key, &row, &col), "%s finds %s on Home",
+          c->name, key);
+    const uint32_t at = app->home[row].list.focus;
+    if (app->home_row != row) {
+      press(c, app->home_row < row ? MPX_BTN_DOWN : MPX_BTN_UP);
+    } else if (at != col) {
+      press(c, at < col ? MPX_BTN_RIGHT : MPX_BTN_LEFT);
+    } else {
       settle();
       return;
     }
   }
-  CHECK(false, "%s finds %s on Home", c->name, key);
+  CHECK(false, "%s gets to %s on Home", c->name, key);
 }
 
 /* Home -> the title's page. */
@@ -1789,6 +1802,7 @@ static void test_library(void) {
         "initial Plex sidebar order");
   press(&g_a, MPX_BTN_BACK);
   CHECK(app->menu_open, "the menu opens");
+  press(&g_a, MPX_BTN_DOWN); /* Past the Watchlist. */
   press(&g_a, MPX_BTN_DOWN);
   press(&g_a, MPX_BTN_MENU);
   choose_option("Unpin Library");

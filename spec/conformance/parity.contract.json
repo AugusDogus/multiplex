@@ -50,7 +50,7 @@
     "phoneTools": ["Watchlist", "Search", "Account"]
   },
   "tvNavigation": {
-    "description": "Menu and page tabs of every remote- or gamepad-driven client (Apple TV, Android TV, consoles), in order, by label. Pinned libraries go between leading and trailing under their own names. See spec/design/tv.md.",
+    "description": "Menu and page tabs of every remote- or gamepad-driven client (Apple TV, Android TV, consoles), in order, by label. Pinned libraries go between leading and trailing under their own names. Apple TV and the consoles have the Watchlist right after Home instead of after All Libraries. See spec/design/tv.md.",
     "menuLeading": ["Search", "Home"],
     "menuTrailing": ["Live TV", "All Libraries", "Watchlist", "Downloads"],
     "libraryTabs": ["Recommended", "Library", "Collections", "Playlists", "Categories"],

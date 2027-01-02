@@ -33,21 +33,10 @@ static bool action_busy(const MpxApp *app, MpxItemAction action) {
   case MPX_ACTION_WATCHED:
     return request->kind == MPX_REQUEST_HISTORY;
   case MPX_ACTION_WATCHLIST:
-    return request->kind == MPX_REQUEST_WATCHLIST;
+    return request->kind == MPX_REQUEST_WATCHLIST || app->detail.watchlist_wanted;
   default:
     return false;
   }
-}
-
-/* What a button says, with the episode that a show goes on with. */
-static const char *action_label(const MpxApp *app, const MpxCatalogItem *item,
-                                MpxItemAction action, char which[48]) {
-  const char *label = mpx_nav_action_label(app, item, action);
-  if (action != MPX_ACTION_PLAY || item->type != MPX_ITEM_SHOW ||
-      app->detail.next[0] == '\0')
-    return label;
-  snprintf(which, 48u, "%s %s", label, app->detail.next);
-  return which;
 }
 
 int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
@@ -59,9 +48,8 @@ int16_t mpx_ui_actions(MpxUi *ui, const MpxCatalogItem *item, int16_t y,
   for (size_t i = 0u; i < n; ++i) {
     bool here = focused && i == app->col;
     /* Without focus in the row, its first action still reads as the way in. */
-    char which[48];
     const char *label = here || (!focused && i == 0u)
-                            ? action_label(app, item, actions[i], which)
+                            ? mpx_nav_action_label(app, item, actions[i])
                             : NULL;
     const int16_t w =
         mpx_ui_button(ui, x, y, ui->action, action_icon(app, actions[i]), label,
@@ -133,7 +121,8 @@ void mpx_page_item_tick(MpxApp *app, uint32_t pressed) {
         shelf != NULL ? mpx_list_at(&shelf->list, shelf->items,
                                     shelf->list.focus)
                       : &app->item;
-    if (item != NULL && item->type != MPX_ITEM_PERSON)
+    if (item != NULL && item->type != MPX_ITEM_PERSON &&
+        mpx_panel_has_options(app, item, shelf == NULL))
       mpx_panel_options(app, item, shelf == NULL);
   } else if ((pressed & MPX_BTN_PLAY_PAUSE) != 0u) {
     mpx_nav_act(app, person ? mpx_nav_shelf_item(app) : &app->item,
@@ -245,7 +234,14 @@ void mpx_page_item_render(MpxUi *ui) {
                              : NULL;
   if (acts)
     y = actions_y(ui, here);
-  const char *credit = detail->director;
+  /* Which episode Play goes on with is said here: the button keeps its width. */
+  char credit[112 + 24];
+  if (item->type == MPX_ITEM_SHOW && detail->next[0] != '\0')
+    snprintf(credit, sizeof(credit), "Next: %s", detail->next);
+  else
+    mpx_copy_text(credit, sizeof(credit), detail->director);
+  /* It has its line before it is known. */
+  const bool credited = credit[0] != '\0' || loading;
   ui->genres = detail->genres[0] != '\0' ? detail->genres : NULL;
   ui->score = detail->score[0] != '\0' ? detail->score : NULL;
   int lines = 3;
@@ -253,7 +249,7 @@ void mpx_page_item_render(MpxUi *ui) {
    * takes what is left. */
   const int16_t credit_y = (int16_t)((y - line - mpx_ui_px(ui, 14)) & ~1);
   if (ui->sd) {
-    lines = ((credit[0] != '\0' ? credit_y : y) - ui->page_y -
+    lines = ((credited ? credit_y : y) - ui->page_y -
              mpx_ui_line(ui->font.display) - line - 2) /
             line;
     lines = lines > 3 ? 3 : lines;

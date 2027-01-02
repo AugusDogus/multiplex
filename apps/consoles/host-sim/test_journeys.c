@@ -1878,8 +1878,8 @@ static void journey_revoked(void) {
 /* ---- A saved sign-in and a server that does not answer --------------------- */
 
 static bool on_reach(void) { return app()->screen == MPX_SCREEN_REACH; }
-/* Home taking shape, with its menu, and not a word about the server. */
-static bool taking_shape(void) {
+/* Home as it was last, with its menu, and not a word about the server. */
+static bool as_it_was(void) {
   const MpxTouchState *touch = &app()->touch;
   bool rail = false, first = false;
   for (size_t i = 0u; i < touch->count; ++i) {
@@ -1887,7 +1887,7 @@ static bool taking_shape(void) {
     first = first || touch->targets[i].kind == MPX_TOUCH_TILE;
   }
   return state()->link == MPX_CONSOLE_LINK_WAITING &&
-         app()->screen == MPX_SCREEN_HOME && app()->home_count == 0u && rail && first &&
+         app()->screen == MPX_SCREEN_HOME && rail && first && says("Continue Watching") &&
          !says("Multiplex Local") && !says("Signed in");
 }
 static bool card(void) {
@@ -1919,10 +1919,10 @@ static void power_off(void) {
 static void restart(void) {
   power_off();
   g_left = 0u;
-  g_goal = taking_shape;
+  g_goal = as_it_was;
   g_goal_us = 0u;
   boot();
-  CHECK(g_goal_us != 0u, "Home takes shape meanwhile");
+  CHECK(g_goal_us != 0u, "Home is as it was meanwhile");
   no_freeze("while it connects");
   g_goal = NULL;
 }
@@ -1985,7 +1985,7 @@ static void journey_start_page(void) {
   g_left = 0u;
   boot();
   run_ms(300);
-  CHECK(taking_shape(), "Home takes shape");
+  CHECK(as_it_was(), "Home is as it was");
   CHECK(app()->library_count == rows && app()->has_live_tv == live,
         "with the menu it had");
   const uint16_t to = shows();
@@ -2067,7 +2067,7 @@ static void journey_reach_network(void) {
   g_left = 0u;
   boot();
   run_ms(4000);
-  CHECK(taking_shape(), "Home takes shape until then");
+  CHECK(as_it_was(), "Home takes shape until then");
   g_network = true;
   CHECK(until(at_home) < 1500u, "Home appears at once");
   still_signed_in();

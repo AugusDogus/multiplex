@@ -75,7 +75,9 @@ static inline MpxStatus mpx_console_open_home(MpxConsoleAppState *s,
   } else {
     mpx_loader_reset(&s->loader, &s->app, s->together_url);
   }
-  mpx_app_art_reset(&s->app);
+  if (!waited) { /* What was kept of it is on screen. */
+    mpx_app_art_reset(&s->app);
+  }
   mpx_console_wait(s, wait);
   MpxStatus st = mpx_plex_load_libraries(&s->plex, &s->app);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
@@ -83,6 +85,7 @@ static inline MpxStatus mpx_console_open_home(MpxConsoleAppState *s,
          (unsigned)s->app.library_count);
   if (st == MPX_OK) {
     mpx_console_set_link(s, MPX_CONSOLE_LINK_ONLINE);
+    mpx_loader_go_on(&s->loader, &s->app);
     if (waited) {
       mpx_app_reached(&s->app);
       return MPX_OK;

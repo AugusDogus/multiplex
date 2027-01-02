@@ -590,6 +590,11 @@ static void each_copy(MpxApp *app, const char *key, ItemChange change,
   for (size_t i = 0u; i < MPX_APP_SHELF_ITEMS; ++i)
     if (!strcmp(app->episodes.items[i].rating_key, key))
       change(&app->episodes.items[i], arg);
+  for (size_t i = 0u; i < app->known.row_cap; ++i)
+    for (uint32_t r = 0u; app->known.rows[i].key != 0u && r < app->known.rows[i].count;
+         ++r)
+      if (!strcmp(app->known.rows[i].rows[r].rating_key, key))
+        change(&app->known.rows[i].rows[r], arg);
 }
 
 static void drop_home_shelf(MpxApp *app, size_t index) {
@@ -623,6 +628,7 @@ void mpx_app_apply_history(MpxApp *app, const char *key,
         continue;
       mpx_list_drop(list, shelf->items, i);
       mpx_nav_scroll_shelf(app, list);
+      app->home_changed = true;
       if (list->total == 0u)
         drop_home_shelf(app, s);
       return;
@@ -938,8 +944,10 @@ MpxStatus mpx_app_tick(MpxApp *app, const MpxInputState *input,
       mpx_music_barred(app) && place == place_of(app))
     app->on_song = true;
   if (app->screen != MPX_SCREEN_PLAYER && app->screen != MPX_SCREEN_PIN_AUTH &&
-      app->screen != MPX_SCREEN_REACH)
+      app->screen != MPX_SCREEN_REACH) {
+    mpx_known_recall(app);
     follow_focus(app);
+  }
   return MPX_OK;
 }
 
@@ -1154,6 +1162,7 @@ MpxStatus mpx_app_seed_demo(MpxApp *app) {
   demo_shelf(&app->home[2], "Recently Added TV", MPX_SHAPE_POSTER, demo_shows,
              sizeof(demo_shows) / sizeof(demo_shows[0]));
   app->home_count = 3u;
+  app->home_shown = true;
   app->home_row = 0u;
 
   app->playing = demo_item(&demo_movies[0]);

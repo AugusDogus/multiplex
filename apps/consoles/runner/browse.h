@@ -50,7 +50,14 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   mpx_console_wait(s, mpx_console_browse_wait(&s->app));
   s->wait_plays = true;
   const uint64_t said = s->app.message_ms;
-  MpxStatus st = mpx_loader_step(&s->loader, &s->plex, &s->app, &event);
+  MpxStatus st = MPX_OK;
+  /* Pictures of what is on screen come before rows that are not. */
+  if (s->app.want_count > 0u && s->app.screen != MPX_SCREEN_PLAYER &&
+      !s->plex.server_away && mpx_loader_may_wait(&s->loader, &s->app)) {
+    event = MPX_LOADER_IDLE;
+  } else {
+    st = mpx_loader_step(&s->loader, &s->plex, &s->app, &event);
+  }
   if (s->app.message_ms > said) {
     printf("MPX_PLEX said http=%u plex_tv=%d\n", (unsigned)s->plex.last_status,
            (int)s->plex.last_plex);
@@ -58,7 +65,8 @@ static inline void mpx_console_browse(MpxConsoleAppState *s) {
   /* One that is away would keep each picture waiting, and none would be asked for
    * a second time. */
   if (st == MPX_OK && event == MPX_LOADER_IDLE && !s->plex.server_away) {
-    mpx_artwork_step(&s->artwork, &s->app, &s->plex, &s->hal->gfx);
+    mpx_artwork_step(&s->artwork, &s->app, &s->plex, &s->hal->gfx,
+                     &s->hal->storage);
   }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
   if (st == MPX_ERR_UNAUTHORIZED) {

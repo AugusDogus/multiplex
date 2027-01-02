@@ -206,6 +206,14 @@ static const char *const sort_queries[][2] = {
     {"year:desc", "year"},
     {"rating:desc", "rating"}};
 
+const char mpx_watchlist_path[] =
+    "/library/sections/watchlist/all?sort=watchlistedAt:desc";
+
+bool mpx_nav_on_watchlist(const MpxApp *app) {
+  return app->screen == MPX_SCREEN_LIST &&
+         app->grid.list.source == MPX_SOURCE_DISCOVER;
+}
+
 /* Covers are square, and posters are not. */
 static MpxTileShape shape_of(MpxItemType type) {
   return type == MPX_ITEM_ARTIST || type == MPX_ITEM_ALBUM ||
@@ -221,7 +229,8 @@ static void grid_open(MpxApp *app, const char *path, const char *heading,
   mpx_list_init(&grid->list, grid->items, MPX_APP_GRID_ITEMS, MPX_APP_GRID_PAGE,
                 shape, heading);
   mpx_copy_text(grid->list.path, sizeof(grid->list.path), path);
-  grid->list.source = MPX_SOURCE_SERVER;
+  grid->list.source = strcmp(path, mpx_watchlist_path) ? MPX_SOURCE_SERVER
+                                                       : MPX_SOURCE_DISCOVER;
   grid->list.assume = assume;
   grid->list.load = MPX_LOAD_WANTED;
   app->play_list.load = MPX_LOAD_WANTED;
@@ -263,28 +272,69 @@ static void plain_filters(MpxApp *app) {
   app->filter_count = 1u;
 }
 
+/* The open library as its sort and filters have it. */
+static void library_path(const MpxApp *app, char *path, size_t cap) {
+  const MpxLibrary *lib = &app->libraries[app->library];
+  char of_type[16] = "";
+  /* Albums and photos side by side, as they lie in its folders. */
+  if (lib->type != MPX_ITEM_PHOTO)
+    snprintf(of_type, sizeof(of_type), "type=%u&", mpx_item_type_number(lib->type));
+  snprintf(path, cap, "/library/sections/%s/all?%ssort=%s", lib->key, of_type,
+           sort_queries[app->sort % (sizeof(sort_queries) / sizeof(sort_queries[0]))]
+                       [app->sort_back]);
+  add_filters(app, path, cap);
+}
+
+/* A listing by name has letters to jump to, and those of last time until they are
+ * read again. */
+static void letters_open(MpxApp *app, bool any) {
+  app->letters_load = any ? MPX_LOAD_WANTED : MPX_LOAD_IDLE;
+  app->letter_count = 0u;
+  if (!any)
+    return;
+  const MpxKnownLibrary *known = mpx_known_library(app);
+  memcpy(app->letters, known->letters, sizeof(app->letters));
+  app->letter_count = known->letter_count;
+}
+
+static bool by_letter(const MpxApp *app) {
+  return app->sort == 0u && !app->sort_back && !mpx_app_filtered(app) &&
+         app->libraries[app->library].type != MPX_ITEM_PHOTO;
+}
+
+void mpx_nav_renew_grid(MpxApp *app, uint8_t chip) {
+  MpxList *list = &app->grid.list;
+  if (list->load != MPX_LOAD_READY || app->is_demo_mode) {
+    mpx_nav_reload_grid(app);
+    return;
+  }
+  library_path(app, list->path, sizeof(list->path));
+  list->again = MPX_AGAIN_OTHER;
+  list->retry_ms = 0u;
+  app->letters_due = by_letter(app);
+  app->chip = chip;
+}
+
+void mpx_list_renewed(MpxApp *app, MpxList *list, MpxCatalogItem *items) {
+  for (uint16_t i = 0u; i < list->cap; ++i)
+    items[i].slot = 0u;
+  list->load = MPX_LOAD_WANTED;
+  list->again = MPX_AGAIN_NO;
+  list->total = list->focus = 0u;
+  list->scroll_from = list->scroll_to = 0;
+  letters_open(app, app->letters_due);
+}
+
 void mpx_nav_reload_grid(MpxApp *app) {
   const MpxLibrary *lib = &app->libraries[app->library];
-  const unsigned type = mpx_item_type_number(lib->type);
   const MpxTileShape shape = shape_of(lib->type);
-  /* Albums and photos side by side, as they lie in its folders. */
-  const bool photos = lib->type == MPX_ITEM_PHOTO;
-  char path[224], of_type[16] = "";
-  if (!photos)
-    snprintf(of_type, sizeof(of_type), "type=%u&", type);
-  app->letters_load = MPX_LOAD_IDLE;
-  app->letter_count = 0u;
+  char path[224];
+  letters_open(app, false);
   switch (app->tab) {
   case MPX_TAB_LIBRARY:
-    snprintf(path, sizeof(path), "/library/sections/%s/all?%ssort=%s",
-             lib->key, of_type,
-             sort_queries[app->sort % (sizeof(sort_queries) /
-                                       sizeof(sort_queries[0]))]
-                         [app->sort_back]);
-    add_filters(app, path, sizeof(path));
+    library_path(app, path, sizeof(path));
     grid_open(app, path, lib->title, shape, lib->type);
-    if (app->sort == 0u && !app->sort_back && !mpx_app_filtered(app) && !photos)
-      app->letters_load = MPX_LOAD_WANTED;
+    letters_open(app, by_letter(app));
     break;
   case MPX_TAB_COLLECTIONS:
     snprintf(path, sizeof(path), "/library/sections/%s/collections", lib->key);
@@ -309,6 +359,7 @@ void mpx_nav_set_tab(MpxApp *app, uint8_t tab) {
   app->col = 0u;
   app->shelf_count = 0u;
   app->shelves_load = MPX_LOAD_IDLE;
+  app->shelves_again = false;
   if (tab == MPX_TAB_RECOMMENDED)
     app->shelves_load = MPX_LOAD_WANTED;
   else
@@ -443,7 +494,8 @@ static void enter(MpxApp *app) {
   char path[224];
   switch (app->screen) {
   case MPX_SCREEN_LIBRARY:
-    app->tab_mask = 1u << MPX_TAB_RECOMMENDED | 1u << MPX_TAB_LIBRARY;
+    app->tab_mask = (uint8_t)(1u << MPX_TAB_RECOMMENDED | 1u << MPX_TAB_LIBRARY |
+                              mpx_known_library(app)->tab_mask);
     app->tabs_load = MPX_LOAD_WANTED;
     mpx_nav_set_tab(app, app->tab);
     break;
@@ -515,8 +567,8 @@ static void enter(MpxApp *app) {
 static MpxList *focused_list(MpxApp *app) {
   switch (app->screen) {
   case MPX_SCREEN_HOME:
-    return app->home_row < app->home_count ? &app->home[app->home_row].list
-                                           : NULL;
+    return app->home_row < mpx_app_home_rows(app) ? &app->home[app->home_row].list
+                                                  : NULL;
   case MPX_SCREEN_LIBRARY:
     if (app->tab != MPX_TAB_RECOMMENDED)
       return app->row >= 2u ? &app->grid.list : NULL;
@@ -549,6 +601,10 @@ static MpxList *focused_list(MpxApp *app) {
   }
 }
 
+size_t mpx_app_home_rows(const MpxApp *app) {
+  return app->home_shown || app->home_load == MPX_LOAD_READY ? app->home_count : 0u;
+}
+
 const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
   if (app == NULL)
     return NULL;
@@ -561,7 +617,7 @@ const MpxCatalogItem *mpx_app_focused_item(const MpxApp *app) {
       (app->row == 0u && mpx_play_list_open(app) != NULL))
     return &app->item;
   if (app->screen == MPX_SCREEN_HOME) {
-    if (app->home_row >= app->home_count)
+    if (app->home_row >= mpx_app_home_rows(app))
       return NULL;
     const MpxShelf *shelf = &app->home[app->home_row];
     return mpx_list_at(&shelf->list, shelf->items, shelf->list.focus);
@@ -651,6 +707,10 @@ static bool intact(const MpxApp *app, const MpxPageRef *ref) {
 
 static void settle(MpxApp *app) {
   app->prev_screen = app->screen;
+  app->live_late = false;
+  if (app->home_pushed) /* Nobody touched Home since. */
+    app->home_row = 0u;
+  app->home_pushed = false;
   app->panel_depth = 0u;
   app->menu_open = false;
   app->page_opened = true;
@@ -981,8 +1041,7 @@ void mpx_app_open_item(MpxApp *app, const MpxCatalogItem *item) {
   case MPX_ITEM_PLAYLIST:
     break;
   }
-  if (app->screen == MPX_SCREEN_HOME && app->home_row < app->home_count &&
-      app->home[app->home_row].list.source == MPX_SOURCE_DISCOVER) {
+  if (mpx_nav_on_watchlist(app)) {
     /* A watchlisted title is a Discover entry; find it on this server first. */
     mpx_nav_request(app, MPX_REQUEST_OPEN_WATCHLISTED);
     return;
@@ -1025,10 +1084,13 @@ size_t mpx_nav_actions(const MpxApp *app, const MpxCatalogItem *item,
   out[n++] = MPX_ACTION_ROOM;
   if (!app->is_demo_mode)
     out[n++] = MPX_ACTION_WATCHED;
-  if (app->screen == MPX_SCREEN_DETAIL &&
-      app->detail.watchlist != MPX_WATCHLIST_UNKNOWN)
+  /* It has its place before it is known whether the title is on it. */
+  if (app->screen == MPX_SCREEN_DETAIL && !app->is_demo_mode &&
+      (app->detail.watchlist != MPX_WATCHLIST_UNKNOWN ||
+       (item->on_plex && !app->detail.watchlist_asked)))
     out[n++] = MPX_ACTION_WATCHLIST;
-  out[n++] = MPX_ACTION_MORE;
+  if (mpx_panel_has_options(app, item, true))
+    out[n++] = MPX_ACTION_MORE;
   return n;
 }
 
@@ -1091,6 +1153,10 @@ void mpx_nav_act(MpxApp *app, const MpxCatalogItem *item,
     mpx_copy_text(app->request.key, sizeof(app->request.key), item->rating_key);
     return;
   case MPX_ACTION_WATCHLIST:
+    if (app->detail.watchlist == MPX_WATCHLIST_UNKNOWN) {
+      app->detail.watchlist_wanted = true; /* Once that is known. */
+      return;
+    }
     mpx_nav_request(app, MPX_REQUEST_WATCHLIST);
     app->request.on = app->detail.watchlist != MPX_WATCHLIST_ON;
     return;
@@ -1122,6 +1188,9 @@ size_t mpx_nav_menu_rows(const MpxApp *app, MpxMenuRow rows[MPX_MENU_ROWS]) {
                            MPX_ICON_PERSON};
   rows[n++] = (MpxMenuRow){MPX_MENU_SEARCH, 0u, "Search", MPX_ICON_SEARCH};
   rows[n++] = (MpxMenuRow){MPX_MENU_HOME, 0u, "Home", MPX_ICON_HOME};
+  if (!app->is_demo_mode)
+    rows[n++] =
+        (MpxMenuRow){MPX_MENU_WATCHLIST, 0u, "Watchlist", MPX_ICON_BOOKMARK_ON};
   for (size_t i = 0u; i < app->library_count; ++i)
     if (!pinned || app->libraries[i].pinned)
       rows[n++] = (MpxMenuRow){MPX_MENU_LIBRARY, (uint16_t)i,
@@ -1143,9 +1212,11 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
   /* A page opened from another belongs to the one at the bottom. */
   MpxScreen screen = app->screen;
   uint16_t library = app->library;
+  const char *list = app->grid.list.path;
   if (app->stack_depth > 0u) {
     screen = app->stack[0].screen;
     library = app->stack[0].library;
+    list = app->stack[0].list_path;
   }
   for (size_t i = 0u; i < n; ++i) {
     /* A library that is not in the menu is one of all of them. */
@@ -1153,6 +1224,8 @@ size_t mpx_nav_menu_here(const MpxApp *app) {
         (rows[i].kind == MPX_MENU_ALL && screen == MPX_SCREEN_LIBRARY))
       other = i;
     if ((rows[i].kind == MPX_MENU_SEARCH && screen == MPX_SCREEN_SEARCH) ||
+        (rows[i].kind == MPX_MENU_WATCHLIST && screen == MPX_SCREEN_LIST &&
+         !strcmp(list, mpx_watchlist_path)) ||
         (rows[i].kind == MPX_MENU_LIVE && screen == MPX_SCREEN_GUIDE) ||
         (rows[i].kind == MPX_MENU_ALL && screen == MPX_SCREEN_LIBRARIES) ||
         (rows[i].kind == MPX_MENU_LIBRARY && screen == MPX_SCREEN_LIBRARY &&
@@ -1167,6 +1240,7 @@ void mpx_nav_open_menu(MpxApp *app) {
   if (app->repeating)
     return;
   app->menu_open = true;
+  app->live_late = false;
   app->panel_ms = app->now_ms;
   app->menu_focus = (uint8_t)mpx_nav_menu_here(app);
 }
@@ -1204,6 +1278,9 @@ void mpx_nav_tick_menu(MpxApp *app, uint32_t pressed) {
     case MPX_MENU_HOME:
       mpx_nav_go(app, MPX_SCREEN_HOME);
       break;
+    case MPX_MENU_WATCHLIST:
+      mpx_nav_open_list(app, mpx_watchlist_path, "Watchlist", MPX_ITEM_MOVIE);
+      break;
     case MPX_MENU_LIBRARY:
       mpx_nav_open_library(app, row.library);
       break;
@@ -1232,6 +1309,11 @@ typedef struct MenuRows {
 static void menu_rows(const MpxUi *ui, MenuRows *m) {
   const MpxApp *app = ui->app;
   m->n = mpx_nav_menu_rows(app, m->rows);
+  for (size_t i = 0u; app->live_late && i < m->n; ++i)
+    if (m->rows[i].kind == MPX_MENU_LIVE) {
+      --m->n;
+      memmove(&m->rows[i], &m->rows[i + 1u], (m->n - i) * sizeof(m->rows[0]));
+    }
   m->here = mpx_nav_menu_here(app);
   const int16_t inset = ui->safe.x < ui->hint_h ? ui->safe.x : ui->hint_h;
   const size_t fit = (size_t)((ui->vp.h - 2 * inset) / ui->menu_row);

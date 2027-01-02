@@ -50,9 +50,11 @@ static void move(MpxApp *app, uint32_t pressed) {
     app->prompt_col = (uint8_t)to;
 }
 
+/* Over the last Home it takes more than a server that is slow. */
 static bool has_words(const MpxApp *app) {
   return app->reach.why != MPX_REACH_FIRST ||
-         app->now_ms - app->reach.since_ms >= PATIENCE_MS;
+         (app->now_ms - app->reach.since_ms >= PATIENCE_MS &&
+          !(app->screen == MPX_SCREEN_HOME && app->home_shown));
 }
 
 void mpx_reach_follow(MpxApp *app) {
@@ -222,7 +224,7 @@ bool mpx_app_gone(const MpxApp *app) {
     return false;
   switch (app->screen) {
   case MPX_SCREEN_HOME:
-    return app->home_count == 0u && app->home_load != MPX_LOAD_READY;
+    return mpx_app_home_rows(app) == 0u && app->home_load != MPX_LOAD_READY;
   case MPX_SCREEN_LIBRARY:
     if (app->tab != MPX_TAB_RECOMMENDED)
       return app->grid.list.load != MPX_LOAD_READY;

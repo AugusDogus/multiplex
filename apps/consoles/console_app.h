@@ -189,11 +189,13 @@ static inline bool mpx_console_resume(MpxConsoleAppState *s,
   memcpy(s->app.server_name, saved->server, sizeof(s->app.server_name));
   memcpy(s->app.profile_name, saved->profile, sizeof(s->app.profile_name));
   mpx_console_read_menu(s);
+  mpx_console_read_home(s);
   s->app.reach = (MpxReach){.trying = true, .since_ms = s->now_ms};
   mpx_console_set_link(s, MPX_CONSOLE_LINK_WAITING);
   s->reach_tries = 0u;
-  /* Home, taking shape until the server answers. */
+  /* Home as it was, or taking shape until the server answers. */
   (void)mpx_app_set_screen(&s->app, MPX_SCREEN_HOME);
+  mpx_console_show_kept(s);
   return true;
 }
 
@@ -222,6 +224,10 @@ mpx_console_app_start(MpxConsoleAppState *s, MpxPlatformHal *hal,
   s->hal = hal;
   MpxStatus st = mpx_app_init(&s->app, cfg, 0u);
   s->app.system_dims = hooks.system_dims;
+  s->app.known = (MpxKnown){.rows = s->known_rows,
+                            .row_cap = MPX_CONSOLE_KNOWN_ROWS,
+                            .pages = s->known_pages,
+                            .page_cap = MPX_CONSOLE_KNOWN_PAGES};
   if (hooks.quality_count > 0u) {
     mpx_app_set_qualities(&s->app, hooks.qualities, hooks.quality_count);
   }

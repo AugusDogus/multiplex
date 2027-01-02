@@ -79,8 +79,8 @@ static void add(Row *rows, size_t *n, Row row) {
     rows[(*n)++] = row;
 }
 
-static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
-  const MpxCatalogItem *item = &app->panel_item;
+static void item_rows(const MpxApp *app, const MpxCatalogItem *item, bool page,
+                      Row *rows, size_t *n) {
   const bool plays =
       item->type == MPX_ITEM_MOVIE || item->type == MPX_ITEM_EPISODE;
   const bool titled = plays || item->type == MPX_ITEM_SHOW ||
@@ -88,7 +88,6 @@ static void item_rows(const MpxApp *app, Row *rows, size_t *n) {
   const bool music = item->kind == MPX_MEDIA_MUSIC;
   const bool song = item->type == MPX_ITEM_TRACK;
   /* A page has buttons for the most common of these. */
-  const bool page = app->panel_on_page;
   const bool list =
       item->type == MPX_ITEM_COLLECTION || item->type == MPX_ITEM_PLAYLIST;
   if (item->type == MPX_ITEM_ROOM) {
@@ -293,7 +292,7 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   case MPX_PANEL_CHAPTERS:
     break;
   case MPX_PANEL_ITEM:
-    item_rows(app, rows, &n);
+    item_rows(app, &app->panel_item, app->panel_on_page, rows, &n);
     break;
   case MPX_PANEL_LIBRARY:
     if (app->panel_library < app->library_count)
@@ -414,6 +413,7 @@ static size_t panel_rows(const MpxApp *app, MpxPanelKind kind, Row *rows) {
   }
   case MPX_PANEL_SUMMARY:
   case MPX_PANEL_INFO:
+  case MPX_PANEL_TRACKS:
   case MPX_PANEL_ABOUT:
   case MPX_PANEL_NONE:
     break;
@@ -444,6 +444,8 @@ static const char *panel_title(const MpxApp *app, MpxPanelKind kind) {
     return "Sort By";
   case MPX_PANEL_INFO:
     return "Get Info";
+  case MPX_PANEL_TRACKS:
+    return app->info[app->info_open].label;
   case MPX_PANEL_PLAYLISTS:
     return "Add to Playlist";
   case MPX_PANEL_NAME:
@@ -505,7 +507,17 @@ static const char *panel_note(MpxPanelKind kind) {
   }
 }
 
+bool mpx_panel_has_options(const MpxApp *app, const MpxCatalogItem *item,
+                           bool on_page) {
+  Row rows[ROWS_MAX];
+  size_t n = 0u;
+  item_rows(app, item, on_page, rows, &n);
+  return n > 0u;
+}
+
 void mpx_panel_options(MpxApp *app, const MpxCatalogItem *item, bool on_page) {
+  if (!mpx_panel_has_options(app, item, on_page))
+    return;
   app->panel_item = *item;
   app->panel_on_page = on_page;
   mpx_panel_open(app, MPX_PANEL_ITEM);
@@ -701,7 +713,7 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
     app->sort_back = app->sort == row->arg && !app->sort_back;
     app->sort = (uint8_t)row->arg;
     app->panel_depth = 0u;
-    mpx_nav_reload_grid(app);
+    mpx_nav_renew_grid(app, 1u);
     return;
   case ROW_FILTER:
     /* The panel stays, for another. */
@@ -713,7 +725,7 @@ static void choose(MpxApp *app, MpxPanelKind kind, const Row *row) {
       MpxFilterValue *set = &app->filters[row->arg].set;
       *set = set->key[0] != '\0' ? (MpxFilterValue){0} : (MpxFilterValue){.key = "1"};
     }
-    mpx_nav_reload_grid(app);
+    mpx_nav_renew_grid(app, 0u);
     return;
   case ROW_VALUES:
     app->panel_filter = (uint8_t)row->arg;
@@ -859,7 +871,55 @@ static void tick_values(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
   /* Chosen again, it is let go. */
   *set = strcmp(set->key, value->key) ? *value : (MpxFilterValue){0};
   --app->panel_depth;
-  mpx_nav_reload_grid(app);
+  mpx_nav_renew_grid(app, 0u);
+}
+
+/* The rows of Get Info that this panel lists: all but the tracks behind a line, or
+ * only those. */
+static void info_range(const MpxApp *app, MpxPanelKind kind, size_t *from,
+                       size_t *to) {
+  const bool tracks = kind == MPX_PANEL_TRACKS;
+  *from = tracks ? app->info_open + 1u : 0u;
+  *to = tracks ? *from + app->info[app->info_open].tracks : app->info_count;
+}
+
+static bool listed(const MpxApp *app, MpxPanelKind kind, size_t i) {
+  return kind == MPX_PANEL_TRACKS || !app->info[i].folded;
+}
+
+/* Up and Down go to the next line that opens while it is on screen, and scroll
+ * otherwise. */
+static void tick_info(MpxApp *app, MpxPanelLevel *level, uint32_t pressed) {
+  const MpxPanelKind kind = level->kind;
+  size_t from, to;
+  info_range(app, kind, &from, &to);
+  const int way = (pressed & MPX_BTN_UP) != 0u     ? -1
+                  : (pressed & MPX_BTN_DOWN) != 0u ? 1
+                                                   : 0;
+  if ((pressed & MPX_BTN_ACCEPT) != 0u && level->focus < app->info_count &&
+      app->info[level->focus].tracks > 0u && kind == MPX_PANEL_INFO) {
+    app->info_open = level->focus;
+    mpx_panel_open(app, MPX_PANEL_TRACKS);
+    return;
+  }
+  if (way == 0 || app->info_count == 0u)
+    return;
+  const size_t top = from + level->scroll;
+  for (size_t i = level->focus + (size_t)way;
+       i >= top && i < app->info_shown && i < to; i += (size_t)way)
+    if (app->info[i].tracks > 0u) {
+      level->focus = (uint8_t)i;
+      return;
+    }
+  if (way > 0 && app->info_end)
+    return;
+  size_t at = top;
+  for (int step = 0; step < 2; ++step)
+    do
+      at += (size_t)way;
+    while (at > from && at < to && !listed(app, kind, at));
+  if (at < to || (way < 0 && top > from))
+    level->scroll = (uint8_t)(at < to && at > from ? at - from : 0u);
 }
 
 void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
@@ -900,11 +960,8 @@ void mpx_panel_tick(MpxApp *app, uint32_t pressed) {
     tick_chapters(app, level, pressed);
     return;
   }
-  if (level->kind == MPX_PANEL_INFO) {
-    if ((pressed & MPX_BTN_UP) != 0u && level->scroll > 0u)
-      level->scroll = (uint8_t)(level->scroll < 2u ? 0u : level->scroll - 2u);
-    else if ((pressed & MPX_BTN_DOWN) != 0u && !app->info_end)
-      level->scroll = (uint8_t)(level->scroll + 2u);
+  if (level->kind == MPX_PANEL_INFO || level->kind == MPX_PANEL_TRACKS) {
+    tick_info(app, level, pressed);
     return;
   }
   Row rows[ROWS_MAX];
@@ -1125,7 +1182,7 @@ static void render_values(MpxUi *ui, MpxRect area, uint32_t at) {
 }
 
 /* Up and Down scroll it, by rows. */
-static void render_info(MpxUi *ui, MpxRect area, size_t first) {
+static void render_info(MpxUi *ui, MpxRect area, const MpxPanelLevel *level) {
   MpxApp *app = ui->app;
   const int16_t small = mpx_ui_line(ui->font.note);
   const int16_t line = mpx_ui_line(ui->font.caption);
@@ -1141,20 +1198,37 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
                   "No media information is available for this item.");
     return;
   }
-  size_t i = first < app->info_count ? first : app->info_count - 1u;
-  for (; i < app->info_count; ++i) {
+  size_t i, count;
+  info_range(app, level->kind, &i, &count);
+  i += level->scroll;
+  const size_t first = i;
+  for (; i < count; ++i) {
     const MpxInfoRow *row = &app->info[i];
+    if (!listed(app, level->kind, i))
+      continue;
+    if (row->tracks > 0u) {
+      const int16_t above = i > first ? (int16_t)(gap / 2) : 0;
+      if (y + above + ui->menu_row > end)
+        break;
+      y = (int16_t)((y + above + 1) & ~1);
+      const Row line_row = {.label = row->label, .value = row->value, .action = ROW_OPEN};
+      render_row(ui, &line_row, (MpxRect){area.x, y, area.w, ui->menu_row},
+                 (uint32_t)i, i == level->focus);
+      y = (int16_t)(y + ui->menu_row);
+      continue;
+    }
     const bool heading = row->label[0] == '\0';
+    const bool facts = row->label[0] == ' '; /* What the line above is. */
     const uint8_t px = heading ? ui->font.body : ui->font.caption;
     const int16_t h = mpx_ui_paragraph_h(ui, area.w, row->value, px, 3);
     const int16_t above = heading && i > first ? gap : 0;
     /* SD has few lines, and words as large in both. */
     const bool beside =
-        ui->sd && !heading &&
+        ui->sd && !heading && !facts &&
         mpx_ui_width(ui, row->label, ui->font.caption) + line +
                 mpx_ui_width(ui, row->value, ui->font.caption) <=
             area.w;
-    if (y + above + (heading || beside ? 0 : small) + h > end)
+    if (y + above + (heading || facts || beside ? 0 : small) + h > end)
       break;
     y = (int16_t)((y + above + 1) & ~1);
     if (beside) {
@@ -1165,16 +1239,19 @@ static void render_info(MpxUi *ui, MpxRect area, size_t first) {
       y = (int16_t)((y + line + 1) & ~1);
       continue;
     }
-    if (!heading) {
+    if (!heading && !facts) {
       mpx_ui_text(ui, (MpxRect){area.x, y, area.w, small}, row->label,
                   MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.note, MPX_ALIGN_LEFT);
       y = (int16_t)(y + small);
     }
     mpx_ui_paragraph(ui, (MpxRect){area.x, y, area.w, 0}, row->value,
-                     MPX_COLOR_TEXT_PRIMARY_RGBA8, px, 3);
+                     facts ? MPX_COLOR_TEXT_SECONDARY_RGBA8
+                           : MPX_COLOR_TEXT_PRIMARY_RGBA8,
+                     px, 3);
     y = (int16_t)((y + h + (ui->sd ? gap / 2 : mpx_ui_px(ui, 14)) + 1) & ~1);
   }
-  app->info_end = i == app->info_count;
+  app->info_shown = i;
+  app->info_end = i == count;
   if (!app->info_end)
     mpx_ui_icon(ui, (MpxRect){area.x, end, line, line}, MPX_ICON_DOWN,
                 MPX_COLOR_TEXT_SECONDARY_RGBA8);
@@ -1311,8 +1388,8 @@ void mpx_ui_panel(MpxUi *ui) {
     render_chapters(ui, (MpxRect){x, y, w, 0}, level->at);
     return;
   }
-  if (level->kind == MPX_PANEL_INFO) {
-    render_info(ui, (MpxRect){x, y, w, 0}, level->scroll);
+  if (level->kind == MPX_PANEL_INFO || level->kind == MPX_PANEL_TRACKS) {
+    render_info(ui, (MpxRect){x, y, w, 0}, level);
     return;
   }
   if (level->kind == MPX_PANEL_ABOUT) {
@@ -1361,4 +1438,10 @@ void mpx_ui_panel(MpxUi *ui) {
                i == level->focus);
     y = (int16_t)(y + (h & ~1) + gap);
   }
+  if (level->kind == MPX_PANEL_PROFILE && app->panel_sure)
+    mpx_ui_paragraph(ui, (MpxRect){x, (int16_t)((y + row_h / 4) & ~1), w, 0},
+                     "This console forgets your sign-in, your searches and your "
+                     "Home. Your playback settings stay, and so does everything on "
+                     "your server.",
+                     MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.caption, 5);
 }
