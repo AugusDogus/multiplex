@@ -1,7 +1,9 @@
 package gg.multiplex.android
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -39,6 +42,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
@@ -46,14 +51,18 @@ import gg.multiplex.android.ui.PageReach
 import gg.multiplex.android.ui.PageReachScope
 import gg.multiplex.android.ui.TitleScroll
 import gg.multiplex.android.ui.UpNextCard
+import gg.multiplex.android.ui.primitives.FAST_SCROLL
+import gg.multiplex.android.ui.primitives.LocalGrip
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexShelf
+import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.pastEdge
 import gg.multiplex.android.ui.primitives.posterWidth
 import gg.multiplex.android.ui.screens.AccountDrawer
 import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.android.ui.screens.DrawerFrame
+import gg.multiplex.android.ui.screens.FileInfo
 import gg.multiplex.android.ui.screens.Guide
 import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
@@ -73,9 +82,12 @@ import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Subscription
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
+import gg.multiplex.core.media.FileBrief
 import gg.multiplex.core.media.Hub
+import gg.multiplex.core.media.InfoRow
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.PersonHit
+import gg.multiplex.core.media.TrackLine
 import gg.multiplex.core.net.PlexError
 import gg.multiplex.core.playback.MediaTrack
 import gg.multiplex.core.playback.PlaybackSetting
@@ -88,6 +100,7 @@ import gg.multiplex.core.syncplay.Seat as SyncplaySeat
 import gg.multiplex.core.syncplay.SyncplayMachine
 import gg.multiplex.core.together.Room
 import gg.multiplex.core.together.RoomUser
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -310,6 +323,97 @@ class PhoneScreensTest {
         shown = (4..6).map { movie("9$it", "Newest $it") } + shown
         compose.waitForIdle()
         assertEquals("what was looked at stays", place, topOf("Film 13"), 1f)
+    }
+
+    /** A grid as wide as a phone, with a button at the right edge of every third tile. */
+    private fun longGrid(pressed: MutableList<Int>, held: MutableList<Int>) = compose.setContent {
+        MultiplexTheme {
+            PosterGrid(bubble = { "M" }) {
+                items(3_000) { slot ->
+                    val grip = LocalGrip.current
+                    Box(Modifier.fillMaxWidth().height(200.dp).combinedClickable(onLongClick = { if (!grip.isHeld) held += slot }) { pressed += slot }) { Text("Film $slot") }
+                }
+            }
+        }
+    }
+
+    private fun firstShown(): Int = (0 until 3_000).first { compose.onAllNodesWithText("Film $it").fetchSemanticsNodes().isNotEmpty() }
+
+    @Test
+    fun `the handle of a long grid takes it anywhere, and leaves a tap to the tile under it`() {
+        val pressed = mutableListOf<Int>()
+        val held = mutableListOf<Int>()
+        longGrid(pressed, held)
+        val root = compose.onRoot()
+        // At rest there is no handle to take hold of: this only scrolls.
+        root.performTouchInput { swipe(Offset(right - 20f, top + 200f), Offset(right - 20f, top + 100f), 200) }
+        compose.waitForIdle()
+        val scrolled = firstShown()
+        assertTrue("$scrolled", scrolled < 12)
+        // It is there while the list has just moved. A tap on it is a tap on the tile.
+        root.performTouchInput { click(Offset(right - 20f, top + 40f)) }
+        compose.waitForIdle()
+        assertEquals(1, pressed.size)
+        root.performTouchInput { swipe(Offset(right - 20f, top + 200f), Offset(right - 20f, top + 150f), 200) }
+        root.performTouchInput {
+            down(Offset(right - 20f, top + 40f))
+            advanceEventTime(300)
+            repeat(20) { moveBy(Offset(0f, height / 40f)) }
+        }
+        compose.onNodeWithText("M", useUnmergedTree = true).assertExists()
+        root.performTouchInput { up() }
+        compose.waitForIdle()
+        assertTrue("${firstShown()}", firstShown() in 1_000..2_000)
+        assertEquals("nothing under the finger was pressed", 1 to 0, pressed.size to held.size)
+        compose.onNodeWithText("M", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `TalkBack steps through a long grid, and a short one has no handle`() {
+        var count by mutableIntStateOf(3_000)
+        compose.setContent { MultiplexTheme { PosterGrid { items(count) { Text("Film $it", Modifier.height(200.dp)) } } } }
+        compose.onNodeWithContentDescription(FAST_SCROLL).performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+        compose.waitForIdle()
+        assertTrue("${firstShown()}", firstShown() in 1_400..1_600)
+        count = 6
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(FAST_SCROLL).assertDoesNotExist()
+    }
+
+    @Test
+    fun `Get Info says how many tracks a file has, and lists them only when asked`() {
+        val subtitles = listOf(TrackLine("English", listOf("SRT", "SDH")), TrackLine("Italiano", listOf("SRT")), TrackLine("Polski", listOf("SRT", "Forced")))
+        compose.setContent { MultiplexTheme { FileInfo(FileBrief(null, "/films/heat.mkv", listOf(InfoRow("Size", "22 GB")), listOf(TrackLine("English", listOf("EAC3", "5.1"))), subtitles)) } }
+        compose.onNodeWithText("22 GB").assertExists()
+        compose.onNodeWithText("3 languages").assertExists()
+        compose.onNodeWithText("Polski").assertDoesNotExist()
+        compose.onNodeWithText("3 languages").performClick()
+        compose.onNodeWithText("Polski").assertExists()
+        compose.onNodeWithText("SRT · Forced").assertExists()
+        compose.onNodeWithText("3 languages").performClick()
+        compose.onNodeWithText("Polski").assertDoesNotExist()
+    }
+
+    @Test
+    fun `pulling a list down reads it again while its tiles stay`() {
+        var asked = 0
+        val answer = CompletableDeferred<Unit>()
+        compose.setContent {
+            MultiplexTheme {
+                PullToRefresh(0.dp, onRefresh = { asked++; answer.await() }) {
+                    LazyColumn(Modifier.fillMaxSize()) { items(films.size) { Text(films[it].title, Modifier.fillMaxWidth().height(80.dp)) } }
+                }
+            }
+        }
+        compose.onRoot().performTouchInput { swipe(Offset(centerX, 20f), Offset(centerX, bottom - 20f), 400) }
+        compose.waitForIdle()
+        assertEquals(1, asked)
+        compose.onNodeWithText("Film 1").assertExists()
+        compose.onNodeWithContentDescription("Refreshing").assertExists()
+        answer.complete(Unit)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Refreshing").assertDoesNotExist()
     }
 
     private val robin = PlexUser(1, "u1", "robin", "Robin", email = "robin@example.invalid", subscription = Subscription(active = true), subscriptionDescription = "Lifetime Plex Pass")

@@ -26,6 +26,7 @@ import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.screens.Drawer
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
+import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
@@ -56,6 +57,11 @@ internal sealed interface Page {
     /** Everything behind a hub's title. */
     data class Grid(val server: VerifiedServer, val title: String, val path: String) : Page {
         override val key: String get() = "grid:${server.machineIdentifier}:$path"
+    }
+
+    /** The titles of one [category], such as Comedy, of the library [source]. */
+    data class Category(val source: LibrarySource.OnServer, val category: LibraryCategory) : Page {
+        override val key: String get() = "category:${source.server.machineIdentifier}:${category.key}"
     }
 
     /** A member of a cast, with everything they are in on [server]. */

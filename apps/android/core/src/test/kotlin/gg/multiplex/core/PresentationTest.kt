@@ -8,6 +8,8 @@ import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaReport
+import gg.multiplex.core.media.Stream
+import gg.multiplex.core.media.TrackLine
 import gg.multiplex.core.net.ClientIdentity
 import gg.multiplex.core.net.PlexJson
 import gg.multiplex.core.playback.AutoPlay
@@ -96,6 +98,40 @@ class PresentationTest {
         assertTrue(InfoRow("Frame rate", "23.976 fps") in part.streams[0].rows)
         assertEquals(listOf("Version 1", "Version 2"), MediaReport.of(movie.copy(media = movie.media + movie.media)).map { it.label })
         assertTrue(MediaReport.of(episode).isEmpty())
+    }
+
+    @Test
+    fun `Get Info in short starts with what people look for, and counts the tracks`() {
+        val file = MediaReport.brief(movie).single()
+        assertNull("the only file needs no name", file.label)
+        assertEquals("/media/101.mkv", file.file)
+        assertEquals(listOf("Size", "Length", "Resolution", "HDR", "Sound", "Video", "Bitrate"), file.facts.map { it.label })
+        assertEquals(listOf("3.9 GB", "2m", "1080p (1920×1080)", "No", "English AC3 5.1", "H.264", "8.0 Mbps"), file.facts.map { it.value })
+        assertEquals("English", MediaReport.count(file.subtitles))
+        assertEquals(listOf("Version 1", "Version 2"), MediaReport.brief(movie.copy(media = movie.media + movie.media)).map { it.label })
+        assertTrue(MediaReport.brief(episode).isEmpty())
+    }
+
+    private fun withStreams(vararg streams: Stream) =
+        MediaReport.brief(movie.copy(media = movie.media.map { media -> media.copy(parts = media.parts.map { it.copy(streams = streams.toList()) }) })).single()
+
+    @Test
+    fun `a track is one line of its language, its format, and whether it is forced or SDH`() {
+        val file = withStreams(
+            Stream(1, 1, codec = "hevc", bitDepth = 10, colorTrc = "smpte2084"),
+            Stream(2, 2, codec = "eac3", language = "English", channels = 6),
+            Stream(3, 2, codec = "aac", language = "English", channels = 2, title = "Commentary"),
+            Stream(4, 3, codec = "srt", language = "English", forced = true),
+            Stream(5, 3, codec = "srt", language = "Italiano", hearingImpaired = true),
+            Stream(6, 3, codec = "pgs", title = "Signs"),
+        )
+        assertEquals(listOf(TrackLine("English", listOf("EAC3", "5.1")), TrackLine("English", listOf("AAC", "Stereo", "Commentary"))), file.audio)
+        assertEquals(listOf(TrackLine("English", listOf("SRT", "Forced")), TrackLine("Italiano", listOf("SRT", "SDH")), TrackLine("Unknown language", listOf("PGS", "Signs"))), file.subtitles)
+        assertEquals("2 tracks", MediaReport.count(file.audio))
+        assertEquals("3 languages", MediaReport.count(file.subtitles))
+        assertEquals("HDR10", file.facts.first { it.label == "HDR" }.value)
+        assertEquals("Dolby Vision", withStreams(Stream(1, 1, colorTrc = "smpte2084", dolbyVisionProfile = 8)).facts.first { it.label == "HDR" }.value)
+        assertTrue("nobody said", withStreams(Stream(1, 1, codec = "hevc")).facts.none { it.label == "HDR" })
     }
 
     @Test

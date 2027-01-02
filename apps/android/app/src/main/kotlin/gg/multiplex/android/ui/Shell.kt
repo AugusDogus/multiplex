@@ -62,7 +62,9 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexLogo
+import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.screens.AddToPlaylistSheet
+import gg.multiplex.android.ui.screens.CategoryPage
 import gg.multiplex.android.ui.screens.ContinueWatchingSheet
 import gg.multiplex.android.ui.screens.DownloadsScreen
 import gg.multiplex.android.ui.screens.GridPage
@@ -156,6 +158,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
     val source = when (page) {
         is Page.Item -> page.server
         is Page.Grid -> page.server
+        is Page.Category -> page.source.server
         is Page.Person -> page.server
         null -> when (nav.destination) {
             Destination.Library -> library?.server
@@ -189,12 +192,13 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
                 when (shown) {
                     is Page.Item -> ServerScope(viewModel, shown.server) { ItemPage(shown, viewModel) }
                     is Page.Grid -> ServerScope(viewModel, shown.server) { GridPage(shown, viewModel) }
+                    is Page.Category -> ServerScope(viewModel, shown.source.server) { CategoryPage(shown, viewModel) }
                     is Page.Person -> ServerScope(viewModel, shown.server) { PersonPage(shown, viewModel) }
                     Page.Lobby -> LobbyPage(viewModel, home)
                     Page.Search -> SearchScreen(viewModel, home, notice)
                     Page.Watchlist -> WatchlistScreen(home, viewModel)
                     null -> when (destination) {
-                        Destination.Home -> HomeScreen(home, viewModel)
+                        Destination.Home -> PullToRefresh(LocalChromePadding.current.calculateTopPadding(), viewModel::refreshHome) { HomeScreen(home, viewModel) }
                         Destination.Library -> LibraryScreen(library, home, viewModel)
                         Destination.LiveTv -> LiveTvPlace(liveTv, isLooking = shelves.any { it.libraries is Remote.Loading }, viewModel)
                         Destination.Downloads -> DownloadsScreen(home, viewModel)
@@ -370,6 +374,7 @@ private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, libr
             Breadcrumbs(crumbs(details.item, page.server, shelves, nav))
         }
         is Page.Grid -> BarTitle(page.title, nav::back)
+        is Page.Category -> BarTitle(page.category.title, nav::back, page.source.title)
         // The page itself says who it is.
         is Page.Person -> BarTitle("Cast & Crew", nav::back)
         Page.Lobby -> BarTitle("Watch Together", nav::back)

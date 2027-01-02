@@ -82,6 +82,10 @@ data class LetterIndex(val starts: List<LetterStart>) {
     /** The letter the title at [position] is under. */
     fun at(position: Int): LetterStart? = starts.lastOrNull { it.start <= position }
 
+    /** The same alphabet in a listing of [total] titles from Z to A. */
+    fun reversed(total: Int): LetterIndex =
+        LetterIndex(starts.mapIndexed { index, letter -> letter.copy(start = total - (starts.getOrNull(index + 1)?.start ?: total)) }.reversed())
+
     companion object {
         /** Only a listing from A to Z has letters to jump to. */
         fun applies(query: LibraryQuery): Boolean = query.sort == LibraryQuery.ByTitle

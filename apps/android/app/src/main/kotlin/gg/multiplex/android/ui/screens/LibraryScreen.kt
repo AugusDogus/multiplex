@@ -58,6 +58,7 @@ import gg.multiplex.android.Home
 import gg.multiplex.android.LibraryBrowser
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.LibraryTab
+import gg.multiplex.android.PagedItems
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.LibraryTitle
 import gg.multiplex.android.ui.Navigator
@@ -68,6 +69,7 @@ import gg.multiplex.android.ui.TitleSkeleton
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
+import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.StayAtStart
@@ -182,12 +184,17 @@ private fun SectionScreen(source: LibrarySource.OnServer, viewModel: AppViewMode
     val browser = remember(source.ref) { viewModel.catalog.library(source.server, source.section) }
     val tab by browser.tab.collectAsStateWithLifecycle()
     LaunchedEffect(browser, tab) { browser.reload() }
+    PullToRefresh(
+        LocalChromePadding.current.calculateTopPadding(),
+        onRefresh = { if (tab == LibraryTab.Playlists) viewModel.loadPlaylists(source.server, again = true)?.join() else browser.refreshTab() },
+    ) { SectionTab(tab, source, browser, viewModel) }
+}
+
+@Composable
+private fun SectionTab(tab: LibraryTab, source: LibrarySource.OnServer, browser: LibraryBrowser, viewModel: AppViewModel) {
     when (tab) {
         LibraryTab.Recommended -> Recommended(browser, viewModel)
-        LibraryTab.Library -> {
-            val items by browser.items.collectAsStateWithLifecycle()
-            PagedGrid(items, viewModel, empty = "Nothing in ${source.title} matches.") { LibraryControls(browser, items) }
-        }
+        LibraryTab.Library -> TitleGrid(browser, viewModel, empty = "Nothing in ${source.title} matches.") { LibraryControls(browser, it) }
         LibraryTab.Collections -> {
             val collections by browser.collections.collectAsStateWithLifecycle()
             Posters(collections, "No collections in this library.", browser::reload, viewModel) { it.asItem() }
@@ -203,6 +210,16 @@ private fun SectionScreen(source: LibrarySource.OnServer, viewModel: AppViewMode
             Categories(categories, browser)
         }
     }
+}
+
+/** The titles [browser] lists, which the handle goes through by their letter or date. */
+@Composable
+internal fun TitleGrid(browser: LibraryBrowser, viewModel: AppViewModel, empty: String, controls: @Composable (PagedItems) -> Unit) {
+    val items by browser.items.collectAsStateWithLifecycle()
+    val query by browser.query.collectAsStateWithLifecycle()
+    val letters by browser.letters.collectAsStateWithLifecycle()
+    LaunchedEffect(browser, query) { browser.loadLetters(backwards = true) }
+    PagedGrid(items, viewModel, empty, query.sort, letters) { controls(items) }
 }
 
 @Composable
