@@ -189,7 +189,7 @@ static bool put(char *out, size_t cap, size_t *n, const char *text, bool path) {
   const size_t skip =
       path && !strncmp(text, pictures, sizeof(pictures) - 1u) ? sizeof(pictures) - 1u : 0u;
   const size_t len = strlen(text + skip) + (skip > 0u ? 1u : 0u);
-  if (*n + len + 2u > cap)
+  if (*n + len + 3u > cap) /* A new line may follow. */
     return false;
   if (skip > 0u)
     out[(*n)++] = '~';
@@ -268,10 +268,10 @@ size_t mpx_home_write(const MpxApp *app, const MpxShelf *shelf, char *out,
   return n;
 }
 
-/* The next field of a line, cut to what out holds. */
-static void take(const char **at, char *out, size_t cap) {
+/* The next field of a line, or nothing if out does not hold it. */
+static void take(const char **at, char *out, size_t cap, bool path) {
   const size_t len = strcspn(*at, "\t\n");
-  const bool short_path = (*at)[0] == '~';
+  const bool short_path = path && (*at)[0] == '~';
   const size_t lead = short_path ? sizeof(pictures) - 1u : 0u;
   const size_t from = short_path ? 1u : 0u;
   out[0] = '\0';
@@ -300,19 +300,19 @@ static bool read_title(const char *at, MpxTileShape shape, MpxCatalogItem *out) 
   out->watched = watched == 1;
   out->on_plex = on_plex == 1;
   char numbers[96], picture[MPX_APP_PATH_MAX];
-  take(&at, numbers, sizeof(numbers));
-  take(&at, out->rating_key, sizeof(out->rating_key));
-  take(&at, out->parent_key, sizeof(out->parent_key));
-  take(&at, out->show_key, sizeof(out->show_key));
-  take(&at, out->title, sizeof(out->title));
-  take(&at, out->show_title, sizeof(out->show_title));
-  take(&at, out->subtitle, sizeof(out->subtitle));
-  take(&at, out->metadata, sizeof(out->metadata));
-  take(&at, out->rating, sizeof(out->rating));
-  take(&at, out->summary, sizeof(out->summary));
-  take(&at, picture, sizeof(picture));
-  take(&at, out->art, sizeof(out->art));
-  take(&at, out->logo, sizeof(out->logo));
+  take(&at, numbers, sizeof(numbers), false);
+  take(&at, out->rating_key, sizeof(out->rating_key), false);
+  take(&at, out->parent_key, sizeof(out->parent_key), false);
+  take(&at, out->show_key, sizeof(out->show_key), false);
+  take(&at, out->title, sizeof(out->title), false);
+  take(&at, out->show_title, sizeof(out->show_title), false);
+  take(&at, out->subtitle, sizeof(out->subtitle), false);
+  take(&at, out->metadata, sizeof(out->metadata), false);
+  take(&at, out->rating, sizeof(out->rating), false);
+  take(&at, out->summary, sizeof(out->summary), false);
+  take(&at, picture, sizeof(picture), true);
+  take(&at, out->art, sizeof(out->art), true);
+  take(&at, out->logo, sizeof(out->logo), true);
   memcpy(shape == MPX_SHAPE_POSTER ? out->poster : out->thumb, picture,
          sizeof(picture));
   return out->rating_key[0] != '\0' && out->title[0] != '\0';
@@ -328,11 +328,11 @@ void mpx_home_read(MpxApp *app, const char *text) {
     return;
   MpxShelf *shelf = &app->home[app->home_count];
   char head[48], heading[MPX_APP_SUBTITLE_MAX];
-  take(&text, head, sizeof(head));
-  take(&text, heading, sizeof(heading));
+  take(&text, head, sizeof(head), false);
+  take(&text, heading, sizeof(heading), false);
   mpx_list_init(&shelf->list, shelf->items, MPX_APP_SHELF_ITEMS,
                 MPX_APP_SHELF_PAGE, (MpxTileShape)shape, heading);
-  take(&text, shelf->list.path, sizeof(shelf->list.path));
+  take(&text, shelf->list.path, sizeof(shelf->list.path), false);
   uint32_t n = 0u;
   for (; *text == '\n' && n < total; text += strcspn(text, "\n")) {
     MpxCatalogItem item;
