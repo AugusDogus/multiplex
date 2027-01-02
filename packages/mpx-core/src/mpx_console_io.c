@@ -221,8 +221,28 @@ static MpxKeyValueSlot *find_slot(MpxKeyValueStorage *kv, const char *key,
 
 enum { PATH_CAP = sizeof(((MpxKeyValueStorage *)0)->dir) + MPX_KV_KEY_MAX + 5 };
 static void file_path(char out[PATH_CAP], const MpxKeyValueStorage *kv,
-                      const char *key, bool temp) {
-  snprintf(out, PATH_CAP, "%s/%s%s", kv->dir, key, temp ? ".tmp" : "");
+                      const char *key, const char *end) {
+  snprintf(out, PATH_CAP, "%s/%s%s", kv->dir, key, end);
+}
+
+/* A PS3 and a Switch do not put one file in the place of another. The one before
+ * steps aside there, and kv_read finds it if the power goes in between. */
+static bool put_in_place(const char *tmp, const char *path, const char *old) {
+  if (!rename(tmp, path))
+    return true;
+  FILE *there = fopen(path, "rb");
+  if (!there) /* Then old may be all there is. */
+    return false;
+  fclose(there);
+  remove(old);
+  if (rename(path, old))
+    return false;
+  if (rename(tmp, path)) {
+    (void)rename(old, path);
+    return false;
+  }
+  remove(old);
+  return true;
 }
 
 static MpxStatus kv_read(void *ctx, const char *key, uint8_t *out, size_t cap,
@@ -233,8 +253,12 @@ static MpxStatus kv_read(void *ctx, const char *key, uint8_t *out, size_t cap,
   *len = 0;
   if (kv->dir[0]) {
     char path[PATH_CAP];
-    file_path(path, kv, key, false);
+    file_path(path, kv, key, "");
     FILE *f = fopen(path, "rb");
+    if (!f && errno == ENOENT) {
+      file_path(path, kv, key, ".old");
+      f = fopen(path, "rb");
+    }
     if (!f)
       return errno == ENOENT ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
     size_t n = fread(out, 1, cap, f);
@@ -263,19 +287,15 @@ static MpxStatus kv_write(void *ctx, const char *key, const uint8_t *data,
   if (!kv || !valid_key(key) || (!data && len))
     return MPX_ERR_INVALID_ARG;
   if (kv->dir[0]) {
-    char path[PATH_CAP], tmp[PATH_CAP];
-    file_path(path, kv, key, false);
-    file_path(tmp, kv, key, true);
+    char path[PATH_CAP], tmp[PATH_CAP], old[PATH_CAP];
+    file_path(path, kv, key, "");
+    file_path(tmp, kv, key, ".tmp");
+    file_path(old, kv, key, ".old");
     FILE *f = fopen(tmp, "wb");
     if (!f)
       return MPX_ERR_IO;
     bool failed = len && fwrite(data, 1, len, f) != len;
-    if (fclose(f) || failed) {
-      remove(tmp);
-      return MPX_ERR_IO;
-    }
-    /* A PS3 and a Switch do not put one file in the place of another. */
-    if (rename(tmp, path) && (remove(path) || rename(tmp, path))) {
+    if (fclose(f) || failed || !put_in_place(tmp, path, old)) {
       remove(tmp);
       return MPX_ERR_IO;
     }
@@ -299,9 +319,13 @@ static MpxStatus kv_delete(void *ctx, const char *key) {
     return MPX_ERR_INVALID_ARG;
   if (kv->dir[0]) {
     char path[PATH_CAP];
-    file_path(path, kv, key, false);
+    file_path(path, kv, key, ".old");
+    const bool had = remove(path) == 0;
+    if (!had && errno != ENOENT)
+      return MPX_ERR_IO;
+    file_path(path, kv, key, "");
     if (remove(path))
-      return errno == ENOENT ? MPX_ERR_NOT_FOUND : MPX_ERR_IO;
+      return errno != ENOENT ? MPX_ERR_IO : had ? MPX_OK : MPX_ERR_NOT_FOUND;
   } else {
     MpxKeyValueSlot *slot = find_slot(kv, key, false);
     if (!slot)
