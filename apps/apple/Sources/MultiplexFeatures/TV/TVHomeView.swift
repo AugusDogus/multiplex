@@ -171,10 +171,12 @@ struct TVWatchlistPage: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let isLoading = app.watchlist.isEmpty && !app.isWatchlistKnown
+        let problem = app.watchlist.isEmpty && !app.isWatchlistKnown ? app.watchlistProblem : nil
+        let isLoading = app.watchlist.isEmpty && !app.isWatchlistKnown && problem == nil
         TVGridPage(
             title: AppleScreenCopy.watchlist, isLoading: isLoading,
-            notice: app.watchlist.isEmpty && !isLoading ? .message(AppleScreenCopy.watchlistEmpty) : nil,
+            notice: problem.map { .failure(PageFailure(problem: $0) { Task { await app.refreshWatchlist() } }) }
+                ?? (app.watchlist.isEmpty && !isLoading ? .message(AppleScreenCopy.watchlistEmpty) : nil),
             resting: app.watchlist.first.flatMap(app.libraryItem(for:)).map { app.spotlight(for: $0) }
         ) {
             EmptyView()
