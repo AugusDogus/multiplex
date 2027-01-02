@@ -511,7 +511,11 @@ private struct BackToTop: ViewModifier {
             .onBack(when: isScrolled) {
                 withAnimation { position.scrollTo(edge: .top) }
                 Task {
-                    try? await Task.sleep(for: Self.scroll)
+                    // Focus that lands on the way would hold the page there.
+                    for _ in 0..<10 {
+                        try? await Task.sleep(for: Self.scroll)
+                        if !isScrolled { break }
+                    }
                     await stage?.requestFocus(fromTop: true)
                 }
             }
