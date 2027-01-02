@@ -131,7 +131,12 @@ static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
   if (LWP_CreateThread(&g_net_thread, bring_up_network, NULL, g_net_stack,
                        sizeof(g_net_stack), 64) < 0)
     return MPX_ERR_CAPACITY;
-  for (int i = 0; i < LIMIT_FRAMES && !atomic_load(&g_net_up); ++i)
+  /* With a sign-in on the card the last Home is there meanwhile. Only a code has to
+   * come from the network. */
+  MpxConsoleSaved saved;
+  const bool known = mpx_console_read_saved(&g_hal.storage, &saved) &&
+                     saved.machine[0] != '\0';
+  for (int i = 0; i < LIMIT_FRAMES && !known && !atomic_load(&g_net_up); ++i)
     VIDEO_WaitVSync();
 #else
   atomic_store(&g_net_up, mpx_gx_hal_init_network(&g_gx, true, 1) == MPX_OK);
