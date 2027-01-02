@@ -53,6 +53,8 @@ export interface EmulatorOptions {
   readonly fixture?: EmulateFixture;
   /** A folder of films to show in place of the made-up movies: see the README. */
   readonly films?: string;
+  /** Adds a Guest to each Plex Home, a profile without a server: see the README. */
+  readonly guest?: boolean;
 }
 
 export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
@@ -60,7 +62,8 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     options?.fixture ?? (process.env["MPX_EMULATE_FIXTURE"] === "stress" ? "stress" : "default");
   const folder = options?.films ?? process.env["MPX_EMULATE_FILMS"];
   const films: Films | undefined = folder ? readFilms(folder) : undefined;
-  let session = auth(fixture, films);
+  const hasGuest = options?.guest ?? process.env["MPX_EMULATE_GUEST"] === "1";
+  let session = auth(fixture, films, hasGuest);
   let catalog = library(fixture, films);
   /** The shared server has the same titles, and what was watched there is its own. */
   let archive = library(fixture, films);
@@ -79,7 +82,7 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     const path = url.pathname;
     if (req.method === "OPTIONS") return new Response(null, { status: 204 });
     if (req.method === "POST" && path === "/emulate/reset") {
-      session = auth(fixture, films);
+      session = auth(fixture, films, hasGuest);
       catalog = library(fixture, films);
       archive = library(fixture, films);
       transcodes.clear();
@@ -150,7 +153,9 @@ export function startEmulator(port = defaultPort, options?: EmulatorOptions) {
     if (path === "/:/timeline" && url.searchParams.get("state") === "stopped")
       await files.cutOff(id);
     if (read && path === "/api/v2/resources")
-      return Response.json(resources(url, token, fault.staleResources ?? false, fixture));
+      return Response.json(
+        session.isGuest(id) ? [] : resources(url, token, fault.staleResources ?? false, fixture),
+      );
     return (
       (await session.account(req, url, id, token)) ??
       (asked === archiveIdentifier ? archive : catalog)(req, url, id) ??

@@ -152,9 +152,28 @@ function profile(id: number, admin: boolean) {
   };
 }
 
-function user(id: number, authToken: string, admin: boolean, settings: readonly StoredSetting[]) {
+const guestId = (homeId: number) => 1_000_000_000 + homeId;
+
+/** The Guest of a Plex Home: nobody asks for a PIN, and no server is shared with it. */
+function guestProfile(id: number) {
   return {
-    ...profile(id, admin),
+    ...profile(id, false),
+    username: "",
+    title: "Guest",
+    friendlyName: "Guest",
+    protected: false,
+    guest: true,
+  };
+}
+
+function user(
+  who: ReturnType<typeof profile>,
+  authToken: string,
+  homeSize: number,
+  settings: readonly StoredSetting[],
+) {
+  const { id, admin } = who;
+  return {
     authToken,
     email: `viewer${id}@example.invalid`,
     locale: "en",
@@ -165,9 +184,9 @@ function user(id: number, authToken: string, admin: boolean, settings: readonly 
     anonymous: false,
     home: true,
     guest: false,
-    homeSize: 2,
+    homeSize,
     homeAdmin: admin,
-    maxHomeSize: 2,
+    maxHomeSize: homeSize,
     rememberExpiresAt: 4102444800,
     adsConsent: null,
     adsConsentSetAt: null,
@@ -196,6 +215,7 @@ function user(id: number, authToken: string, admin: boolean, settings: readonly 
       mediaReviewsVisibility: 0,
       mediaReviewsLanguages: null,
     },
+    ...who,
   };
 }
 
@@ -279,7 +299,7 @@ export function resources(
     },
   ];
 }
-export function auth(fixture: EmulateFixture = "default", films?: Films) {
+export function auth(fixture: EmulateFixture = "default", films?: Films, hasGuest = false) {
   const pins = new Map<
     string,
     {
@@ -295,6 +315,16 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
   const homes = new Map<number, number>();
   const userSettings = new Map<number, StoredSetting[]>();
   const userWatchlists = new Map<number, StoredWatchlistItem[]>();
+  /** Every profile of a Home, the owner's first. */
+  const profilesOf = (homeId: number) => [
+    profile(homeId, true),
+    profile(2_000_000_000 - homeId, false),
+    ...(hasGuest ? [guestProfile(guestId(homeId))] : []),
+  ];
+  const isGuest = (id: number) => {
+    const homeId = homes.get(id);
+    return homeId !== undefined && id === guestId(homeId);
+  };
   function settingsFor(id: number): StoredSetting[] {
     let existing = userSettings.get(id);
     if (!existing) {
@@ -313,10 +343,12 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
   }
   async function account(req: Request, url: URL, id: number, token: string) {
     const homeId = homes.get(id) ?? id;
+    const users = profilesOf(homeId);
     const path = url.pathname;
     if (req.method === "GET" || req.method === "HEAD") {
-      if (path === "/api/v2/user")
-        return Response.json(user(id, token, homeId === id, settingsFor(id)));
+      const self = users.find((entry) => entry.id === id);
+      if (path === "/api/v2/user" && self)
+        return Response.json(user(self, token, users.length, settingsFor(id)));
       if (path === "/api/users")
         return new Response(
           '<MediaContainer size="2"><User id="81" title="Sam &amp; Jo" username="samjo" thumb="/fixtures/still.png" /><User id="82" title="Alex" username="alex" thumb="/fixtures/still.png" /></MediaContainer>',
@@ -436,7 +468,6 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
       return Response.json({ settings: updated });
     }
     if (!path.startsWith("/api/v2/home/users")) return;
-    const users = [profile(homeId, true), profile(2_000_000_000 - homeId, false)];
     if (req.method === "GET" && path === "/api/v2/home/users")
       return Response.json({ id: homeId, name: "Multiplex Home", users });
     if (req.method !== "POST") return;
@@ -450,7 +481,7 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
     homes.set(selected.id, homeId);
     tokens.set(authToken, selected.id);
     // plex.tv answers a switch with the whole profile, not just its token.
-    return Response.json(user(selected.id, authToken, selected.admin, settingsFor(selected.id)), {
+    return Response.json(user(selected, authToken, users.length, settingsFor(selected.id)), {
       status: 201,
     });
   }
@@ -483,5 +514,5 @@ export function auth(fixture: EmulateFixture = "default", films?: Films) {
     }
     return Response.json(found);
   }
-  return { pin, tokens, account };
+  return { pin, tokens, account, isGuest };
 }

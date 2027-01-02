@@ -131,6 +131,36 @@ test("Plex Home switches only authorized profiles and friends are Plex XML", asy
   });
 });
 
+const tokenOf = async (reply: Response) =>
+  S.decodeUnknownSync(S.Struct({ authToken: S.NonEmptyString }))(await reply.json()).authToken;
+
+test("the Guest of a Plex Home needs no PIN, has no server, and can switch back", async () => {
+  const home = startEmulator(0, { guest: true });
+  try {
+    const ask = (path: string, token = "", method = "GET") =>
+      fetch(new URL(path, home.url), { method, headers: { "X-Plex-Token": token } });
+    await ask("/api/v2/pins", "", "POST");
+    const token = await tokenOf(await ask("/emulate/pins/1/approve", "", "POST"));
+    const path = "/api/v2/home/users";
+    const { users } = S.decodeUnknownSync(
+      S.Struct({ users: S.Array(S.Struct({ uuid: S.String, title: S.String })) }),
+    )(await (await ask(path, token)).json());
+    expect(users.map((user) => user.title)).toEqual(["Viewer 1", "Viewer 1999999999", "Guest"]);
+    const guest = await tokenOf(await ask(`${path}/${users[2]?.uuid}/switch`, token, "POST"));
+    expect(await (await ask("/api/v2/user", guest)).json()).toMatchObject({
+      title: "Guest",
+      guest: true,
+      homeSize: 3,
+    });
+    expect(await (await ask("/api/v2/resources", guest)).json()).toEqual([]);
+    expect(await (await ask("/api/v2/resources", token)).json()).not.toEqual([]);
+    const back = await tokenOf(await ask(`${path}/${users[0]?.uuid}/switch`, guest, "POST"));
+    expect(back).toBe(token);
+  } finally {
+    await home.stop();
+  }
+});
+
 /** The hubs of people that a search answers with. */
 const searchPeople = async (query: string) => {
   const path = `/hubs/search?query=${encodeURIComponent(query)}`;
