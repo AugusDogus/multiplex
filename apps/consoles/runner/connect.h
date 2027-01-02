@@ -54,8 +54,14 @@ static inline void mpx_console_forget_home(MpxConsoleAppState *s) {
   app->menu_changed = app->home_changed = app->home_shown = false;
   app->home_count = 0u;
   mpx_known_forget(app);
+  if (storage->together != NULL) {
+    (void)storage->together(storage->ctx, true);
+  }
   for (size_t i = 0u; i < 3u && storage->delete_blob != NULL; ++i) {
     any |= storage->delete_blob(storage->ctx, keys[i]) == MPX_OK;
+  }
+  if (storage->together != NULL) {
+    (void)storage->together(storage->ctx, false);
   }
   if (any) {
     mpx_artwork_forget(storage);

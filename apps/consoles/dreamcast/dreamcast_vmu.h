@@ -21,6 +21,7 @@ enum {
 typedef struct MpxDcVmuStorage {
   MpxKeyValueStorage ram;
   MpxStorageHal ram_hal;
+  bool held, changed; /* A write waits for what comes with it. */
   bool saved; /* a card holds this data, so forgetting it must reach a card */
 } MpxDcVmuStorage;
 

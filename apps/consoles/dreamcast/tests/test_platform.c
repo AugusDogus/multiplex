@@ -67,6 +67,11 @@ static void check_vmu(void) {
   /* What titles start with is not the account's. */
   assert(hal.read_blob(hal.ctx, MPX_KV_SETTINGS_KEY, out, sizeof(out), &got) ==
          MPX_OK);
+  /* What is stored together waits for the last of it. */
+  assert(hal.together(hal.ctx, true) == MPX_OK);
+  assert(put(MPX_KV_HOME_KEY, "home") == MPX_OK && store.changed);
+  assert(put(MPX_KV_HOME_NEXT_KEY, "next") == MPX_OK && store.changed);
+  assert(hal.together(hal.ctx, false) == MPX_OK && !store.changed);
   /* With nothing of the viewer's own left, neither is the file. */
   assert(put("tok_1", "server-token") == MPX_OK);
   assert(put(MPX_KV_MENU_KEY, "live 0\n") == MPX_OK);

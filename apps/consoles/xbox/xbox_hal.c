@@ -677,7 +677,7 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   ctx->storage_persistent = xbox_storage_mount();
   if (ctx->storage_persistent) {
     out_hal->storage = (MpxStorageHal){ctx, xbox_kv_read, xbox_kv_write,
-                                       xbox_kv_delete, false};
+                                       xbox_kv_delete, false, NULL};
   } else {
     /* No FATX E: partition (or it is full or read-only): tokens last until
      * power-off, and sign-in works the same way. */

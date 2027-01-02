@@ -107,20 +107,40 @@ static inline void mpx_console_remember_viewer(MpxConsoleAppState *s) {
       mpx_console_film_moves(app)) {
     return;
   }
+  const MpxStorageHal *storage = &s->hal->storage;
+  const bool online = s->link == MPX_CONSOLE_LINK_ONLINE;
+  /* Once it is known whether there is Live TV, or that it takes longer to say. */
+  const bool asked = app->guide.load != MPX_LOAD_WANTED;
+  const bool menu = app->menu_changed && online && asked &&
+                    app->libraries_load == MPX_LOAD_READY;
+  const bool home = app->home_changed && online &&
+                    (asked || s->loader.channels_retry_ms != 0u) &&
+                    app->home_load == MPX_LOAD_READY;
+  if (!app->recents_changed && !menu && !home) {
+    return;
+  }
+  if (storage->together != NULL) {
+    (void)storage->together(storage->ctx, true);
+  }
   if (app->recents_changed) {
     app->recents_changed = false;
     mpx_console_write_text(s, MPX_KV_RECENTS_KEY, text, mpx_recents_write(app, text));
   }
-  /* Once it is known whether there is Live TV. */
-  if (app->menu_changed && s->link == MPX_CONSOLE_LINK_ONLINE &&
-      app->libraries_load == MPX_LOAD_READY && app->guide.load != MPX_LOAD_WANTED) {
+  if (menu) {
     app->menu_changed = false;
     mpx_console_write_text(s, MPX_KV_MENU_KEY, text, mpx_menu_write(app, text));
   }
-  if (app->home_changed && s->link == MPX_CONSOLE_LINK_ONLINE &&
-      app->home_load == MPX_LOAD_READY) {
+  if (home) {
     app->home_changed = false;
     mpx_console_remember_home(s);
+  }
+  if (storage->together != NULL &&
+      storage->together(storage->ctx, false) != MPX_OK) {
+    /* A full card must not keep what does not fit from the sign-in. */
+    (void)storage->together(storage->ctx, true);
+    (void)storage->delete_blob(storage->ctx, MPX_KV_HOME_KEY);
+    (void)storage->delete_blob(storage->ctx, MPX_KV_HOME_NEXT_KEY);
+    (void)storage->together(storage->ctx, false);
   }
 }
 
