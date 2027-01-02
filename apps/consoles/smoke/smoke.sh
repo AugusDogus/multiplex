@@ -474,6 +474,8 @@ journey_restart() {
   ! grep -q 'MPX_PLEX pin_request' "$LOG" ||
     fail 'the second start asked for a sign-in code'
   wait_log 40 'MPX_ART loaded=[1-9]' 'artwork on the second start'
+  # A console with a disk shows that before it has reached the server.
+  wait_log 40 'MPX_PLEX reached' 'the server on the second start'
   shot restart
   mark
   server POST /emulate/reset >/dev/null
