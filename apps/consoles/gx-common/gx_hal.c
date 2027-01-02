@@ -1477,7 +1477,8 @@ MpxStatus mpx_gx_hal_init_network(MpxGxContext *ctx, bool use_dhcp,
   }
 #if defined(__GAMECUBE__) || defined(__WII__)
   MpxStatus st = mpx_sock_net_init_libogc(&ctx->net_ctx, use_dhcp, max_retries,
-                                          ctx->local_ip, ctx->gateway_ip);
+                                          ctx->local_ip, ctx->gateway_ip,
+                                          &ctx->network_code);
 #if defined(__WII__)
   /* The IOS socket backend only populates local_ip. Query the default route. */
   if (st == MPX_OK && use_dhcp && !ctx->gateway_ip[0]) {

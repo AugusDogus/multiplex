@@ -127,9 +127,7 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
   mpx_console_wait(s, MPX_CONSOLE_WAIT_REACH);
   bool plex_tv = true; /* Nothing says yet that it is away. */
   MpxStatus st = mpx_plex_confirm_server(&s->plex);
-  MpxReachWhy why = s->plex.last_status != 0u && st != MPX_ERR_NOT_FOUND
-                        ? MPX_REACH_ERROR
-                        : MPX_REACH_SERVER;
+  MpxConsoleFault fault = mpx_console_fault(s, st);
   if (st != MPX_OK && s->uses_discovery && !mpx_console_reach_left(s)) {
     mpx_console_timeout(s, 0u);
     memcpy(s->plex.wanted_machine, s->plex.machine_id,
@@ -143,17 +141,17 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
     if (found == MPX_OK || found == MPX_ERR_UNAUTHORIZED) {
       st = found;
     } else if (s->plex.no_servers) {
-      why = MPX_REACH_NO_SERVERS;
+      fault = (MpxConsoleFault){.why = MPX_REACH_NO_SERVERS};
     } else if (s->plex.last_status == 0u) {
       plex_tv = false;
-      why = why == MPX_REACH_SERVER ? MPX_REACH_NETWORK : why;
+      fault.why = fault.why == MPX_REACH_SERVER ? MPX_REACH_NETWORK : fault.why;
     }
     mpx_console_timeout(s, patience);
   }
   mpx_console_wait(s, MPX_CONSOLE_WAIT_NONE);
   if (st == MPX_OK && !mpx_console_reach_left(s)) {
     st = mpx_console_open_home(s, MPX_CONSOLE_WAIT_REACH);
-    why = s->plex.last_status != 0u ? MPX_REACH_ERROR : MPX_REACH_SERVER;
+    fault = mpx_console_fault(s, st);
   }
   mpx_console_timeout(s, 0u);
   reach->trying = false;
@@ -174,12 +172,12 @@ static inline void mpx_console_reach(MpxConsoleAppState *s) {
     if (rest_ms > MPX_CONSOLE_REACH_MAX_MS) {
       rest_ms = MPX_CONSOLE_REACH_MAX_MS;
     }
-    reach->why = why;
+    mpx_console_say_fault(s, fault);
     ++s->reach_tries;
   }
   reach->next_ms = s->now_ms + rest_ms;
-  printf("MPX_PLEX waiting=%d why=%d tries=%u next_ms=%u\n", (int)st, (int)why,
-         s->reach_tries, (unsigned)rest_ms);
+  printf("MPX_PLEX waiting=%d why=%d code=%ld tries=%u next_ms=%u\n", (int)st,
+         (int)fault.why, (long)fault.code, s->reach_tries, (unsigned)rest_ms);
   if (mpx_console_reach_left(s)) {
     return;
   }
@@ -200,11 +198,6 @@ static inline void mpx_console_keep_reaching(MpxConsoleAppState *s) {
     return;
   }
   if (!mpx_console_network_up(s)) {
-    reach->again = false;
-    reach->trying = true;
-    if (s->now_ms - reach->since_ms >= MPX_CONSOLE_NETWORK_MS) {
-      reach->why = MPX_REACH_NETWORK;
-    }
     return;
   }
   if (reach->again || s->now_ms >= reach->next_ms) {

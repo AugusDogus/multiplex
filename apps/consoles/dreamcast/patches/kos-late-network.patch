@@ -1,0 +1,37 @@
+--- a/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
++++ b/kernel/arch/dreamcast/hardware/network/broadband_adapter.c
+@@ -910,6 +910,8 @@
+     return 0;
+ }
+ 
++static int bba_if_stop(netif_t *self);
++
+ static int bba_if_start(netif_t *self) {
+     int i;
+ 
+@@ -942,6 +944,11 @@
+ 
+     if(!link_stable) {
+         dbglog(DBG_ERROR, "bba: timed out waiting for link to stabilize\n");
++
++        /* End the thread as well, so that this can be called again once there is
++           a cable. */
++        bba_if.flags |= NETIF_RUNNING;
++        bba_if_stop(self);
+         return -1;
+     }
+ 
+--- a/kernel/net/net_dhcp.c
++++ b/kernel/net/net_dhcp.c
+@@ -614,7 +614,10 @@
+             sendto(dhcp_sock, qpkt->buf, qpkt->size, 0,
+                    (struct sockaddr *)&srv_addr, sizeof(srv_addr));
+             qpkt->next_send = now + qpkt->next_delay;
+-            qpkt->next_delay <<= 1;
++
++            /* A network that comes up late is found within 8 seconds. */
++            if(qpkt->next_delay < 8000)
++                qpkt->next_delay <<= 1;
+         }
+     }
+ }

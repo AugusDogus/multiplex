@@ -63,6 +63,7 @@ typedef struct MpxSwitchContext {
   MpxSwitchNvdecHook nvdec_hook;
   MpxSockNetContext net_ctx;
   bool network_ready; /* target SDK network stack initialized */
+  int32_t network_code; /* and what it answered otherwise */
   MpxPcmRingAudio audio_ctx;
   MpxKeyValueStorage storage_ctx;
   MpxMediaPlayer media_ctx;
@@ -71,6 +72,8 @@ typedef struct MpxSwitchContext {
 } MpxSwitchContext;
 
 MpxStatus mpx_switch_hal_init(MpxSwitchContext *ctx, MpxPlatformHal *out_hal);
+/* Sockets may only be used once this has worked. */
+bool mpx_switch_hal_start_network(MpxSwitchContext *ctx);
 MpxStatus mpx_switch_hal_attach_nvdec(MpxSwitchContext *ctx,
                                       MpxSwitchNvdecHook hook);
 void mpx_switch_hal_stop_network(MpxSwitchContext *ctx);

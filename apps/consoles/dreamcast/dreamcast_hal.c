@@ -20,14 +20,18 @@
 #include "dreamcast_tls.h"
 #include "dreamcast_vmu.h"
 #include <arch/timer.h>
+#include <dc/fs_dcload.h>
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
+#include <dc/net/broadband_adapter.h>
+#include <dc/net/lan_adapter.h>
 #include <dc/pvr.h>
 #include <dc/sound/stream.h>
 #include <dc/video.h>
 #include <kos/mutex.h>
 #include <kos/net.h>
 #include <kos/thread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #endif
 
@@ -770,13 +774,7 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
   ctx->media_hal = out_hal->media;
   ctx->audio_hal = out_hal->audio;
 #if MPX_DC_HW
-  /* KOS_INIT_FLAGS(INIT_NET) already probed the adapter and ran DHCP. */
-  ctx->network_ready =
-      net_default_dev != NULL && net_default_dev->ip_addr[0] != 0u;
   ctx->audio_ready = dc_audio_start(ctx);
-#ifdef MPX_DC_TLS
-  ctx->tls_ready = mpx_dreamcast_tls_init(&ctx->net_ctx) == MPX_OK;
-#endif
 #endif
 
   out_hal->gfx = (MpxGfxHal){ctx,          dc_begin_frame,
@@ -785,6 +783,87 @@ MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
   out_hal->input = (MpxInputHal){ctx, dc_input_poll};
   ctx->initialized = true;
   return MPX_OK;
+}
+
+#if MPX_DC_HW
+/* What the last try answered, and since when the present one goes on, or 0. */
+static atomic_bool g_dc_net_up;
+static atomic_int g_dc_net_fault, g_dc_net_code;
+static atomic_uint g_dc_net_tried_ms;
+
+static unsigned dc_now_ms(void) { return (unsigned)timer_ms_gettime64() | 1u; }
+
+static bool dc_has_address(void) {
+  return net_default_dev != NULL && net_default_dev->ip_addr[0] != 0u;
+}
+
+/* KallistiOS would do this before main(), with a black screen for up to a minute. */
+static void *dc_network_main(void *arg) {
+  enum { AGAIN_MS = 5000, LOOK_MS = 250 };
+  MpxDreamcastContext *ctx = arg;
+  bba_init();
+  la_init();
+  while (!dc_has_address()) {
+    atomic_store(&g_dc_net_tried_ms, dc_now_ms());
+    int answer = 0;
+    if (dcload_type == DCLOAD_TYPE_IP) {
+      extern void arch_init_net_dcload_ip(void);
+      arch_init_net_dcload_ip(); /* Keeps the address the loader uses. */
+    } else {
+      answer = net_init(0); /* Waits up to ten seconds for a link, and then up to
+                             * a minute for an address. */
+    }
+    if (net_default_dev == NULL) {
+      atomic_store(&g_dc_net_tried_ms, 0u);
+      atomic_store(&g_dc_net_code, answer);
+      atomic_store(&g_dc_net_fault, LIST_EMPTY(net_get_if_list())
+                                        ? MPX_REACH_NO_ADAPTER
+                                        : MPX_REACH_NO_CABLE);
+      thd_sleep(AGAIN_MS);
+      continue;
+    }
+    while (!dc_has_address()) {
+      thd_sleep(LOOK_MS); /* KallistiOS goes on asking. */
+    }
+  }
+#ifdef MPX_DC_TLS
+  ctx->tls_ready = mpx_dreamcast_tls_init(&ctx->net_ctx) == MPX_OK;
+#else
+  (void)ctx;
+#endif
+  atomic_store(&g_dc_net_up, true);
+  return NULL;
+}
+#endif
+
+bool mpx_dreamcast_hal_start_network(MpxDreamcastContext *ctx) {
+#if MPX_DC_HW
+  return thd_create(true, dc_network_main, ctx) != NULL;
+#else
+  return ctx != NULL; /* host contract build: OS network stack */
+#endif
+}
+
+bool mpx_dreamcast_hal_network_up(MpxReachWhy *why, int32_t *code) {
+#if MPX_DC_HW
+  enum { ADDRESS_MS = 15000 };
+  if (atomic_load(&g_dc_net_up)) {
+    return true;
+  }
+  const unsigned since = atomic_load(&g_dc_net_tried_ms);
+  if (since != 0u && dc_now_ms() - since >= ADDRESS_MS && !dc_has_address()) {
+    *why = MPX_REACH_NO_ADDRESS;
+    *code = 0;
+  } else {
+    *why = (MpxReachWhy)atomic_load(&g_dc_net_fault);
+    *code = atomic_load(&g_dc_net_code);
+  }
+  return false;
+#else
+  (void)why;
+  (void)code;
+  return true;
+#endif
 }
 
 MpxStatus mpx_dreamcast_hal_open_video_decoder(MpxDreamcastContext *ctx) {

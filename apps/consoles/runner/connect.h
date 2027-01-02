@@ -1,7 +1,7 @@
 #ifndef MPX_RUNNER_CONNECT_H
 #define MPX_RUNNER_CONNECT_H
 
-/* Signing in, finding the server, and the offline demo. Part of
+/* Signing in, finding the server, and what is said when neither works. Part of
  * ../console_app.h. */
 
 #include "state.h"
@@ -41,6 +41,7 @@ static inline void mpx_console_set_link(MpxConsoleAppState *s,
                                         MpxConsoleLink link) {
   s->link = link;
   s->app.reach.waiting = link == MPX_CONSOLE_LINK_WAITING;
+  s->app.reach.nobody = link == MPX_CONSOLE_LINK_OFFLINE;
 }
 
 /* Nobody is signed in any more, or yet: what the menu and Home listed was theirs,
@@ -128,14 +129,48 @@ static inline MpxStatus mpx_console_load_catalog(MpxConsoleAppState *s) {
   return st;
 }
 
+/* Why the last request failed. */
+static inline MpxConsoleFault mpx_console_fault(const MpxConsoleAppState *s,
+                                                MpxStatus st) {
+  const int32_t error = ((const MpxSockNetContext *)s->hal->net.ctx)->last_error;
+  if (s->plex.last_status != 0u) {
+    return (MpxConsoleFault){
+        st != MPX_ERR_NOT_FOUND ? MPX_REACH_ERROR : MPX_REACH_SERVER, st,
+        (int32_t)s->plex.last_status};
+  }
+  return (MpxConsoleFault){st == MPX_ERR_PROTOCOL && error != 0 ? MPX_REACH_UNSAFE
+                                                                : MPX_REACH_SERVER,
+                           st, error};
+}
+
+static inline void mpx_console_say_fault(MpxConsoleAppState *s,
+                                         MpxConsoleFault fault) {
+  MpxReach *reach = &s->app.reach;
+  reach->why = fault.why;
+  reach->status = fault.status;
+  reach->code = fault.code;
+}
+
+/* Nobody is signed in and there is no code to show yet. */
+static inline void mpx_console_wait_for_code(MpxConsoleAppState *s) {
+  s->app.reach = (MpxReach){.trying = true, .since_ms = s->now_ms};
+  s->app.authenticated = false;
+  mpx_console_set_link(s, MPX_CONSOLE_LINK_OFFLINE);
+  (void)mpx_app_set_screen(&s->app, MPX_SCREEN_REACH);
+}
+
 static inline void mpx_console_go_offline(MpxConsoleAppState *s,
                                           MpxStatus reason) {
-  printf("MPX_PLEX offline_demo=%d\n", (int)reason);
-  mpx_console_set_link(s, MPX_CONSOLE_LINK_OFFLINE);
-  s->next_offline_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
-  (void)mpx_app_seed_demo(&s->app);
-  mpx_app_say(&s->app, "Plex could not be reached, so this is a demo and nothing "
-                       "in it plays. Multiplex keeps trying to connect.");
+  MpxConsoleFault fault = mpx_console_fault(s, reason);
+  if (reason == MPX_ERR_NOT_FOUND && s->plex.no_servers) {
+    fault = (MpxConsoleFault){.why = MPX_REACH_NO_SERVERS};
+  }
+  s->plex.no_servers = false;
+  printf("MPX_PLEX offline=%d code=%ld\n", (int)reason, (long)fault.code);
+  mpx_console_wait_for_code(s);
+  mpx_console_say_fault(s, fault);
+  s->app.reach.trying = false;
+  s->app.reach.next_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
 }
 
 static inline MpxStatus mpx_console_set_origin(char out[256], const char *env,
@@ -216,20 +251,33 @@ static inline bool mpx_console_transient(MpxStatus st) {
   return st == MPX_ERR_TIMEOUT || st == MPX_ERR_IO || st == MPX_ERR_PROTOCOL;
 }
 
-static inline bool mpx_console_network_up(const MpxConsoleAppState *s) {
-  return s->hooks.network_up == NULL || s->hooks.network_up(s->hooks.ctx);
+/* The page says what is wrong with it while it is not. */
+static inline bool mpx_console_network_up(MpxConsoleAppState *s) {
+  MpxConsoleFault fault = {0};
+  if (s->hooks.network_up == NULL || s->hooks.network_up(s->hooks.ctx, &fault)) {
+    return true;
+  }
+  MpxReach *reach = &s->app.reach;
+  reach->again = false;
+  reach->trying = true;
+  if (fault.why != MPX_REACH_FIRST) {
+    if (fault.why != reach->why) {
+      printf("MPX_NET fault=%d status=%d code=%ld\n", (int)fault.why,
+             (int)fault.status, (long)fault.code);
+    }
+    mpx_console_say_fault(s, fault);
+  }
+  return false;
 }
 
-/* The server may have been switched on after the console. The demo stays usable
- * while it is looked for. */
+/* The server may have been switched on after the console. */
 static inline void mpx_console_retry_offline(MpxConsoleAppState *s) {
-  if (s->plex.net.http_request == NULL || s->now_ms < s->next_offline_ms) {
+  MpxReach *reach = &s->app.reach;
+  if (!reach->again && s->now_ms < reach->next_ms) {
     return;
   }
-  s->next_offline_ms = s->now_ms + MPX_CONSOLE_OFFLINE_RETRY_MS;
-  if (!mpx_console_network_up(s)) {
-    return;
-  }
+  reach->again = false;
+  reach->trying = true;
   mpx_console_timeout(s, MPX_CONSOLE_OFFLINE_TIMEOUT_MS);
   mpx_console_wait(s, MPX_CONSOLE_WAIT_FINISH);
   MpxStatus st = s->uses_discovery ? mpx_plex_pin_request(&s->plex)
@@ -240,7 +288,7 @@ static inline void mpx_console_retry_offline(MpxConsoleAppState *s) {
     st = mpx_console_connect(s);
     printf("MPX_PLEX back_online=%d link=%d\n", (int)st, (int)s->link);
   }
-  if (st != MPX_OK && !s->app.is_demo_mode) {
+  if (st != MPX_OK) {
     mpx_console_go_offline(s, st);
   }
 }

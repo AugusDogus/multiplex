@@ -121,8 +121,8 @@ wait_log() {
   tries=$(($1 * 10))
   until since_mark | grep -Eq "$2"; do
     kill -0 "$guest" 2>/dev/null || fail "the emulator exited before: $3"
-    [ -n "${EXPECT_OFFLINE:-}" ] || ! grep -q 'MPX_PLEX offline_demo' "$LOG" ||
-      fail "the app fell back to the offline demo before: $3"
+    [ -n "${EXPECT_OFFLINE:-}" ] || ! grep -q 'MPX_PLEX offline=' "$LOG" ||
+      fail "the app could not reach Plex before: $3"
     tries=$((tries - 1))
     [ "$tries" -gt 0 ] || fail "timed out waiting for: $3"
     sleep 0.1

@@ -17,6 +17,9 @@
 #include <hal/video.h>
 #include <hal/xbox.h>
 #include <nxdk/mount.h>
+#include <lwip/dhcp.h>
+#include <lwip/netifapi.h>
+#include <nvnetdrv.h>
 #include <nxdk/net.h>
 #include <xboxkrnl/xboxkrnl.h>
 #include "xbox_gpu.h"
@@ -605,23 +608,46 @@ static MpxStatus xbox_kv_delete(void *vctx, const char *key) {
 #endif
 
 #if MPX_XBOX_TARGET
-static HANDLE g_xbox_net_thread;
+extern struct netif *g_pnetif; /* nxdk's own */
 
-/* nxNetInit(NULL) brings up lwIP on the NIC and waits for an address. */
+/* nxNetInit(NULL) starts lwIP on the NIC and waits ten seconds for an address. lwIP
+ * goes on asking after that, but after each request for longer, up to a minute. */
 static DWORD WINAPI xbox_net_start(void *arg) {
+  enum { STEP_MS = 250, AGAIN_MS = 5000, ASK_MS = 10000, ADDRESS_MS = 15000 };
   MpxXboxContext *ctx = (MpxXboxContext *)arg;
-  ctx->network_ready = nxNetInit(NULL) == 0;
+  int answer = nxNetInit(NULL);
+  /* It may only be started again while lwIP has not been. */
+  while (answer == -1 && g_pnetif == NULL) {
+    ctx->network_code = answer;
+    ctx->network_fault = MPX_REACH_NO_NETWORK;
+    Sleep(AGAIN_MS);
+    answer = nxNetInit(NULL);
+  }
+  ctx->network_code = answer;
+  if (answer == -1) {
+    ctx->network_fault = MPX_REACH_NO_ADAPTER;
+    return 0;
+  }
+  uint32_t linked_ms = ASK_MS;
+  while (answer != 0 && !dhcp_supplied_address(g_pnetif)) {
+    if (!nvnetdrv_is_link_up()) {
+      linked_ms = 0u;
+      ctx->network_fault = MPX_REACH_NO_CABLE;
+    } else {
+      linked_ms += STEP_MS;
+      if (linked_ms >= ADDRESS_MS) {
+        ctx->network_fault = MPX_REACH_NO_ADDRESS;
+      }
+      if (linked_ms % ASK_MS == 0u) {
+        (void)netifapi_dhcp_start(g_pnetif);
+      }
+    }
+    Sleep(STEP_MS);
+  }
+  ctx->network_ready = true;
   return 0;
 }
 #endif
-
-bool mpx_xbox_hal_network_settled(void) {
-#if MPX_XBOX_TARGET
-  return WaitForSingleObject(g_xbox_net_thread, 0) == WAIT_OBJECT_0;
-#else
-  return true;
-#endif
-}
 
 MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
   if (ctx == NULL || out_hal == NULL) {
@@ -651,10 +677,11 @@ MpxStatus mpx_xbox_hal_init(MpxXboxContext *ctx, MpxPlatformHal *out_hal) {
 
 #if MPX_XBOX_TARGET
   /* The link and DHCP take seconds. main.c draws meanwhile. */
-  g_xbox_net_thread = CreateThread(NULL, 0, xbox_net_start, ctx, 0, NULL);
-  if (g_xbox_net_thread == NULL) {
+  HANDLE starts = CreateThread(NULL, 0, xbox_net_start, ctx, 0, NULL);
+  if (starts == NULL) {
     return MPX_ERR_CAPACITY;
   }
+  (void)CloseHandle(starts);
 #else
   ctx->network_ready = true; /* host contract build: OS network stack */
 #endif

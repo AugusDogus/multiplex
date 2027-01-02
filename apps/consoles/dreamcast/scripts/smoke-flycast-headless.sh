@@ -115,7 +115,7 @@ boot() {
     "$image" >"$LOG" 2>&1 &
   guest=$!
   # Seeding TLS takes a quarter second on a console and about ten here.
-  wait_log 40 'MPX_NET ready=[01] tls=1' 'DHCP lease and seeded TLS'
+  wait_log 40 'MPX_NET ready=1 tls=1' 'DHCP lease and seeded TLS'
   window=$(xdotool search --onlyvisible --name Flycast | tail -n 1)
   [ -n "$window" ] || fail 'no Flycast window'
 }
@@ -166,7 +166,7 @@ press() {
 if [ "$MODE" = untrusted ]; then
   EXPECT_OFFLINE=1
   boot untrusted
-  wait_log 40 'MPX_PLEX offline_demo' 'the certificate to be judged'
+  wait_log 40 'MPX_PLEX offline=' 'the certificate to be judged'
   # 13 is MPX_ERR_PROTOCOL, from a handshake that failed verification.
   grep -q 'MPX_PLEX pin_request=13' "$LOG" ||
     fail 'a server with an unknown CA was not refused'

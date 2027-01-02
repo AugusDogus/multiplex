@@ -1,0 +1,121 @@
+--- a/lwip/arch/gc/netif/gcif.c
++++ b/lwip/arch/gc/netif/gcif.c
+@@ -1,4 +1,5 @@
+ #include <stdlib.h>
++#include <unistd.h>
+ #include "asm.h"
+ #include "processor.h"
+ #include "irq.h"
+@@ -7,6 +8,7 @@
+ #include "ogcsys.h"
+ #include "lwp.h"
+ #include "lwp_watchdog.h"
++#include <tuxedo/tick.h>
+ #include "lwip/debug.h"
+ #include "lwip/opt.h"
+ #include "lwip/def.h"
+@@ -438,6 +440,9 @@
+ 	EXI_Unlock(EXI_CHANNEL_0);
+ }
+ 
++static KTickTask tx_late;
++static void __bba_tx_late(KTickTask *task);
++
+ static __inline__ void __bba_tx_stop(struct bba_priv *priv)
+ {
+ 	u32 level;
+@@ -445,8 +450,12 @@
+ 	_CPU_ISR_Disable(level);
+ 	while(priv->state==ERR_TXPENDING) {
+ 		LWIP_DEBUGF(NETIF_DEBUG,("__bba_tx_stop(pending tx)\n"));
++		/* A packet nobody says was sent, as on a network that is not up yet,
++		   must not hold up every one after it, DHCP included. */
++		KTickTaskStart(&tx_late,__bba_tx_late,secs_to_ticks(1),0);
+ 		LWP_ThreadSleep(priv->tq_xmit);
+ 	}
++	KTickTaskStop(&tx_late);
+ 	priv->state = ERR_TXPENDING;
+ 	_CPU_ISR_Restore(level);
+ }
+@@ -463,6 +472,11 @@
+ 	_CPU_ISR_Restore(level);
+ }
+ 
++static void __bba_tx_late(KTickTask *task)
++{
++	__bba_tx_wake((struct bba_priv*)gc_netif->state);
++}
++
+ static __inline__ u8 __linkstate(struct bba_priv *priv)
+ {
+ 	u8 nways = 0;
+@@ -473,25 +487,33 @@
+ 	return 0;
+ }
+ 
++/* The memory card is on the same channel, and the program runs meanwhile. */
++static void __bba_rest(struct bba_priv *priv,u32 us)
++{
++	__bba_exi_wake(priv);
++	usleep(us);
++	__bba_exi_stop(priv);
++}
++
+ static bool __bba_get_linkstateasync(struct bba_priv *priv)
+ {
+ 	u32 ret,cnt,sec;
+ 
+-	for(cnt=0;cnt<10000;cnt++) {
+-		udelay(500);
++	for(cnt=0;cnt<500;cnt++) {
++		__bba_rest(priv,10000);
+ 		ret = __linkstate(priv);
+ 
+ 		if(ret&0xf0 && ret&0x08) break;
+ 	}
+ 
+ 	// only sleep for additional 2 seconds if linkstate is ok
+-	if(cnt<10000) {
++	if(cnt<500) {
+ 		sec = 1;
+ 		if(!(ret&0x04)) sec = 2;
+-		udelay(sec*TB_USPERSEC);
++		__bba_rest(priv,sec*TB_USPERSEC);
+ 	}
+ 
+-	return (cnt<10000);
++	return (cnt<500);
+ }
+ 
+ static u32 __bba_read_cid()
+@@ -1003,19 +1025,22 @@
+ 
+ dev_s bba_create(struct netif *dev)
+ {
+-	struct bba_priv *priv = NULL;
++	/* One for every try, until there is a cable. */
++	static struct bba_priv *priv = NULL;
+ 
+ 	LWIP_DEBUGF(NETIF_DEBUG, ("bba_create()\n"));
+ 
+-	priv = (struct bba_priv*)mem_malloc(sizeof(struct bba_priv));
+ 	if(!priv) {
+-		LWIP_ERROR(("bba_create: out of memory for bba_priv\n"));
+-		return NULL;
+-	}
+-	memset(priv,0,sizeof(struct bba_priv));
++		priv = (struct bba_priv*)mem_malloc(sizeof(struct bba_priv));
++		if(!priv) {
++			LWIP_ERROR(("bba_create: out of memory for bba_priv\n"));
++			return NULL;
++		}
++		memset(priv,0,sizeof(struct bba_priv));
+ 
+-	LWP_InitQueue(&priv->tq_xmit);
+-	LWP_InitQueue(&wait_exi_queue);
++		LWP_InitQueue(&priv->tq_xmit);
++		LWP_InitQueue(&wait_exi_queue);
++	}
+ 
+ 	dev->name[0] = IFNAME0;
+ 	dev->name[1] = IFNAME1;

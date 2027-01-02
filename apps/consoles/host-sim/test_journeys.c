@@ -31,7 +31,7 @@ typedef bool (*Goal)(void);
 
 static char g_server[64], g_control[64], g_syncplay[64], g_plex[64];
 static bool g_discovers; /* Finds its server through plex.tv. */
-static unsigned g_left; /* Frames that showed the sign-in page or the demo. */
+static unsigned g_left; /* Frames that showed that nobody is signed in. */
 static MpxPlatformHal g_hal;
 static MpxSockNetContext g_net, g_control_net;
 static MpxNetHal g_control_hal;
@@ -93,7 +93,7 @@ static MpxStatus submit(void *ctx, const MpxDrawList *list) {
   if (g_last_draw_us != 0u && now - g_last_draw_us > g_longest_gap_us)
     g_longest_gap_us = now - g_last_draw_us;
   g_last_draw_us = now;
-  if (app()->screen == MPX_SCREEN_PIN_AUTH || app()->is_demo_mode)
+  if (app()->screen == MPX_SCREEN_PIN_AUTH || app()->reach.nobody)
     ++g_left;
   if (g_goal != NULL && g_goal_us == 0u && g_press == 0u && !g_tapping &&
       g_goal())
@@ -1797,7 +1797,12 @@ static void journey_people(void) {
 }
 
 static bool has_shelves(void) { return app()->shelf_count > 0u; }
-static bool demo(void) { return app()->is_demo_mode; }
+/* Nobody is signed in, and the page says why there is no code. */
+static bool no_code(void) {
+  return app()->screen == MPX_SCREEN_REACH && says("Cannot reach Plex") &&
+         says("plex.tv does not answer") && says("Error 14 (") &&
+         !says("signed in") && !says("Sign Out");
+}
 
 static bool all_told(void) { return state()->places.count == 0u; }
 
@@ -1811,8 +1816,8 @@ static void journey_away(void) {
   puts("The server goes away and comes back");
   server("{\"away\":true}");
   boot();
-  CHECK(demo(), "without a server there is the demo");
-  moves(MPX_BTN_DOWN, "which can be used");
+  eventually(no_code, "a page says that Plex does not answer");
+  CHECK(says("Trying again in"), "and when it tries again");
   server("{\"away\":false}");
   uint32_t ms = until(has_code) + until(has_code);
   CHECK(ms <= 2u * PATIENCE_MS && has_code(), "the server is found again");
@@ -1932,13 +1937,25 @@ static void restart(void) {
 }
 
 static bool g_network;
-static bool network_up(void *ctx) {
+static MpxConsoleFault g_fault; /* What the console says of it meanwhile. */
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
   (void)ctx;
+  *fault = g_fault;
   return g_network;
+}
+static bool waits_for_network(void) {
+  return on_reach() && says("Waiting for the network") && says("Connecting");
+}
+static bool no_adapter(void) {
+  return on_reach() && says("No network adapter") && says("Error 14 (-1)") &&
+         says("Trying again");
+}
+static bool no_cable(void) {
+  return on_reach() && says("No network connection") && says("ends of the cable");
 }
 
 static void still_signed_in(void) {
-  CHECK(g_left == 0u, "%u frames of the sign-in page or the demo", g_left);
+  CHECK(g_left == 0u, "%u frames without a sign-in", g_left);
 }
 
 static void journey_reach_off(void) {
@@ -2083,10 +2100,33 @@ static void journey_reach_network(void) {
   g_network = false;
   power_off();
   boot();
-  CHECK(demo(), "there is the demo");
+  run_ms(100);
+  CHECK(waits_for_network(), "the page says what is waited for");
+  run_ms(2000);
+  CHECK(waits_for_network(), "and nothing else yet");
+  g_fault = (MpxConsoleFault){MPX_REACH_NO_ADAPTER, MPX_ERR_IO, -1};
+  eventually(no_adapter, "then what is wrong, with a number");
+  press(MPX_BTN_ACCEPT);
+  run_ms(300);
+  CHECK(no_adapter(), "which a press does not change");
   g_network = true;
-  CHECK(until(has_code) < PATIENCE_MS || until(has_code) < PATIENCE_MS,
-        "and then a code");
+  CHECK(until(has_code) < 1500u, "and then a code, at once");
+
+  puts("Somebody is, and the cable is out");
+  approve();
+  eventually(home_ready, "Home is complete");
+  settle();
+  g_fault = (MpxConsoleFault){MPX_REACH_NO_CABLE, MPX_ERR_IO, -1};
+  g_network = false;
+  power_off();
+  g_left = 0u;
+  boot();
+  eventually(no_cable, "the page says so");
+  CHECK(says("signed in"), "and that nobody is signed out");
+  g_network = true;
+  eventually(at_home, "Home appears once it is in");
+  still_signed_in();
+  g_fault = (MpxConsoleFault){0};
 }
 
 static void journey_reach_moved(void) {

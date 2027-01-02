@@ -26,7 +26,7 @@ RUN set -eu; \
       patch --batch -d /opt/toolchains/dc/kos -p1 <"$p"; \
     done; \
     bash -c '. /opt/toolchains/dc/kos/environ.sh && \
-      make -C "$KOS_BASE/kernel/net" net_tcp.o && \
+      make -C "$KOS_BASE/kernel/net" net_tcp.o net_dhcp.o && \
       make -C "$KOS_BASE/kernel/libc/koslib" poll.o && \
       make -C "$KOS_ARCH_DIR/hardware/network" broadband_adapter.o && \
       make -C "$KOS_BASE/kernel"'

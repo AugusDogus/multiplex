@@ -46,6 +46,7 @@ typedef struct MpxMbedTlsContext {
   MpxMbedTlsSession sessions[2];
   MpxMbedTlsResume resume[MPX_MBEDTLS_RESUME_HOSTS];
   uint32_t handshakes;
+  int32_t why; /* What Mbed TLS said when the last connect failed. */
 } MpxMbedTlsContext;
 
 /* Include the terminating NUL in ca_pem_len for zero-copy PEM input.

@@ -172,6 +172,7 @@ static MpxStatus tls_connect(void *v, intptr_t fd, const char *host,
     mbedtls_ssl_free(&s->ssl);
     if (saved != NULL)
       forget_resume(saved);
+    ctx->why = rc;
     return tls_error(s, rc);
   }
   save_resume(ctx, host, &s->ssl);
@@ -227,6 +228,8 @@ static void tls_close(void *ctx, void *session) {
   mbedtls_ssl_free(&s->ssl);
   s->active = false;
 }
+
+static int32_t tls_why(void *ctx) { return ((MpxMbedTlsContext *)ctx)->why; }
 
 void mpx_tls_mbedtls_free(MpxMbedTlsContext *ctx) {
   if (!ctx)
@@ -324,7 +327,8 @@ MpxStatus mpx_tls_mbedtls_init(MpxMbedTlsContext *ctx, const uint8_t *pem,
   mbedtls_ssl_conf_authmode(&ctx->config, MBEDTLS_SSL_VERIFY_REQUIRED);
   mbedtls_ssl_conf_ca_chain(&ctx->config, &ctx->ca, NULL);
   mbedtls_ssl_conf_verify(&ctx->config, count_check, NULL);
-  *ops = (MpxTlsOps){ctx, tls_connect, tls_send, tls_recv, tls_close};
+  *ops = (MpxTlsOps){ctx, tls_connect, tls_send, tls_recv, tls_close,
+                     tls_why};
   return MPX_OK;
 }
 #endif

@@ -54,6 +54,7 @@ typedef struct MpxGxContext {
   MpxDcMedia *decoder; /* NULL shows the idle backdrop. */
   MpxSockNetContext net_ctx;
   bool network_ready;
+  int32_t network_code; /* libogc's answer to the last try. */
   char local_ip[16], gateway_ip[16];
   MpxPcmRingAudio audio_ctx;
   volatile uint32_t heard; /* Samples played that were not silence. */

@@ -3,8 +3,9 @@
 #include <stdio.h>
 
 /* Signed in, but the server does not answer, in plain words. Until it is clear that
- * it does not, the app itself is there, with Home or another page taking shape. The
- * runner keeps trying either way. */
+ * it does not, the app itself is there, with Home or another page taking shape. With
+ * nobody signed in, the same page is there until plex.tv gives a code. The runner
+ * keeps trying either way. */
 
 enum { PATIENCE_MS = 6000 };
 typedef enum Way {
@@ -16,6 +17,10 @@ typedef enum Way {
 } Way;
 
 static bool offers(const MpxApp *app, int way) {
+  /* Without a network there is nothing a press could ask. */
+  if (app->reach.nobody)
+    return way == WAY_AGAIN && app->reach.why != MPX_REACH_FIRST &&
+           app->reach.why < MPX_REACH_NO_ADAPTER;
   return way == WAY_SERVER    ? app->reach.why != MPX_REACH_NO_SERVERS
          : way == WAY_PROFILE ? app->reach.profiles
                               : way >= 0 && way < WAYS;
@@ -86,11 +91,13 @@ void mpx_page_reach_tick(MpxApp *app, uint32_t pressed) {
     else if (way == WAY_SIGN_OUT)
       mpx_nav_request(app, MPX_REQUEST_SIGN_OUT);
     else
-      app->reach.again = !app->reach.trying;
+      app->reach.again = offers(app, way) && !app->reach.trying;
   }
 }
 
 static const char *server_of(const MpxApp *app) {
+  if (app->reach.nobody)
+    return "Plex";
   return app->server_name[0] != '\0' ? app->server_name : "your Plex server";
 }
 
@@ -151,41 +158,81 @@ static void render_words(MpxUi *ui, const MpxReach *reach, const char *who,
       [MPX_REACH_ERROR] = "It answers, but only with an error. It may still be "
                           "starting.",
       [MPX_REACH_NO_SERVERS] = "This Plex account has no server yet. Add or share "
-                               "one at plex.tv."};
+                               "one at plex.tv.",
+      [MPX_REACH_UNSAFE] = "It answers, but not over a secure connection. Try "
+                           "again later, or get a newer Multiplex.",
+      [MPX_REACH_NO_ADAPTER] = "This console's network adapter does not answer. "
+                               "Switch the console off, push the adapter in "
+                               "firmly, then switch it on again.",
+      [MPX_REACH_NO_CABLE] = "The network adapter has no connection. Check both "
+                             "ends of the cable, and that the router is on.",
+      [MPX_REACH_NO_ADDRESS] = "The router gives this console no address. Check "
+                               "that it is on and hands out addresses (DHCP).",
+      [MPX_REACH_NO_NETWORK] = "This console is not on a network. Check its network "
+                               "settings, and that the router is on."};
+  static const char *const named[MPX_REACH_NO_NETWORK + 1] = {
+      [MPX_REACH_NO_SERVERS] = "No server to connect to",
+      [MPX_REACH_NO_ADAPTER] = "No network adapter",
+      [MPX_REACH_NO_CABLE] = "No network connection",
+      [MPX_REACH_NO_ADDRESS] = "No network address",
+      [MPX_REACH_NO_NETWORK] = "No network connection"};
   const MpxApp *app = ui->app;
-  char title[MPX_APP_NAME_MAX + 24], next[40], words[MPX_APP_NAME_MAX + 160];
-  if (reach->why == MPX_REACH_NO_SERVERS)
-    mpx_copy_text(title, sizeof(title), "No server to connect to");
+  const bool first = reach->why == MPX_REACH_FIRST;
+  char title[MPX_APP_NAME_MAX + 24], next[40], words[MPX_APP_NAME_MAX + 200];
+  char number[40] = "";
+  const char *said_why = why[reach->why];
+  if (reach->nobody && first)
+    said_why = "A code to sign in with comes next.";
+  else if (reach->nobody && reach->why <= MPX_REACH_SERVER)
+    said_why = "plex.tv does not answer. Check this console's network connection, "
+               "and that the router is online.";
+  if (named[reach->why] != NULL)
+    mpx_copy_text(title, sizeof(title), named[reach->why]);
+  else if (reach->nobody && first)
+    mpx_copy_text(title, sizeof(title), "Waiting for the network");
   else
     snprintf(title, sizeof(title),
-             reach->why == MPX_REACH_FIRST ? "Waiting for %s" : "Cannot reach %s",
-             server_of(app));
+             first ? "Waiting for %s" : "Cannot reach %s", server_of(app));
+  if (reach->status != MPX_OK && reach->code != 0)
+    snprintf(number, sizeof(number), "Error %d (%ld)", (int)reach->status,
+             (long)reach->code);
+  else if (reach->status != MPX_OK)
+    snprintf(number, sizeof(number), "Error %d", (int)reach->status);
   const uint64_t left =
       reach->next_ms > app->now_ms ? reach->next_ms - app->now_ms : 0u;
   snprintf(next, sizeof(next), "Trying again in %u s",
            (unsigned)((left + 999u) / 1000u));
-  snprintf(words, sizeof(words), "%s%s%s", why[reach->why],
+  snprintf(words, sizeof(words), "%s%s%s", said_why,
            who[0] != '\0' ? " " : "", who);
 
   const int16_t gap = mpx_ui_px(ui, ui->sd ? 24 : 28);
   const size_t rows = count == WAYS && two_rows(app) ? 2u : 1u;
   const int16_t under = (int16_t)((ui->action + mpx_ui_px(ui, 16) + 1) & ~1);
-  const int16_t buttons = (int16_t)(ui->action + (rows > 1u ? under : 0));
+  const int16_t buttons =
+      (int16_t)(labels[WAY_AGAIN] == NULL ? 0 : ui->action + (rows > 1u ? under : 0));
   const int16_t w = ui->copy_w, line = mpx_ui_line(ui->font.body);
   const int16_t x = (int16_t)((ui->vp.w - w) / 2);
   const int16_t head = mpx_ui_paragraph_h(ui, w, title, ui->font.title, 2);
   const int16_t said = mpx_ui_paragraph_h(ui, w, words, ui->font.body, 5);
+  const int16_t small =
+      (int16_t)(number[0] != '\0' ? mpx_ui_line(ui->font.note) + gap / 2 : 0);
   int16_t y = (int16_t)(
-      ((ui->vp.h - head - said - line - buttons - 3 * gap) / 2) & ~1);
+      ((ui->vp.h - head - said - small - line - buttons - 3 * gap) / 2) & ~1);
   mpx_ui_centered(ui, (MpxRect){x, y, w, 0}, title, MPX_COLOR_TEXT_PRIMARY_RGBA8,
                   ui->font.title, 2);
   y = (int16_t)((y + head + gap) & ~1);
   mpx_ui_centered(ui, (MpxRect){x, y, w, 0}, words, MPX_COLOR_TEXT_PRIMARY_RGBA8,
                   ui->font.body, 5);
-  y = (int16_t)((y + said + gap) & ~1);
+  y = (int16_t)(y + said);
+  if (number[0] != '\0')
+    mpx_ui_text(ui, (MpxRect){x, (int16_t)((y + gap / 2) & ~1), w,
+                              mpx_ui_line(ui->font.note)},
+                number, MPX_COLOR_TEXT_SECONDARY_RGBA8, ui->font.note,
+                MPX_ALIGN_CENTER);
+  y = (int16_t)((y + small + gap) & ~1);
   if (reach->trying || reach->again)
     busy_line(ui, y,
-              reach->why == MPX_REACH_FIRST ? "Still trying" : "Trying again");
+              !first ? "Trying again" : reach->nobody ? "Connecting" : "Still trying");
   else
     mpx_ui_text(ui, (MpxRect){x, y, w, line}, next, MPX_COLOR_TEXT_SECONDARY_RGBA8,
                 ui->font.body, MPX_ALIGN_CENTER);
@@ -205,16 +252,18 @@ void mpx_page_reach_render(MpxUi *ui) {
     if (!offers(app, i))
       labels[i] = NULL;
   const bool named = app->profile_name[0] != '\0';
-  char who[MPX_APP_NAME_MAX + 32];
+  char who[MPX_APP_NAME_MAX + 32] = "";
   mpx_ui_ambient(ui, false);
-  snprintf(who, sizeof(who),
-           named ? "You are still signed in as %s." : "You are still signed in.",
-           app->profile_name);
+  if (!app->reach.nobody)
+    snprintf(who, sizeof(who),
+             named ? "You are still signed in as %s." : "You are still signed in.",
+             app->profile_name);
   if (app->panel_sure && way == WAY_SIGN_OUT)
     labels[WAY_SIGN_OUT] = "Press Again"; /* It asks once more. */
   render_words(ui, &app->reach, who, labels, WAYS,
                app->panel_depth == 0u ? way : -1, MPX_TOUCH_PROMPT);
-  mpx_ui_hints(ui, hints, 1u);
+  if (labels[WAY_AGAIN] != NULL)
+    mpx_ui_hints(ui, hints, 1u);
 }
 
 /* ---- Inside the app ------------------------------------------------------- */

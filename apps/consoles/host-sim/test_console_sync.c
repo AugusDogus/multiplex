@@ -1658,8 +1658,7 @@ static void test_recovery(void) {
   (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":1}");
   pump_for_ms(2500u);
   CHECK(a_pin_recovery() && g_a.s->plex.pin_id == pin,
-        "A keeps its PIN through a failed poll (link=%d demo=%d)",
-        (int)g_a.s->link, (int)g_a.s->app.is_demo_mode);
+        "A keeps its PIN through a failed poll (link=%d)", (int)g_a.s->link);
   approve_pin(&g_a);
   (void)harness_request("POST", "/emulate/fault", NULL, "{\"dropNext\":2}");
   CHECK(pump_until_ms(15000u, a_online), "A online after the new PIN");

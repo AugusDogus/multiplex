@@ -23,6 +23,7 @@
 #include <gccore.h>
 #include <malloc.h>
 #include <ogc/lwp_watchdog.h>
+#include <ogc/exi.h>
 #include <unistd.h>
 #endif
 
@@ -93,26 +94,73 @@ static MpxStatus poll_input(void *ctx, MpxInputState *out) {
 
 /* The link and DHCP may take longer than anyone waits at a black screen, so
  * they go on beside the interface until there is an address. */
+enum { PATIENCE_MS = 15000 };
 static atomic_bool g_net_up;
+/* What the last try said, and since when the present one goes on, or 0. */
+static atomic_int g_net_fault;
+static atomic_uint g_net_tried_ms;
 
 #if defined(__GAMECUBE__) || defined(__WII__)
 static lwp_t g_net_thread;
 static uint8_t g_net_stack[16 * 1024] __attribute__((aligned(32)));
 
+static unsigned now_ms(void) { return (unsigned)(gx_now_us(NULL) / 1000u) | 1u; }
+
+/* Whether the adapter is there. The memory card shares its channel, and may be in
+ * use. */
+static MpxReachWhy failed_try(void) {
+#if defined(__GAMECUBE__)
+  enum { ADAPTER = 0x04020200, TRIES = 50 };
+  u32 id = 0u;
+  for (int i = 0; i < TRIES; ++i) {
+    if (EXI_GetID(EXI_CHANNEL_0, EXI_DEVICE_2, &id) != 0)
+      return id == ADAPTER ? MPX_REACH_NO_CABLE : MPX_REACH_NO_ADAPTER;
+    VIDEO_WaitVSync();
+  }
+#endif
+  return MPX_REACH_NO_NETWORK;
+}
+
 static void *bring_up_network(void *arg) {
   (void)arg;
   /* libogc takes only one call that waits for DHCP on a GameCube, so that one
-   * waits for as long as it takes. A failure is a missing cable, or a Wii that
-   * has not joined its wireless network yet. */
-  while (mpx_gx_hal_init_network(&g_gx, true, INT_MAX) != MPX_OK)
+   * waits for as long as it takes. A failure is a missing cable or adapter, or a
+   * Wii that has not joined its wireless network yet. */
+  const unsigned began = now_ms();
+  for (;;) {
+    atomic_store(&g_net_tried_ms, now_ms());
+    if (mpx_gx_hal_init_network(&g_gx, true, INT_MAX) == MPX_OK)
+      break;
+    atomic_store(&g_net_tried_ms, 0u);
+    const MpxReachWhy why = failed_try();
+    if (why != MPX_REACH_NO_NETWORK || now_ms() - began >= PATIENCE_MS)
+      atomic_store(&g_net_fault, (int)why);
     sleep(5);
+  }
   atomic_store(&g_net_up, true);
   return NULL;
+}
+
+/* On a GameCube a try without a link is over within ten seconds, so one that goes
+ * on waits for an address. */
+static void say_fault(MpxConsoleFault *fault) {
+#if defined(__GAMECUBE__)
+  const MpxReachWhy no_answer = MPX_REACH_NO_ADDRESS;
+#else
+  const MpxReachWhy no_answer = MPX_REACH_NO_NETWORK;
+#endif
+  const unsigned since = atomic_load(&g_net_tried_ms);
+  if (since != 0u && now_ms() - since >= PATIENCE_MS)
+    *fault = (MpxConsoleFault){.why = no_answer, .status = MPX_ERR_TIMEOUT};
+  else if (atomic_load(&g_net_fault) != 0)
+    *fault = (MpxConsoleFault){.why = (MpxReachWhy)atomic_load(&g_net_fault),
+                               .status = MPX_ERR_IO,
+                               .code = g_gx.network_code};
 }
 #endif
 
 /* TLS wants the gateway, which answers names on a GameCube. */
-static bool network_up(void *ctx) {
+static bool network_up(void *ctx, MpxConsoleFault *fault) {
   (void)ctx;
   static bool ready;
   if (!ready && atomic_load(&g_net_up)) {
@@ -122,27 +170,19 @@ static bool network_up(void *ctx) {
     const MpxStatus st = mpx_gx_tls_init(&g_gx);
     printf("MPX_TLS init=%d\n", st);
   }
+#if defined(__GAMECUBE__) || defined(__WII__)
+  if (!ready)
+    say_fault(fault);
+#else
+  (void)fault;
+#endif
   return ready;
 }
 
 static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
-#if defined(__GAMECUBE__) || defined(__WII__)
-  enum { LIMIT_FRAMES = 600 }; /* Ten seconds, or twelve on PAL. */
-  if (LWP_CreateThread(&g_net_thread, bring_up_network, NULL, g_net_stack,
-                       sizeof(g_net_stack), 64) < 0)
-    return MPX_ERR_CAPACITY;
-  /* With a sign-in on the card the last Home is there meanwhile. Only a code has to
-   * come from the network. */
-  MpxConsoleSaved saved;
-  const bool known = mpx_console_read_saved(&g_hal.storage, &saved) &&
-                     saved.machine[0] != '\0';
-  for (int i = 0; i < LIMIT_FRAMES && !known && !atomic_load(&g_net_up); ++i)
-    VIDEO_WaitVSync();
-#else
+#if !defined(__GAMECUBE__) && !defined(__WII__)
   atomic_store(&g_net_up, mpx_gx_hal_init_network(&g_gx, true, 1) == MPX_OK);
 #endif
-  if (!network_up(NULL))
-    printf("MPX_NET status=%d\n", (int)MPX_ERR_TIMEOUT);
   s->hooks = (MpxConsoleHooks){.decoder_status = decoder_status,
                                .reset_decoder = reset_decoder,
                                .now_us = gx_now_us,
@@ -154,8 +194,16 @@ static MpxStatus start(MpxConsoleAppState *s, const MpxAppConfig *cfg) {
   s->hooks.language =
       mpx_console_language(MPX_LANGUAGES_GAMECUBE, SYS_GetLanguage());
 #endif
-  return mpx_console_app_start(s, &g_hal, &g_gx.media_ctx, &g_gx.net_ctx, cfg,
-                               NULL);
+  const MpxStatus st = mpx_console_app_start(s, &g_hal, &g_gx.media_ctx,
+                                             &g_gx.net_ctx, cfg, NULL);
+#if defined(__GAMECUBE__) || defined(__WII__)
+  /* After what is stored has been read: the adapter and the memory card in slot A
+   * share a channel. */
+  if (st == MPX_OK && LWP_CreateThread(&g_net_thread, bring_up_network, NULL,
+                                       g_net_stack, sizeof(g_net_stack), 64) < 0)
+    return MPX_ERR_CAPACITY;
+#endif
+  return st;
 }
 
 int mpx_gx_run(MpxGxConsoleModel model, const MpxAppConfig *console) {

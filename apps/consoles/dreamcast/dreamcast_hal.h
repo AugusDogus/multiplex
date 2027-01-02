@@ -43,7 +43,6 @@ typedef struct MpxDreamcastContext {
   MpxMediaHal media_hal;
   MpxAudioHal audio_hal;
   /* KOS subsystems (always false in host contract builds) */
-  bool network_ready; /* adapter present with a DHCP lease */
   bool audio_ready;
   bool tls_ready;
   uint32_t last_buttons_held;
@@ -54,6 +53,11 @@ typedef struct MpxDreamcastContext {
 
 MpxStatus mpx_dreamcast_hal_init(MpxDreamcastContext *ctx,
                                  MpxPlatformHal *out_hal);
+/* Brings the network and TLS up beside the interface, for as long as it takes. */
+bool mpx_dreamcast_hal_start_network(MpxDreamcastContext *ctx);
+/* Whether the console has an address and TLS is ready. Otherwise why says what is
+ * missing, or MPX_REACH_FIRST while it may still come. */
+bool mpx_dreamcast_hal_network_up(MpxReachWhy *why, int32_t *code);
 /* Attaches the FFmpeg decoders to the player. MPX_ERR_UNSUPPORTED in host
  * contract builds, which do not link them. */
 MpxStatus mpx_dreamcast_hal_open_video_decoder(MpxDreamcastContext *ctx);

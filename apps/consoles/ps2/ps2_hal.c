@@ -205,10 +205,15 @@ static bool ps2_iop_init(void) {
          sbv_patch_enable_lmb() == 0;
 }
 
-static bool ps2_load_driver(unsigned char *irx, unsigned int size) {
+static bool ps2_load_driver(unsigned char *irx, unsigned int size,
+                            int32_t *answer) {
   int result = 0;
-  return SifExecModuleBuffer(irx, size, 0, NULL, &result) >= 0 &&
-         (result & 3) != 1 /* NO_RESIDENT_END */;
+  *answer = SifExecModuleBuffer(irx, size, 0, NULL, &result);
+  if (*answer >= 0 && (result & 3) != 1 /* NO_RESIDENT_END */) {
+    return true;
+  }
+  *answer = *answer < 0 ? *answer : result;
+  return false;
 }
 
 static bool ps2_link_up(void) {
@@ -222,45 +227,80 @@ static bool ps2_has_address(void) {
          info.dhcp_status == DHCP_STATE_BOUND;
 }
 
-static bool ps2_wait_for(bool (*ready)(void)) {
-  enum { STEP_MS = 100, LIMIT_MS = 10000 };
-  for (int waited = 0; waited < LIMIT_MS; waited += STEP_MS) {
-    if (ready()) {
-      return true;
-    }
-    (void)DelayThread(STEP_MS * 1000);
+/* Each request without an answer is followed by a longer wait, up to a minute, so
+ * they begin anew now and then. */
+static void ps2_ask_address(bool again) {
+  t_ip_info info;
+  if (ps2ip_getconfig("sm0", &info) < 0) {
+    return;
   }
-  return ready();
+  if (again && info.dhcp_enabled) {
+    info.dhcp_enabled = 0;
+    (void)ps2ip_setconfig(&info);
+  }
+  if (again || !info.dhcp_enabled) {
+    info.dhcp_enabled = 1;
+    (void)ps2ip_setconfig(&info);
+  }
+}
+
+bool mpx_ps2_network_up(MpxPs2Context *ctx, MpxReachWhy *why) {
+  enum { LOOK_MS = 250, ASK_MS = 10000, LINK_MS = 10000, ADDRESS_MS = 15000 };
+  static uint64_t began_ms, look_ms, linked_ms, asked_ms;
+  static MpxReachWhy said;
+  static bool up;
+  const uint64_t now = mpx_ps2_now_us(NULL) / 1000u;
+  if (up || ctx->network_fault != MPX_REACH_FIRST || now < look_ms) {
+    *why = ctx->network_fault != MPX_REACH_FIRST ? ctx->network_fault : said;
+    return up;
+  }
+  look_ms = now + LOOK_MS;
+  began_ms = began_ms == 0u ? now : began_ms;
+  if (!ps2_link_up()) {
+    linked_ms = 0u;
+    said = now - began_ms >= LINK_MS ? MPX_REACH_NO_CABLE : said;
+  } else if (linked_ms == 0u) {
+    linked_ms = asked_ms = now;
+  } else if (ps2_has_address()) {
+    up = true;
+  } else {
+    said = now - linked_ms >= ADDRESS_MS ? MPX_REACH_NO_ADDRESS : said;
+    if (now - asked_ms >= ASK_MS) {
+      asked_ms = now;
+      ps2_ask_address(true);
+    }
+  }
+  *why = said;
+  return up;
 }
 #endif
 
-/* EE-side lwIP (ps2ip) over NETMAN/SMAP with DHCP. Without a network adapter
- * SMAP does not stay loaded, and NetManInit would wait for it forever. */
-static bool ps2_network_init(void) {
+/* EE-side lwIP (ps2ip) over NETMAN/SMAP with DHCP, which goes on beside the
+ * interface. Without a network adapter DEV9 or SMAP does not stay loaded, and
+ * NetManInit would wait for it forever. */
+static void ps2_network_init(MpxPs2Context *ctx) {
 #if MPX_PS2_HW
   struct ip4_addr ip, mask, gw;
-  t_ip_info info;
-  if (!ps2_load_driver(ps2dev9_irx, size_ps2dev9_irx) ||
-      !ps2_load_driver(netman_irx, size_netman_irx) ||
-      !ps2_load_driver(smap_irx, size_smap_irx) || NetManInit() != 0) {
-    return false;
+  int32_t *answer = &ctx->network_code;
+  ctx->network_fault = MPX_REACH_NO_ADAPTER;
+  if (!ps2_iop_init() ||
+      !ps2_load_driver(ps2dev9_irx, size_ps2dev9_irx, answer) ||
+      !ps2_load_driver(netman_irx, size_netman_irx, answer) ||
+      !ps2_load_driver(smap_irx, size_smap_irx, answer)) {
+    return;
+  }
+  *answer = NetManInit();
+  if (*answer != 0) {
+    return;
   }
   ip4_addr_set_zero(&ip);
   ip4_addr_set_zero(&mask);
   ip4_addr_set_zero(&gw);
   ps2ipInit(&ip, &mask, &gw);
-  if (ps2ip_getconfig("sm0", &info) < 0) {
-    return false;
-  }
-  if (!info.dhcp_enabled) {
-    info.dhcp_enabled = 1;
-    if (ps2ip_setconfig(&info) < 0) {
-      return false;
-    }
-  }
-  return ps2_wait_for(ps2_link_up) && ps2_wait_for(ps2_has_address);
+  ps2_ask_address(false);
+  ctx->network_fault = MPX_REACH_FIRST;
 #else
-  return true; /* host contract build: OS network stack */
+  (void)ctx; /* host contract build: OS network stack */
 #endif
 }
 
@@ -357,8 +397,9 @@ static bool ps2_audio_set_format(MpxPs2Context *ctx, uint32_t rate_hz,
 
 /* rom0:LIBSD + embedded audsrv.irx, then a 48 kHz / 16-bit / stereo stream. */
 static bool ps2_audio_init(MpxPs2Context *ctx) {
+  int32_t answer;
   if (SifLoadModule("rom0:LIBSD", 0, NULL) < 0 ||
-      !ps2_load_driver(audsrv_irx, size_audsrv_irx)) {
+      !ps2_load_driver(audsrv_irx, size_audsrv_irx, &answer)) {
     return false;
   }
   if (audsrv_init() != 0) {
@@ -740,11 +781,9 @@ MpxStatus mpx_ps2_hal_init(MpxPs2Context *ctx, MpxPlatformHal *out_hal) {
 
 #if MPX_PS2_HW
   (void)ChangeThreadPriority(GetThreadId(), MPX_PS2_MAIN_PRIORITY);
-  /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
-  ctx->network_ready = ps2_iop_init() && ps2_network_init();
-#else
-  ctx->network_ready = ps2_network_init();
 #endif
+  /* IOP RPC for NETMAN, PADMAN, LIBSD and audsrv */
+  ps2_network_init(ctx);
   st = mpx_sock_net_init(&ctx->net_ctx, 5000u, &out_hal->net);
   if (st != MPX_OK) {
     return st;

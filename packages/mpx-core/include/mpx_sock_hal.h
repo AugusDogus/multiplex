@@ -25,6 +25,8 @@ typedef struct MpxTlsOps {
   MpxStatus (*recv)(void *ctx, void *session, uint8_t *buf, size_t cap,
                     uint32_t timeout_ms, size_t *out_got);
   void (*close)(void *ctx, void *session);
+  /* The library's own number for why the last connect failed. Optional. */
+  int32_t (*why)(void *ctx);
 } MpxTlsOps;
 
 typedef struct MpxSockConnection {
@@ -52,6 +54,9 @@ typedef struct MpxSockNetContext {
   const MpxTlsOps *tls_ops;
   MpxSockConnection ws;
   bool connected, fragmented;
+  /* The system's or the TLS library's own number for why the last connection was
+   * not made, or 0. */
+  int32_t last_error;
   MpxSockKept kept;
   MpxStatus (*random_bytes)(uint8_t *out, size_t len);
   MpxStatus (*resolve_ipv4)(const char *host, uint8_t out[4]);
@@ -76,10 +81,11 @@ void mpx_sock_net_shutdown(MpxSockNetContext *ctx);
  * Call before freeing a backend while the context goes on. */
 void mpx_sock_net_detach_tls(MpxSockNetContext *ctx);
 #if defined(__GAMECUBE__) || defined(__WII__)
-/* Call after mpx_sock_net_init. IP strings require 16 bytes each. */
+/* Call after mpx_sock_net_init. IP strings require 16 bytes each. out_code is what
+ * libogc answered. */
 MpxStatus mpx_sock_net_init_libogc(MpxSockNetContext *ctx, bool use_dhcp,
                                    int max_retries, char *out_ip_str,
-                                   char *out_gw_str);
+                                   char *out_gw_str, int32_t *out_code);
 #endif
 #ifdef __cplusplus
 }
