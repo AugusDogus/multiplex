@@ -76,15 +76,38 @@ class AppPreferences(context: Context, endpoints: Endpoints) {
             prefs.edit().putString(libraryKey, value?.saved).apply()
         }
 
-    private companion object {
-        const val KEY_AUTO_PLAY = "autoPlay"
-        const val KEY_ASKED_FOR_NOTICES = "askedForNotices"
-        const val KEY_HOME_QUALITY = "homeQuality"
-        const val KEY_AWAY_QUALITY = "awayQuality"
-        const val KEY_AUDIO = "audioLanguage"
-        const val KEY_SUBTITLES = "subtitleLanguage"
-        const val KEY_SHOW_SUBTITLES = "showSubtitles"
-        const val KEY_CHOSEN = "chosenTracks"
-        const val MAX_CHOSEN = 500
+    private val searchesPrefix = "searches:${CredentialStore.tokenKey(endpoints)}:"
+    private val _searches = MutableStateFlow(
+        prefs.all.mapNotNull { (key, saved) -> (saved as? String)?.takeIf { key.startsWith(searchesPrefix) }?.let { key.removePrefix(searchesPrefix) to it.split('\n') } }.toMap(),
+    )
+
+    /** What each profile searched for last, newest first. */
+    val searches: StateFlow<Map<String, List<String>>> = _searches.asStateFlow()
+
+    fun setSearches(profile: String, searches: List<String>) {
+        prefs.edit().putString(searchesPrefix + profile, searches.joinToString("\n").takeIf { searches.isNotEmpty() }).apply()
+        _searches.value = if (searches.isEmpty()) _searches.value - profile else _searches.value + (profile to searches)
+    }
+
+    fun forgetSearches() = _searches.value.keys.forEach { setSearches(it, emptyList()) }
+
+    companion object {
+        private const val MAX_SEARCHES = 5
+
+        /** [searches] with [words] in front, each of them once. */
+        internal fun remembering(words: String, searches: List<String>): List<String> {
+            val said = words.trim().replace('\n', ' ')
+            return if (said.isEmpty()) searches else (listOf(said) + searches.filterNot { it.equals(said, ignoreCase = true) }).take(MAX_SEARCHES)
+        }
+
+        private const val KEY_AUTO_PLAY = "autoPlay"
+        private const val KEY_ASKED_FOR_NOTICES = "askedForNotices"
+        private const val KEY_HOME_QUALITY = "homeQuality"
+        private const val KEY_AWAY_QUALITY = "awayQuality"
+        private const val KEY_AUDIO = "audioLanguage"
+        private const val KEY_SUBTITLES = "subtitleLanguage"
+        private const val KEY_SHOW_SUBTITLES = "showSubtitles"
+        private const val KEY_CHOSEN = "chosenTracks"
+        private const val MAX_CHOSEN = 500
     }
 }

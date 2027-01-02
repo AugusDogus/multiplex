@@ -141,9 +141,9 @@ internal fun TvLiveTvPage(page: TvPage.LiveTv, viewModel: AppViewModel, nav: TvN
 @Composable
 private fun GuideSkeleton() {
     val row = Multiplex.viewport.vh(MultiplexTokens.Primitive.EpgRowHeightVh)
-    Column(Modifier.padding(start = Tv.inset, top = Tv.tab), Arrangement.spacedBy(Tv.quarter)) {
-        TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading the guide", Modifier.fillMaxWidth().height(row))
-        repeat(5) { Skeleton(Modifier.fillMaxWidth().height(row)) }
+    TvSkeletonRows(row, Modifier.padding(start = Tv.inset, top = Tv.tab), gap = Tv.quarter) { line ->
+        val size = Modifier.fillMaxWidth().height(row)
+        if (line == 0) TvPlaceholder(FocusSpot(SKELETON, "0"), "Loading the guide", size) else Skeleton(size)
     }
 }
 

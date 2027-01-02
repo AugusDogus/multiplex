@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -39,6 +41,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.SkeletonLine
+import gg.multiplex.android.ui.primitives.rowsPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 
 /** A row of cards as data, so a page is laid out, focused and tested from the same list. */
@@ -168,17 +172,24 @@ internal const val SKELETON = "skeleton"
 /** The rows of a page whose shelves are still on their way: one placeholder that holds focus. */
 internal val SkeletonRows = listOf(FocusRow(SKELETON, listOf("0"), start = true))
 
-/** Two shelves of card shapes in the place of what is loading. The first card holds focus. */
+/** Shelves of card shapes in the place of what is loading, down past the bottom of the screen. The first card holds focus. */
 @Composable
-internal fun TvShelvesSkeleton(label: String, modifier: Modifier = Modifier, shape: CardShape = CardShape.Poster) {
-    Column(modifier.padding(start = Tv.inset, top = shelfHeader), verticalArrangement = Arrangement.spacedBy(Tv.gap + shelfHeader)) {
-        repeat(2) { line ->
+internal fun TvShelvesSkeleton(label: String, modifier: Modifier = Modifier, lead: CardShape = CardShape.Poster) {
+    TvSkeletonRows(lead.width / lead.aspect.ratio + shelfHeader, modifier.padding(start = Tv.inset)) { line ->
+        val shape = if (line == 0) lead else CardShape.Poster
+        Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
+            Box(Modifier.height(Tv.railItem), contentAlignment = Alignment.CenterStart) { SkeletonLine(MaterialTheme.typography.titleMedium, Modifier.width(Tv.poster)) }
             Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
                 repeat(SKELETON_CARDS) { index -> if (line == 0 && index == 0) TvSkeletonCard(FocusSpot(SKELETON, "0"), shape, label) else TvSkeletonShape(shape) }
             }
         }
     }
 }
+
+/** Rows, each [row] tall, that the bottom of the screen cuts off. */
+@Composable
+internal fun TvSkeletonRows(row: Dp, modifier: Modifier = Modifier, gap: Dp = Tv.gap, content: @Composable (Int) -> Unit) =
+    Column(modifier.wrapContentHeight(Alignment.Top, unbounded = true), Arrangement.spacedBy(gap)) { repeat(rowsPastEdge(row + gap)) { content(it) } }
 
 private const val SKELETON_CARDS = 7
 

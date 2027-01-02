@@ -59,6 +59,7 @@ import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.downloads.downloadStatus
 import gg.multiplex.android.ui.ItemSheet
+import gg.multiplex.android.ui.YOU
 import gg.multiplex.android.ui.screens.ABOUT
 import gg.multiplex.android.ui.screens.INVITE_FRIENDS
 import gg.multiplex.android.ui.screens.ItemAction
@@ -66,6 +67,8 @@ import gg.multiplex.android.ui.screens.LEAVE_ROOM
 import gg.multiplex.android.ui.screens.NOT_AFFILIATED
 import gg.multiplex.android.ui.screens.PLAYBACK
 import gg.multiplex.android.ui.screens.ROOM
+import gg.multiplex.android.ui.screens.SERVER
+import gg.multiplex.android.ui.screens.SETTINGS
 import gg.multiplex.android.ui.screens.SOURCE_URL
 import gg.multiplex.android.ui.screens.SeatRow
 import gg.multiplex.android.ui.screens.VERSION
@@ -96,7 +99,7 @@ import kotlinx.coroutines.launch
 
 /** The panel on top. Each reads what it needs, so one that is open follows what changes. */
 @Composable
-internal fun TvPanelHost(panel: TvPanel, home: Home, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+internal fun TvPanelHost(panel: TvPanel, home: Home?, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
     val focus = nav.focus(panel)
     when (panel) {
         is TvPanel.Options -> OptionsPanel(panel, viewModel, nav, focus, active)
@@ -105,6 +108,7 @@ internal fun TvPanelHost(panel: TvPanel, home: Home, viewModel: AppViewModel, na
         is TvPanel.Info -> InfoPanel(panel, viewModel, focus, active)
         is TvPanel.Room -> RoomPanel(panel, viewModel, nav, focus, active)
         TvPanel.Account -> AccountPanel(home, viewModel, nav, focus, active)
+        TvPanel.Servers -> if (home != null) ServersPanel(home, viewModel, nav, focus, active)
         is TvPanel.ProfilePin -> PinPanel(panel, viewModel, focus, active)
         TvPanel.StartRoom -> StartRoomPanel(viewModel, focus, active)
         TvPanel.Invite -> InvitePanel(viewModel, nav, focus, active)
@@ -113,7 +117,7 @@ internal fun TvPanelHost(panel: TvPanel, home: Home, viewModel: AppViewModel, na
         is TvPanel.Sort -> SortPanel(panel.page, viewModel, nav, focus, active)
         is TvPanel.Type -> TypePanel(panel.page, viewModel, nav, focus, active)
         is TvPanel.LibraryOptions -> LibraryPanel(panel, viewModel, nav, focus, active)
-        is TvPanel.Unfinished -> UnfinishedPanel(panel, home, viewModel, nav, focus, active)
+        is TvPanel.Unfinished -> if (home != null) UnfinishedPanel(panel, home, viewModel, nav, focus, active)
         is TvPanel.Program -> ProgramPanel(panel, nav, focus, active)
         TvPanel.PlayerSettings -> PlayerSettingsPanel(viewModel, nav, focus, active)
         TvPanel.PlayerRoom -> PlayerRoomPanel(viewModel, nav, focus, active)
@@ -283,12 +287,12 @@ private fun RoomPanel(panel: TvPanel.Room, viewModel: AppViewModel, nav: TvNavig
 }
 
 @Composable
-private fun AccountPanel(home: Home, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+private fun AccountPanel(home: Home?, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
-    val user = home.session.user
+    val user = home?.session?.user
     val people = (profiles as? Remote.Loaded)?.value.orEmpty()
     val entries = buildList {
-        if (people.size > 1) {
+        if (user != null && people.size > 1) {
             people.forEachIndexed { index, person ->
                 val current = person.uuid == user.uuid
                 add(
@@ -302,21 +306,24 @@ private fun AccountPanel(home: Home, viewModel: AppViewModel, nav: TvNavigator, 
                 )
             }
         }
-        if (home.servers.size > 1) {
-            home.servers.forEachIndexed { index, server ->
-                val current = server.machineIdentifier == home.server.machineIdentifier
-                add(
-                    PanelEntry("server:${server.machineIdentifier}", server.name, detail = connectionLabel(server), icon = Icons.Default.Dns, checked = current, heading = "Servers".takeIf { index == 0 }) {
-                        if (current) nav.popPanel() else viewModel.switchServer(server)
-                    },
-                )
-            }
-        }
-        add(PanelEntry("playback", PLAYBACK, icon = Icons.Outlined.PlayCircle, opens = true, heading = "Settings") { nav.openPanel(TvPanel.Playback) })
+        val several = home != null && home.servers.size > 1
+        if (several) add(PanelEntry("servers", SERVER, value = home.server.name, icon = Icons.Default.Dns, opens = true, heading = SETTINGS) { nav.openPanel(TvPanel.Servers) })
+        add(PanelEntry("playback", PLAYBACK, icon = Icons.Outlined.PlayCircle, opens = true, heading = SETTINGS.takeIf { !several }) { nav.openPanel(TvPanel.Playback) })
         add(PanelEntry("about", ABOUT, icon = Icons.Outlined.Info, opens = true) { nav.openPanel(TvPanel.About) })
         add(PanelEntry("sign-out", "Sign Out", icon = Icons.AutoMirrored.Filled.Logout, heading = "Account", onClick = viewModel::signOut))
     }
-    TvPanelList(focus, active, user.title, entries, subtitle = listOfNotNull(user.email, user.plexPassLabel.takeIf { user.hasPlexPass }).joinToString(" · "))
+    TvPanelList(focus, active, user?.title ?: YOU, entries, subtitle = user?.let { listOfNotNull(it.email, it.plexPassLabel.takeIf { _ -> it.hasPlexPass }).joinToString(" · ") })
+}
+
+@Composable
+private fun ServersPanel(home: Home, viewModel: AppViewModel, nav: TvNavigator, focus: TvFocus, active: Boolean) {
+    val entries = home.servers.map { server ->
+        val current = server.machineIdentifier == home.server.machineIdentifier
+        PanelEntry(server.machineIdentifier, server.name, detail = connectionLabel(server), icon = Icons.Default.Dns, checked = current) {
+            if (current) nav.popPanel() else viewModel.switchServer(server)
+        }
+    }
+    TvPanelList(focus, active, SERVER, entries)
 }
 
 private const val PIN_DIGITS = 4

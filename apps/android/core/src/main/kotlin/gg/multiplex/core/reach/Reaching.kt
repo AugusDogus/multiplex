@@ -87,8 +87,6 @@ data class Reaching(
 
     val connecting: String get() = "Connecting to $serverName"
 
-    val signedIn: String get() = user?.let { "Signed in as $it" } ?: "Signed in"
-
     val title: String
         get() = when {
             failure == null -> "Waiting for $serverName"

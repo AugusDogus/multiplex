@@ -1,23 +1,27 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,12 +34,23 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.multiplex.android.AppViewModel
@@ -47,16 +62,21 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.downloads.DownloadManager
 import gg.multiplex.android.ui.LibraryTitle
 import gg.multiplex.android.ui.LocalNavigator
+import gg.multiplex.android.ui.LocalTitleScroll
 import gg.multiplex.android.ui.ServerScope
+import gg.multiplex.android.ui.TitleFollows
+import gg.multiplex.android.ui.TitleSkeleton
+import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalImages
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
-import gg.multiplex.android.ui.primitives.ShelfSkeleton
+import gg.multiplex.android.ui.primitives.ShelvesSkeleton
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.primitives.TileSkeleton
+import gg.multiplex.android.ui.primitives.shelfGap
+import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryCategory
-import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
@@ -77,7 +97,7 @@ internal fun LibraryScreen(source: LibrarySource?, home: Home, viewModel: AppVie
     when (source) {
         null -> {
             val shelves by viewModel.shelves.collectAsStateWithLifecycle()
-            if (shelves.any { it.libraries is Remote.Loading }) Shelves() else Message("No libraries on ${home.server.name} yet.")
+            if (shelves.any { it.libraries is Remote.Loading }) Shelves("Loading libraries") else Message("No libraries on ${home.server.name} yet.")
         }
         LibrarySource.Downloads -> DownloadsGrid(home, viewModel)
         is LibrarySource.OnServer -> ServerScope(viewModel, source.server) {
@@ -86,65 +106,78 @@ internal fun LibraryScreen(source: LibrarySource?, home: Home, viewModel: AppVie
     }
 }
 
-/** The library's name, which opens the switcher, and its tabs beside it, or below it where large text needs the whole width. */
+/** The library's name, which opens the switcher, over its tabs. Without a [source] yet it has the shape of both. */
 @Composable
 internal fun LibraryBar(source: LibrarySource?, viewModel: AppViewModel, onSwitch: () -> Unit) {
-    val spacing = Multiplex.spacing
-    if (source == null) return
-    val expanded = Multiplex.viewport.isExpanded
-    val tabs = (source as? LibrarySource.OnServer)?.takeIf { it.kind != MediaKind.LiveTv }
-    if (tabs != null && !expanded && Multiplex.largeText) {
-        Column(Modifier.fillMaxWidth()) {
-            LibraryTitle(source, onSwitch, Modifier.padding(start = spacing.half))
-            SectionTabs(tabs, viewModel)
+    val title = LocalTitleScroll.current
+    val named = Modifier.onSizeChanged { title.height = it.height }.graphicsLayer { alpha = 1f + title.shift() / title.height.coerceAtLeast(1) }
+    Column(Modifier.fillMaxWidth()) {
+        if (source == null) {
+            TitleSkeleton(named)
+            TabsSkeleton()
+        } else {
+            LibraryTitle(source, onSwitch, named)
+            if (source is LibrarySource.OnServer && source.kind != MediaKind.LiveTv) SectionTabs(source, viewModel) else Spacer(Modifier.height(Multiplex.spacing.half))
         }
-        return
-    }
-    Row(Modifier.fillMaxWidth().padding(start = spacing.half), verticalAlignment = Alignment.CenterVertically) {
-        LibraryTitle(source, onSwitch, if (tabs != null && !expanded) Modifier.widthIn(max = Multiplex.viewport.width * TITLE_FRACTION) else Modifier)
-        if (tabs != null) SectionTabs(tabs, viewModel, Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun SectionTabs(source: LibrarySource.OnServer, viewModel: AppViewModel, modifier: Modifier = Modifier) {
+private fun SectionTabs(source: LibrarySource.OnServer, viewModel: AppViewModel) {
     val browser = viewModel.catalog.library(source.server, source.section)
     val tab by browser.tab.collectAsStateWithLifecycle()
-    LibraryTabs(tab, browser::open, modifier)
+    LibraryTabs(tab, browser::open)
 }
 
-/** The title gives way to the tabs on phones; its full name is in the switcher. */
-private const val TITLE_FRACTION = 0.36f
+private val TabHeight = 48.dp
 
-/** The five tabs, with a pill on the open one. They scroll, and keep it in view. */
+/** The line under the open tab. */
+private val TabLine = 3.dp
+
+/** How far the words of a tab are from the next one's, on either side. */
+private val tabMargin: Dp @Composable get() = Multiplex.spacing.half
+
+/** The five tabs as plain words, the open one bright with a line under it that slides along. They scroll, and keep it in view. */
 @Composable
-private fun LibraryTabs(selected: LibraryTab, onSelect: (LibraryTab) -> Unit, modifier: Modifier = Modifier) {
+internal fun LibraryTabs(selected: LibraryTab, onSelect: (LibraryTab) -> Unit) {
     val palette = Multiplex.palette
-    val spacing = Multiplex.spacing
     val scroll = rememberScrollState()
-    val centers = remember { mutableStateMapOf<LibraryTab, Float>() }
-    val center = centers[selected]
-    LaunchedEffect(center, scroll.viewportSize) {
-        if (center != null) scroll.animateScrollTo((center - scroll.viewportSize / 2f).roundToInt().coerceAtLeast(0))
+    // Where the words of each tab start, and how wide they are.
+    val places = remember { mutableStateMapOf<LibraryTab, Offset>() }
+    val place = places[selected]
+    val line = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val slide = Multiplex.liftSpec<Offset>()
+    LaunchedEffect(place) { if (place != null) if (line.value.y == 0f) line.snapTo(place) else line.animateTo(place, slide) }
+    LaunchedEffect(place, scroll.viewportSize) {
+        if (place != null) scroll.animateScrollTo((place.x + place.y / 2 - scroll.viewportSize / 2f).roundToInt().coerceAtLeast(0))
     }
     Row(
-        modifier.horizontalScroll(scroll).padding(horizontal = spacing.half).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(spacing.quarter),
+        Modifier.horizontalScroll(scroll).padding(horizontal = Multiplex.spacing.gutter - tabMargin).drawBehind {
+            val (start, width) = line.value
+            val radius = CornerRadius(TabLine.toPx())
+            val words = Rect(start, size.height - TabLine.toPx(), start + width, size.height)
+            drawPath(Path().apply { addRoundRect(RoundRect(words, topLeft = radius, topRight = radius)) }, palette.textPrimary)
+        }.selectableGroup(),
     ) {
         LibraryTab.entries.forEach { tab ->
             val open = tab == selected
-            Text(
-                tab.label,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (open) palette.textPrimary else palette.textSecondary,
-                maxLines = 1,
-                modifier = Modifier
-                    .onPlaced { centers[tab] = it.positionInParent().x + it.size.width / 2f }
-                    .clip(Multiplex.tileShape)
-                    .then(if (open) Modifier.background(palette.surface3).border(1.dp, palette.surface4, Multiplex.tileShape) else Modifier)
-                    .selectable(open, role = Role.Tab, onClick = { onSelect(tab) })
-                    .padding(horizontal = spacing.half, vertical = spacing.half),
-            )
+            Box(
+                Modifier.clip(Multiplex.tileShape).selectable(open, role = Role.Tab, onClick = { onSelect(tab) }).heightIn(min = TabHeight)
+                    .padding(horizontal = tabMargin).onPlaced { places[tab] = Offset(it.positionInParent().x, it.size.width.toFloat()) },
+                contentAlignment = Alignment.Center,
+            ) { Text(tab.label, style = MaterialTheme.typography.titleSmall, color = if (open) palette.textPrimary else palette.textTertiary, maxLines = 1) }
+        }
+    }
+}
+
+@Composable
+private fun TabsSkeleton() = Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = Multiplex.spacing.gutter).clearAndSetSemantics {}, Arrangement.spacedBy(tabMargin * 2)) {
+    LibraryTab.entries.forEach { tab ->
+        Box(Modifier.heightIn(min = TabHeight), contentAlignment = Alignment.Center) {
+            Box {
+                Text(tab.label, Modifier.alpha(0f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Skeleton(Modifier.matchParentSize())
+            }
         }
     }
 }
@@ -178,22 +211,21 @@ private fun SectionScreen(source: LibrarySource.OnServer, viewModel: AppViewMode
 }
 
 @Composable
-internal fun Shelves() {
-    Column(Modifier.fillMaxSize().padding(screenPadding(horizontal = 0.dp)), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter)) {
-        repeat(2) { ShelfSkeleton("Loading libraries") }
-    }
-}
+internal fun Shelves(label: String) = ShelvesSkeleton(label, Modifier.fillMaxSize().padding(top = LocalChromePadding.current.calculateTopPadding()))
 
 @Composable
 private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
     val hubs by browser.hubs.collectAsStateWithLifecycle()
+    val skeleton = @Composable { Shelves("Loading ${browser.section.title}") }
     when (val h = hubs) {
-        Remote.Idle, Remote.Loading -> Shelves()
-        is Remote.Failed -> Message(h.error, onRetry = browser::reload) { Shelves() }
+        Remote.Idle, Remote.Loading -> skeleton()
+        is Remote.Failed -> Message(h.error, onRetry = browser::reload, skeleton)
         is Remote.Loaded -> if (h.value.isEmpty()) {
             Message("Nothing to recommend in ${browser.section.title} yet.")
         } else {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(Multiplex.spacing.gutter + Multiplex.spacing.half)) {
+            val list = rememberLazyListState()
+            TitleFollows(list)
+            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = screenPadding(horizontal = 0.dp), verticalArrangement = Arrangement.spacedBy(shelfGap)) {
                 hubShelves(h.value) { HubShelf(it, viewModel) }
             }
         }
@@ -204,7 +236,8 @@ private fun Recommended(browser: LibraryBrowser, viewModel: AppViewModel) {
 @Composable
 private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> Unit, viewModel: AppViewModel, asItem: (T) -> MediaItem) {
     val width = gridTileWidth()
-    val skeleton = @Composable { PosterGrid { items(PLACEHOLDERS) { TileSkeleton(width) } } }
+    val tiles = gridSkeletonTiles()
+    val skeleton = @Composable { PosterGrid(isWaiting = true) { items(tiles) { TileSkeleton(width) } } }
     when (remote) {
         Remote.Idle, Remote.Loading -> skeleton()
         is Remote.Failed -> Message(remote.error, onRetry, skeleton)
@@ -216,17 +249,21 @@ private fun <T> Posters(remote: Remote<List<T>>, empty: String, onRetry: () -> U
     }
 }
 
-private const val PLACEHOLDERS = 4
-
 /** Genres as wide art tiles; each opens the Library tab filtered to it. */
 @Composable
 private fun Categories(remote: Remote<List<LibraryCategory>>, browser: LibraryBrowser) {
     val spacing = Multiplex.spacing
     if (remote is Remote.Loaded && remote.value.isEmpty()) return Message("No categories in this library.")
+    val columns = if (Multiplex.viewport.isExpanded) 3 else 1
+    val tiles = tilesPastEdge(columns, Multiplex.viewport.width / columns, MultiplexTokens.Primitive.TileStill)
     val grid = @Composable {
+        val state = rememberLazyGridState()
+        TitleFollows(state)
         LazyVerticalGrid(
-            GridCells.Fixed(if (Multiplex.viewport.isExpanded) 3 else 1),
+            GridCells.Fixed(columns),
             Modifier.fillMaxSize(),
+            state,
+            userScrollEnabled = remote is Remote.Loaded,
             contentPadding = screenPadding(),
             horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
             verticalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
@@ -234,7 +271,7 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, browser: LibraryBr
             if (remote is Remote.Loaded) {
                 items(remote.value, key = { it.key }) { CategoryTile(it) { browser.open(it) } }
             } else {
-                items(PLACEHOLDERS) { Skeleton(Modifier.fillMaxWidth().aspectRatio(MultiplexTokens.Primitive.TileStill.ratio)) }
+                items(tiles) { Skeleton(Modifier.fillMaxWidth().aspectRatio(MultiplexTokens.Primitive.TileStill.ratio)) }
             }
         }
     }

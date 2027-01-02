@@ -1,10 +1,18 @@
 package gg.multiplex.android.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -21,19 +29,19 @@ import androidx.compose.foundation.text.input.maxLengthReject
 import androidx.compose.foundation.text.input.then
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.outlined.CreditCard
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
@@ -47,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -56,13 +65,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,9 +83,11 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.primitives.MultiplexSheet
+import gg.multiplex.android.ui.primitives.SkeletonLine
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discovery.VerifiedServer
 
 /** "Owned · Local", "Shared · Remote", "Shared · Relay". */
@@ -100,97 +111,137 @@ fun profileLabel(user: HomeUser): String = listOfNotNull(
     "PIN".takeIf { user.pinProtected },
 ).joinToString(" · ")
 
-/** Plex's own pages for what this app does not manage. */
-private const val PLEX_PASS_URL = "https://clients.plex.tv/subscription"
-private const val PLANS_URL = "https://www.plex.tv/plans/"
-private const val ACCOUNT_URL = "https://app.plex.tv/desktop/#!/settings/account"
-private const val BILLING_URL = "https://clients.plex.tv/users/payments"
-
 private val RowGlyph = 20.dp
 private val AccountPhoto = 48.dp
 private val ProfilePhotoSize = 32.dp
 
+const val SWITCH_PROFILE = "Switch Profile"
+const val SERVER = "Server"
+
+/** What the drawer shows: itself, or one of its lists. */
+private enum class Drawer { Account, Profiles, Servers }
+
 /**
- * The account drawer, over whatever is on screen: who is signed in, their Plex Pass, the Plex Home
- * profiles and servers when there is more than one of either, Plex's account pages, and Sign Out.
+ * The account drawer, over whatever is on screen: who is signed in and their plan, the way to the
+ * other profiles and servers when there are any, Settings and Sign Out. The lists open inside it.
+ * Without [home] no server has answered yet, and [user] may not be known.
  */
 @Composable
-internal fun YouSheet(home: Home, viewModel: AppViewModel, onDismiss: () -> Unit) {
-    val spacing = Multiplex.spacing
-    val palette = Multiplex.palette
-    val user = home.session.user
-    val uri = LocalUriHandler.current
-    val open: (String) -> Unit = { url ->
-        onDismiss()
-        uri.openUri(url)
-    }
+internal fun YouSheet(user: PlexUser?, home: Home?, viewModel: AppViewModel, onDismiss: () -> Unit) {
     val nav = LocalNavigator.current
-    val go: (Page) -> Unit = { page ->
-        onDismiss()
-        nav.push(page)
-    }
-    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
+    val loaded by viewModel.profiles.collectAsStateWithLifecycle()
+    val profiles = (loaded as? Remote.Loaded)?.value.orEmpty()
+    var drawer by rememberSaveable { mutableStateOf(Drawer.Account) }
     DisposableEffect(viewModel) { onDispose { viewModel.clearProfilePinError() } }
+    val still = Multiplex.env.reducedMotion
+    val fade = Multiplex.fadeSpec()
     MultiplexSheet(onDismiss) {
-        Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(bottom = spacing.half)) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.half + spacing.quarter),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(spacing.half + spacing.quarter),
-            ) {
-                Avatar(user.title, user.thumb, AccountPhoto)
-                Column {
-                    Text(user.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                    user.email?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-            }
-            DrawerRow(user.plexPassLabel, Icons.Default.AutoAwesome) { open(if (user.hasPlexPass) PLEX_PASS_URL else PLANS_URL) }
-            (profiles as? Remote.Loaded)?.value?.takeIf { it.size > 1 }?.let { list ->
-                Divider()
-                DrawerHeading("Profiles")
-                ProfileRows(home, viewModel, list)
-            }
-            // The app shows one server's Home at a time; with a single server there is nothing to pick.
-            if (home.servers.size > 1) {
-                Divider()
-                DrawerHeading("Servers")
-                home.servers.forEach { server ->
-                    val current = server.machineIdentifier == home.server.machineIdentifier
-                    DrawerRow(server.name, Icons.Default.Dns, detail = connectionLabel(server), selected = current, selectedLabel = "Current server") {
+        val back = { drawer = Drawer.Account }
+        BackHandler(enabled = drawer != Drawer.Account, onBack = back)
+        AnimatedContent(
+            if (home == null) Drawer.Account else drawer,
+            transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)).using(if (still) SizeTransform { _, _ -> snap() } else SizeTransform()) },
+            label = "drawer",
+        ) { shown ->
+            when {
+                home == null || shown == Drawer.Account -> AccountDrawer(
+                    user,
+                    profiles = profiles.size,
+                    server = home?.server?.name?.takeIf { home.servers.size > 1 },
+                    onProfiles = { drawer = Drawer.Profiles },
+                    onServers = { drawer = Drawer.Servers },
+                    onSettings = { onDismiss(); nav.push(Page.Settings) },
+                    onSignOut = { onDismiss(); viewModel.signOut() },
+                )
+                shown == Drawer.Profiles -> DrawerList(SWITCH_PROFILE, back) { ProfileRows(home, viewModel, profiles) }
+                else -> DrawerList(SERVER, back) {
+                    ServerRows(home.servers, home.server) { server ->
                         onDismiss()
                         viewModel.switchServer(server)
                     }
                 }
             }
-            Divider()
-            DrawerRow(PLAYBACK, Icons.Outlined.PlayCircle) { go(Page.Playback) }
-            DrawerRow(ABOUT, Icons.Outlined.Info) { go(Page.About) }
-            Divider()
-            DrawerRow("Plex Account", Icons.Outlined.Verified) { open(ACCOUNT_URL) }
-            DrawerRow("Plex Billing", Icons.Outlined.CreditCard) { open(BILLING_URL) }
-            Divider()
-            DrawerRow("Sign Out", Icons.AutoMirrored.Filled.Logout) {
-                onDismiss()
-                viewModel.signOut()
-            }
         }
     }
 }
 
+/** The drawer itself. [server] is the open one, when there is another to choose. */
 @Composable
-private fun Divider() = HorizontalDivider(Modifier.padding(horizontal = Multiplex.spacing.gutter, vertical = Multiplex.spacing.quarter), color = Multiplex.palette.surface4)
+internal fun AccountDrawer(user: PlexUser?, profiles: Int, server: String?, onProfiles: () -> Unit, onServers: () -> Unit, onSettings: () -> Unit, onSignOut: () -> Unit) {
+    val spacing = Multiplex.spacing
+    val palette = Multiplex.palette
+    val type = MaterialTheme.typography
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = spacing.gutter, end = spacing.gutter, bottom = spacing.gutter), Arrangement.spacedBy(spacing.half + spacing.quarter)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = spacing.quarter), Arrangement.spacedBy(spacing.half + spacing.quarter), Alignment.CenterVertically) {
+            Avatar(user?.title.orEmpty(), user?.thumb, AccountPhoto)
+            Column(Modifier.weight(1f)) {
+                if (user == null) SkeletonLine(type.titleLarge, Modifier.fillMaxWidth(NAME_WIDTH))
+                else Text(user.title, style = type.titleLarge, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                if (user?.hasPlexPass == true) Text(user.plexPassLabel, style = type.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        RowGroup {
+            if (profiles > 1) GroupRow(SWITCH_PROFILE, Icons.Outlined.People, "$profiles profiles", onProfiles)
+            if (server != null) GroupRow(SERVER, Icons.Default.Dns, server, onServers)
+            GroupRow(SETTINGS, Icons.Outlined.Settings, null, onSettings, isLast = true)
+        }
+        RowGroup { GroupRow("Sign Out", Icons.AutoMirrored.Filled.Logout, null, onSignOut, opens = false, isLast = true) }
+    }
+}
+
+private const val NAME_WIDTH = 0.5f
+
+/** Rows that belong together, on a ground of their own. */
+@Composable
+private fun RowGroup(content: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().clip(Multiplex.sheetShape).background(Multiplex.palette.surface3), content = content)
 
 @Composable
-private fun DrawerHeading(title: String) {
-    Text(title, style = MaterialTheme.typography.bodySmall, color = Multiplex.palette.textSecondary, modifier = Modifier.padding(horizontal = Multiplex.spacing.gutter, vertical = Multiplex.spacing.quarter).semantics { heading() })
+private fun GroupRow(label: String, icon: ImageVector, value: String?, onClick: () -> Unit, opens: Boolean = true, isLast: Boolean = false) {
+    val palette = Multiplex.palette
+    val spacing = Multiplex.spacing
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = SheetRowHeight).padding(horizontal = spacing.half + spacing.quarter, vertical = spacing.quarter),
+        Arrangement.spacedBy(spacing.half + spacing.quarter),
+        Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(RowGlyph), tint = palette.textPrimary)
+        // The label is always whole. What does not fit of the value is cut.
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary, maxLines = 1)
+        Text(value.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (opens) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(RowGlyph), tint = palette.textSecondary)
+    }
+    if (!isLast) HorizontalDivider(color = palette.surface4)
+}
+
+/** One of the drawer's lists, under its name and the way back. */
+@Composable
+internal fun DrawerList(title: String, onBack: () -> Unit, rows: @Composable () -> Unit) {
+    val spacing = Multiplex.spacing
+    Column(Modifier.imePadding()) {
+        Row(Modifier.padding(start = (spacing.gutter - (MenuTarget - BackGlyph) / 2).coerceAtLeast(0.dp), end = spacing.gutter), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", Modifier.size(BackGlyph)) }
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary)
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = spacing.half)) { rows() }
+    }
+}
+
+private val BackGlyph = 24.dp
+
+@Composable
+internal fun ServerRows(servers: List<VerifiedServer>, current: VerifiedServer, onSwitch: (VerifiedServer) -> Unit) = servers.forEach { server ->
+    val open = server.machineIdentifier == current.machineIdentifier
+    DrawerRow(
+        server.name,
+        connectionLabel(server),
+        onClick = { onSwitch(server) },
+        leading = { Icon(Icons.Default.Dns, null, Modifier.size(RowGlyph)) },
+        trailing = { if (open) Icon(Icons.Default.Check, "Current server", Modifier.size(RowGlyph)) },
+    )
 }
 
 @Composable
-private fun DrawerRow(label: String, icon: ImageVector, detail: String? = null, selected: Boolean = false, selectedLabel: String? = null, onClick: () -> Unit) =
-    DrawerRow(label, detail, onClick, leading = { Icon(icon, null, Modifier.size(RowGlyph)) }, trailing = { if (selected) Icon(Icons.Default.Check, selectedLabel, Modifier.size(RowGlyph)) })
-
-@Composable
-private fun DrawerRow(label: String, detail: String?, onClick: () -> Unit, leading: @Composable () -> Unit, trailing: @Composable () -> Unit) {
+private fun DrawerRow(label: String, detail: String, onClick: () -> Unit, leading: @Composable () -> Unit, trailing: @Composable () -> Unit) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     Row(
@@ -202,7 +253,7 @@ private fun DrawerRow(label: String, detail: String?, onClick: () -> Unit, leadi
             leading()
             Column(Modifier.weight(1f)) {
                 Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary) }
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
             }
             trailing()
         }

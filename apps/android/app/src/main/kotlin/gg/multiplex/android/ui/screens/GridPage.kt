@@ -22,9 +22,11 @@ import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
 import gg.multiplex.android.ui.Page
+import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.TileSkeleton
 import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.primitives.tilesPastEdge
 import gg.multiplex.android.ui.theme.Multiplex
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -37,7 +39,15 @@ private fun portraitColumns(): Int = maxOf(MIN_COLUMNS, (Multiplex.viewport.widt
 
 /** How many tiles from the end the next page starts loading. */
 private const val LOAD_AHEAD = 20
-private const val SKELETON_TILES = 6
+
+/** As many tiles as [PosterGrid] needs to run past the bottom of the window. */
+@Composable
+internal fun gridSkeletonTiles(): Int {
+    val spacing = Multiplex.spacing
+    val width = gridTileWidth()
+    val columns = if (Multiplex.viewport.isExpanded) ((Multiplex.viewport.width - spacing.gutter * 2) / (width + spacing.half)).toInt() + 1 else portraitColumns()
+    return tilesPastEdge(columns, width)
+}
 
 /** The width of one tile in [PosterGrid]. */
 @Composable
@@ -47,11 +57,12 @@ internal fun gridTileWidth(): Dp {
     return if (Multiplex.viewport.isExpanded) posterWidth() else (Multiplex.viewport.width - spacing.gutter * 2 - spacing.half * (columns - 1)) / columns
 }
 
-/** A vertical grid of cards: three across on phones, as many as fit on larger screens. */
+/** A vertical grid of cards: three across on phones, as many as fit on larger screens. With only a skeleton in it, it [isWaiting] and stays where it is. */
 @Composable
-internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, content: LazyGridScope.() -> Unit) {
+internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, isWaiting: Boolean = false, content: LazyGridScope.() -> Unit) {
     val spacing = Multiplex.spacing
     val state = rememberLazyGridState()
+    TitleFollows(state)
     if (onNearEnd != null) {
         LaunchedEffect(state, onNearEnd) {
             // The count is part of it, so a page too short to scroll asks for the next one.
@@ -67,6 +78,7 @@ internal fun PosterGrid(onNearEnd: (() -> Unit)? = null, content: LazyGridScope.
         horizontalArrangement = Arrangement.spacedBy(spacing.half),
         verticalArrangement = Arrangement.spacedBy(spacing.gutter),
         modifier = Modifier.fillMaxSize(),
+        userScrollEnabled = !isWaiting,
         content = content,
     )
 }
@@ -82,12 +94,14 @@ internal fun PagedGrid(paged: PagedItems, viewModel: AppViewModel, empty: String
     val width = gridTileWidth()
     val more = remember(paged) { { paged.more() } }
     val waits = isSaid(state.error, lacks = !state.done)
-    val grid = @Composable { PosterGrid(onNearEnd = more) {
+    val tiles = gridSkeletonTiles()
+    val isLoading = state.loading || (waits && !state.done)
+    val grid = @Composable { PosterGrid(onNearEnd = more, isWaiting = isLoading && state.items.isEmpty()) {
         if (header != null) fullRow("header") { header() }
         items(state.items, key = { it.ratingKey }) { item ->
             ItemTile(item, viewModel, width = width, onClick = { nav.open(server, item, state.items) })
         }
-        if (state.loading || (waits && !state.done)) items(SKELETON_TILES) { TileSkeleton(width) }
+        if (isLoading) items(state.total?.let { minOf(tiles, it - state.next) } ?: tiles) { TileSkeleton(width) }
         state.error?.takeUnless { waits }?.let { error -> fullRow("error") { InlineMessage(error, onRetry = paged::retry) } }
         if (state.done && state.items.isEmpty()) fullRow("empty") { InlineMessage(empty) }
     } }

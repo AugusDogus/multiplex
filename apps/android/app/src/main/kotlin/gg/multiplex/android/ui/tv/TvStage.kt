@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +58,7 @@ import gg.multiplex.android.ui.LocalKnownServers
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexBadge
 import gg.multiplex.android.ui.primitives.ServerPicture
+import gg.multiplex.android.ui.primitives.SkeletonLine
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -144,6 +147,22 @@ internal fun TvTitleBlock(stage: TvStage, modifier: Modifier = Modifier, compact
         stage.credit?.let { Text(it, style = type.bodyMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
+
+/** The title block of a page whose first card is still on its way. */
+@Composable
+internal fun TitleBlockSkeleton(modifier: Modifier = Modifier) {
+    val type = MaterialTheme.typography
+    Column(modifier.width(Tv.copyWidth).clearAndSetSemantics {}, Arrangement.spacedBy(Tv.half)) {
+        SkeletonLine(type.displaySmall, Modifier.fillMaxWidth(TITLE_WIDTH))
+        SkeletonLine(type.bodyMedium, Modifier.fillMaxWidth(TITLE_WIDTH / 2))
+        Column {
+            SkeletonLine(type.bodyMedium, Modifier.fillMaxWidth())
+            SkeletonLine(type.bodyMedium, Modifier.fillMaxWidth(1 - TITLE_WIDTH / 2))
+        }
+    }
+}
+
+private const val TITLE_WIDTH = 0.5f
 
 @Composable
 private fun StageTitle(stage: TvStage, compact: Boolean) {

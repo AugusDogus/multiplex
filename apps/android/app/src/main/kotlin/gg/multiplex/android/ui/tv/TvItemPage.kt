@@ -36,6 +36,7 @@ import gg.multiplex.android.PlayState
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalReturns
+import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.RowPicture
 import gg.multiplex.android.ui.screens.contentsLine
 import gg.multiplex.android.ui.screens.lengthOf
@@ -51,6 +52,7 @@ import gg.multiplex.core.media.Cast
 import gg.multiplex.core.media.MediaFacts
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.tokens.MultiplexAspect
+import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.launch
 
 /** How many of the cast a page lists. */
@@ -122,7 +124,7 @@ internal fun TvItemPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavig
                         }
                     }
                 }
-                if (details.children == null && failed == null && !plays(item)) item(key = SKELETON) { ChildrenSkeleton() }
+                if (details.children == null && failed == null && !plays(item)) item(key = SKELETON) { ChildrenSkeleton(item) }
                 tracks.forEachIndexed { index, track -> item(key = trackRow(index, track).key) { TrackRow(index, track, item, server, pictures, onPlay = { nav.play(server, track, children) }, onOptions = { nav.openPanel(TvPanel.Options(server, track, onPage = false)) }) } }
                 if (grid != null) gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
                 shelves(shelves, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions)
@@ -162,12 +164,18 @@ internal fun TvPersonPage(page: TvPage.Person, viewModel: AppViewModel, nav: TvN
 internal fun personShelves(page: TvPage.Person, found: Appearances): List<TvShelf> =
     found.rows.map { (title, items) -> TvShelf("person:$title", "$title with ${page.name}", cardsOf(page.server, items)) }
 
+/** What [item] holds, in the shapes it will have. Focus is on its buttons meanwhile. */
 @Composable
-private fun ChildrenSkeleton() {
-    Row(Modifier.padding(start = Tv.inset, top = shelfHeader), Arrangement.spacedBy(Tv.gap)) { repeat(SKELETON_COLUMNS) { TvSkeletonShape(CardShape.Poster) } }
+private fun ChildrenSkeleton(item: MediaItem) {
+    val rows = Modifier.padding(start = Tv.inset)
+    if (item.type == "album" || item.type == "playlist") {
+        TvSkeletonRows(Tv.menuItem, rows) { Skeleton(Modifier.size(Multiplex.viewport.width - Tv.inset - Tv.safeX, Tv.menuItem)) }
+    } else {
+        TvSkeletonRows(Tv.poster / CardShape.Poster.aspect.ratio, rows.padding(top = shelfHeader)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) { repeat(MultiplexTokens.Primitive.FrameGridColumns) { TvSkeletonShape(CardShape.Poster) } }
+        }
+    }
 }
-
-private const val SKELETON_COLUMNS = 6
 
 private fun trackRow(index: Int, track: MediaItem) = "$index:${track.ratingKey}".let { FocusRow("track:$it", listOf(it)) }
 
@@ -265,7 +273,7 @@ private fun TvSeasonPage(page: TvPage.Item, viewModel: AppViewModel, nav: TvNavi
         TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs.size > 1)), compact = tabs.size > 1)
         Column(Modifier.padding(top = Tv.shelfTop), verticalArrangement = Arrangement.spacedBy(Tv.half)) {
             when {
-                episodes == null && (details.error == null || waits) -> TvShelvesSkeleton("Loading ${season.title}", shape = CardShape.Still)
+                episodes == null && (details.error == null || waits) -> TvShelvesSkeleton("Loading ${season.title}", lead = CardShape.Still)
                 episodes == null -> TvMessage(details.error?.message.orEmpty(), { scope.launch { viewModel.loadDetails(server, season) } })
                 episodes.isEmpty() -> TvMessage("No episodes in ${season.title} yet.", { scope.launch { viewModel.loadDetails(server, season) } })
                 else -> {

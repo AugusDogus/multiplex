@@ -2,6 +2,7 @@ package gg.multiplex.android.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.material3.WideNavigationRail
@@ -29,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -54,8 +59,6 @@ import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.MultiplexLogo
-import gg.multiplex.android.ui.screens.ABOUT
-import gg.multiplex.android.ui.screens.AboutPage
 import gg.multiplex.android.ui.screens.AddToPlaylistSheet
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.screens.ContinueWatchingSheet
@@ -69,18 +72,19 @@ import gg.multiplex.android.ui.screens.LightboxOverlay
 import gg.multiplex.android.ui.screens.LobbyPage
 import gg.multiplex.android.ui.screens.MediaInfoSheet
 import gg.multiplex.android.ui.screens.MusicSheet
-import gg.multiplex.android.ui.screens.PLAYBACK
 import gg.multiplex.android.ui.screens.PersonPage
-import gg.multiplex.android.ui.screens.PlaybackPage
 import gg.multiplex.android.ui.screens.ReachMessage
 import gg.multiplex.android.ui.screens.ReachNotice
 import gg.multiplex.android.ui.screens.SearchScreen
 import gg.multiplex.android.ui.screens.ServerChoices
+import gg.multiplex.android.ui.screens.SettingScreen
+import gg.multiplex.android.ui.screens.Shelves
 import gg.multiplex.android.ui.screens.StartRoomSheet
 import gg.multiplex.android.ui.screens.YouSheet
 import gg.multiplex.android.ui.screens.crumbs
 import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.auth.PlexUser
 
 /** The library the Library tab shows, or null while the server the last one was on is still answering. */
 @Composable
@@ -97,24 +101,15 @@ private fun openLibrary(viewModel: AppViewModel, nav: Navigator, shelves: List<S
  * navigation bar on phones and a rail on wide screens. Both show the same screens in the same order.
  */
 @Composable
-internal fun Shell(viewModel: AppViewModel, home: Home) {
-    val nav = rememberNavigator(viewModel)
-    val bottomChrome = LocalBottomChrome.current
-    DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0 } }
-    var topChromePx by remember { mutableIntStateOf(0) }
-    val haze = rememberHazeState()
+internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
+    // It takes over before the first frame, so that what was opened while waiting never goes away in between.
+    val nav = rememberNavigator(viewModel).let { remember(it) { it.apply { takeOver(waiting) } } }
     val lightbox by viewModel.lightbox.collectAsStateWithLifecycle()
     val friendPicker by viewModel.friendPicker.collectAsStateWithLifecycle()
     val together by viewModel.together.collectAsStateWithLifecycle()
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val library = openLibrary(viewModel, nav, shelves)
-    val spacing = Multiplex.spacing
-    val density = LocalDensity.current
-    val compact = !Multiplex.viewport.isExpanded
     val page = nav.page
-
-    BackHandler(enabled = page == null && nav.destination != Destination.Home) { nav.select(Destination.Home) }
-    BackHandler(enabled = page != null, onBack = nav::back)
     (together as? TogetherState.InRoom).let { room ->
         EnterRoom(room, nav)
         if (room != null) FollowRoom(room, viewModel, nav)
@@ -140,9 +135,6 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
         nav.openLibrary(LibrarySource.Downloads)
     }
 
-    // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
-    val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
-
     WhileInFront(viewModel)
     val source = when (page) {
         is Page.Item -> page.server
@@ -161,43 +153,28 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
 
     CompositionLocalProvider(LocalNavigator provides nav, LocalAwayPage provides { ReachMessage(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }) { PageReachScope(reach) {
         Box(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxSize()) {
-                if (!compact) Rail(home, nav)
-                Box(Modifier.weight(1f).fillMaxSize()) {
-                    CompositionLocalProvider(LocalChromePadding provides chrome) {
-                        Box(Modifier.fillMaxSize().hazeSource(haze)) { CurrentScreen(viewModel, home, nav, library, notice) }
-                    }
-                    // Search brings its own field, and Live TV and Downloads have no tabs to put beside their title.
-                    if (page != null || nav.destination != Destination.Search) {
-                        // The page begins under both, so the notice covers nothing until it is scrolled.
-                        Column(Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height }) {
-                            TopBar(clear = page is Page.Item && nav.scrolled[page.key] != true) { BarContent(viewModel, home, nav, library, shelves, compact) }
-                            notice()
-                        }
-                    }
-                    if (compact) {
-                        // Under the capsule, over the content: scrolling titles fade out before they reach the
-                        // capsule and are fully hidden below it, so nothing shows beside the system gesture pill.
-                        // The capsule frosts the content itself, so its blur still carries poster color.
-                        BottomProtection(
-                            height = with(density) { bottomChrome.shellPx.toDp() } + spacing.gutter,
-                            solid = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift,
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
-                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomChrome.shellPx = it.height }) {
-                        val edge = if (compact) {
-                            Modifier.padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = FloatingNavBarGap)
-                        } else {
-                            Modifier.navigationBarsPadding().padding(spacing.half)
-                        }
-                        MiniPlayerSlot(
-                            viewModel,
-                            onOpenMusic = { nav.musicOpen = true },
-                            onOpenVideo = { nav.playerOpen = true }.takeUnless { nav.playerOpen },
-                            modifier = edge,
-                        )
-                        if (compact) FloatingNavBar(haze, nav.destination, home.session.user, onSelect = nav::select, onYou = { nav.youOpen = true })
+            Frame(
+                nav,
+                home.session.user,
+                top = {
+                    BarOver(nav) { BarContent(viewModel, home, nav, library, shelves) }
+                    // The page begins under both, so the notice covers nothing until it is scrolled.
+                    notice()
+                },
+                above = { edge ->
+                    MiniPlayerSlot(viewModel, onOpenMusic = { nav.musicOpen = true }, onOpenVideo = { nav.playerOpen = true }.takeUnless { nav.playerOpen }, modifier = edge)
+                },
+            ) { shown, destination ->
+                when (shown) {
+                    is Page.Item -> ServerScope(viewModel, shown.server) { ItemPage(shown, viewModel) }
+                    is Page.Grid -> ServerScope(viewModel, shown.server) { GridPage(shown, viewModel) }
+                    is Page.Person -> ServerScope(viewModel, shown.server) { PersonPage(shown, viewModel) }
+                    is Page.Setting -> SettingScreen(shown, home.session.user, viewModel)
+                    Page.Lobby -> LobbyPage(viewModel, home)
+                    null -> when (destination) {
+                        Destination.Home -> HomeScreen(home, viewModel)
+                        Destination.Library -> LibraryScreen(library, home, viewModel)
+                        Destination.Search -> SearchScreen(viewModel, home, notice)
                     }
                 }
             }
@@ -221,7 +198,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
             if (choosing && waiting != null) Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) { ServerChoices(viewModel, waiting) { choosing = false } }
         }
 
-        if (nav.youOpen) YouSheet(home, viewModel, onDismiss = { nav.youOpen = false })
+        if (nav.youOpen) YouSheet(home.session.user, home, viewModel, onDismiss = { nav.youOpen = false })
         if (nav.musicOpen) MusicSheet(viewModel, onDismiss = { nav.musicOpen = false })
         if (nav.switcherOpen) LibrarySwitcher(home, viewModel, shelves, library, onDismiss = { nav.switcherOpen = false })
         nav.sheet?.let { sheet ->
@@ -241,9 +218,99 @@ internal fun Shell(viewModel: AppViewModel, home: Home) {
     } }
 }
 
+/**
+ * The app while its server has not answered: the same bars around the skeleton of whichever tab is open.
+ * The tabs, settings and what is typed into Search work already, and stay as they are once it answers.
+ */
+@Composable
+internal fun WaitingShell(viewModel: AppViewModel, nav: Navigator, label: String, server: String? = null, user: PlexUser? = null) {
+    CompositionLocalProvider(LocalNavigator provides nav) {
+        Frame(
+            nav,
+            user,
+            top = {
+                BarOver(nav) {
+                    when (val page = nav.page) {
+                        is Page.Setting -> BarTitle(page.title)
+                        else -> when {
+                            nav.destination == Destination.Library -> LibraryBar(null, viewModel, onSwitch = {})
+                            !Multiplex.viewport.isExpanded -> Wordmark()
+                            server != null -> BarTitle(server)
+                        }
+                    }
+                }
+            },
+        ) { page, destination ->
+            when {
+                page is Page.Setting -> SettingScreen(page, user, viewModel)
+                destination == Destination.Search -> SearchScreen(viewModel, home = null)
+                else -> Shelves(label)
+            }
+        }
+        if (nav.youOpen) YouSheet(user, home = null, viewModel, onDismiss = { nav.youOpen = false })
+    }
+}
+
+/** The bar over the open page. Artwork shows through until the page is scrolled past it. */
+@Composable
+private fun BarOver(nav: Navigator, content: @Composable () -> Unit) {
+    val page = nav.page
+    TopBar(clear = page is Page.Item && nav.scrolled[page.key] != true, tall = nav.showsLibrary, content = content)
+}
+
+/**
+ * The bars around the page that is open: [top] under the status bar, [above] the navigation bar of
+ * phones, and a rail on wide screens. Until somebody is known, [user] is null and You has no face.
+ */
+@Composable
+private fun Frame(nav: Navigator, user: PlexUser?, top: @Composable () -> Unit, above: @Composable (Modifier) -> Unit = {}, screen: @Composable (Page?, Destination) -> Unit) {
+    val bottomChrome = LocalBottomChrome.current
+    DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0 } }
+    var topChromePx by remember { mutableIntStateOf(0) }
+    val haze = rememberHazeState()
+    val title = remember { TitleScroll() }
+    val spacing = Multiplex.spacing
+    val density = LocalDensity.current
+    val compact = !Multiplex.viewport.isExpanded
+    BackHandler(enabled = nav.page == null && nav.destination != Destination.Home) { nav.select(Destination.Home) }
+    BackHandler(enabled = nav.page != null, onBack = nav::back)
+    // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
+    val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
+    CompositionLocalProvider(LocalTitleScroll provides title) {
+        Row(Modifier.fillMaxSize()) {
+            if (!compact) Rail(user, nav)
+            Box(Modifier.weight(1f).fillMaxSize()) {
+                CompositionLocalProvider(LocalChromePadding provides chrome) {
+                    Box(Modifier.fillMaxSize().hazeSource(haze)) { CurrentScreen(nav, screen) }
+                }
+                // Search brings its own field.
+                if (nav.page != null || nav.destination != Destination.Search) {
+                    Column(Modifier.align(Alignment.TopCenter).onSizeChanged { topChromePx = it.height }.graphicsLayer { if (nav.showsLibrary) translationY = title.shift() }) { top() }
+                    // The name of a library goes up behind the clock.
+                    if (nav.showsLibrary) Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Multiplex.palette.canvas))
+                }
+                if (compact) {
+                    // Under the capsule, over the content: scrolling titles fade out before they reach the
+                    // capsule and are fully hidden below it, so nothing shows beside the system gesture pill.
+                    // The capsule frosts the content itself, so its blur still carries poster color.
+                    BottomProtection(
+                        height = with(density) { bottomChrome.shellPx.toDp() } + spacing.gutter,
+                        solid = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FloatingNavBarLift,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { bottomChrome.shellPx = it.height }) {
+                    above(if (compact) Modifier.padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = FloatingNavBarGap) else Modifier.navigationBarsPadding().padding(spacing.half))
+                    if (compact) FloatingNavBar(haze, nav.destination, user, onSelect = nav::select, onYou = { nav.youOpen = true })
+                }
+            }
+        }
+    }
+}
+
 /** What is on screen, as its own key: [Page.key], or the destination. */
 @Composable
-private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?, notice: @Composable () -> Unit) {
+private fun CurrentScreen(nav: Navigator, screen: @Composable (Page?, Destination) -> Unit) {
     val saved = rememberSaveableStateHolder()
     val fade = Multiplex.fadeSpec()
     AnimatedContent(
@@ -252,26 +319,19 @@ private fun CurrentScreen(viewModel: AppViewModel, home: Home, nav: Navigator, l
         transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
         label = "screen",
     ) { (page, destination) ->
-        saved.SaveableStateProvider(page?.key ?: destination.name) {
-            when (page) {
-                is Page.Item -> ServerScope(viewModel, page.server) { ItemPage(page, viewModel) }
-                is Page.Grid -> ServerScope(viewModel, page.server) { GridPage(page, viewModel) }
-                is Page.Person -> ServerScope(viewModel, page.server) { PersonPage(page, viewModel) }
-                Page.Lobby -> LobbyPage(viewModel, home)
-                Page.Playback -> PlaybackPage(viewModel)
-                Page.About -> AboutPage()
-                null -> when (destination) {
-                    Destination.Home -> HomeScreen(home, viewModel)
-                    Destination.Library -> LibraryScreen(library, home, viewModel)
-                    Destination.Search -> SearchScreen(viewModel, notice)
-                }
-            }
+        // The bars are not equally tall. A screen on its way out keeps its place under the one it had.
+        val chrome = LocalChromePadding.current
+        val isOpen = transition.targetState == EnterExitState.Visible
+        var own by remember { mutableStateOf(chrome) }
+        SideEffect { if (isOpen) own = chrome }
+        CompositionLocalProvider(LocalChromePadding provides if (isOpen) chrome else own) {
+            saved.SaveableStateProvider(page?.key ?: destination.name) { screen(page, destination) }
         }
     }
 }
 
 @Composable
-private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?, shelves: List<ServerShelf>, compact: Boolean) {
+private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, library: LibrarySource?, shelves: List<ServerShelf>) {
     when (val page = nav.page) {
         is Page.Item -> {
             val details by viewModel.catalog.details(page.server, page.item).collectAsStateWithLifecycle()
@@ -281,12 +341,12 @@ private fun BarContent(viewModel: AppViewModel, home: Home, nav: Navigator, libr
         // The page itself says who it is.
         is Page.Person -> BarTitle("Cast & Crew")
         Page.Lobby -> BarTitle("Watch Together")
-        Page.Playback -> BarTitle(PLAYBACK)
-        Page.About -> BarTitle(ABOUT)
+        is Page.Setting -> BarTitle(page.title)
         null -> when (nav.destination) {
             // The rail already carries the mark on wide screens.
-            Destination.Home -> if (compact) Wordmark() else BarTitle(home.server.name)
-            Destination.Library -> LibraryBar(library, viewModel, onSwitch = { nav.switcherOpen = true })
+            Destination.Home -> if (Multiplex.viewport.isExpanded) BarTitle(home.server.name) else Wordmark()
+            // A server without libraries has nothing to name.
+            Destination.Library -> if (library == null && shelves.none { it.libraries is Remote.Loading }) BarTitle("Library") else LibraryBar(library, viewModel, onSwitch = { nav.switcherOpen = true })
             Destination.Search -> Unit
         }
     }
@@ -300,7 +360,7 @@ private val RoomyRailHeight = 600.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Rail(home: Home, nav: Navigator) {
+private fun Rail(user: PlexUser?, nav: Navigator) {
     val tight = Multiplex.viewport.isSmallPhone || (Multiplex.largeText && Multiplex.viewport.height < RoomyRailHeight)
     val label: @Composable (String) -> Unit = { if (tight) CappedText { Text(it) } else Text(it) }
     val mark = @Composable {
@@ -315,7 +375,7 @@ private fun Rail(home: Home, nav: Navigator) {
         WideNavigationRailItem(
             selected = false,
             onClick = { nav.youOpen = true },
-            icon = { Avatar(home.session.user.title, home.session.user.thumb, NavIconSize) },
+            icon = { Avatar(user?.title.orEmpty(), user?.thumb, NavIconSize) },
             label = { label(YOU) },
             railExpanded = false,
         )

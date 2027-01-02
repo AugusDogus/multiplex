@@ -42,6 +42,7 @@ import gg.multiplex.android.Remote
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
+import gg.multiplex.android.ui.primitives.SkeletonText
 import gg.multiplex.android.ui.screens.sectionPlaylists
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -94,7 +95,7 @@ internal fun TvLibraryPage(page: TvPage.Library, viewModel: AppViewModel, nav: T
     }
     val shown = libraryTabs(hubs, collections, playlists, categories, open = tab)
     LaunchedEffect(shown, tab) { if (tab !in shown) browser.open(LibraryTab.Library) }
-    val tabs = TvTabSet(shown.map { TvTab(it.name, it.label) }, tab.name) { name -> LibraryTab.entries.firstOrNull { it.name == name }?.let(browser::open) }
+    val tabs = TvTabSet(shown.map { TvTab(it.name, it.label) }, tab.name, source.title) { name -> LibraryTab.entries.firstOrNull { it.name == name }?.let(browser::open) }
 
     when (tab) {
         LibraryTab.Recommended -> {
@@ -187,17 +188,17 @@ private fun Browse(page: TvPage.Library, browser: LibraryBrowser, viewModel: App
     }
 }
 
-/** A grid of placeholders whose first card holds focus. */
+/** A grid of placeholders, down past the bottom of the screen, whose first card holds focus. With [captioned] there is room for names, as the real one has. */
 @Composable
-internal fun GridSkeleton(label: String, reserved: Dp, shape: CardShape = CardShape.Poster) {
-    val columns = TvGridModel.columnsFor(shape)
+internal fun GridSkeleton(label: String, reserved: Dp, shape: CardShape = CardShape.Poster, columns: Int = TvGridModel.columnsFor(shape), captioned: Boolean = true) {
     val width = gridCardWidth(columns, reserved)
-    Column(Modifier.padding(start = Tv.inset, top = gridRest), Arrangement.spacedBy(Tv.gap * 2)) {
-        repeat(2) { line ->
-            Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
-                repeat(columns) { index ->
-                    val size = Modifier.size(width, width / shape.aspect.ratio)
+    TvSkeletonRows(width / shape.aspect.ratio, Modifier.padding(start = Tv.inset, top = gridRest)) { line ->
+        Row(horizontalArrangement = Arrangement.spacedBy(Tv.gap)) {
+            repeat(columns) { index ->
+                val size = Modifier.size(width, width / shape.aspect.ratio)
+                Column(verticalArrangement = Arrangement.spacedBy(Tv.half)) {
                     if (line == 0 && index == 0) TvPlaceholder(FocusSpot(SKELETON, "0"), label, size) else Skeleton(size)
+                    if (captioned) Column(Modifier.width(width).padding(top = Tv.quarter)) { SkeletonText(MaterialTheme.typography.labelLarge, MaterialTheme.typography.labelMedium) }
                 }
             }
         }
@@ -291,7 +292,7 @@ private fun Categories(remote: Remote<List<LibraryCategory>>, server: VerifiedSe
         PageTabs(tabs)
         Box(Modifier.fillMaxSize().padding(top = underTabs)) {
             if (failed != null) return@Box TvMessage(failed.message, browser::reload)
-            if (rows.isEmpty()) return@Box TvWaiting(remote is Remote.Failed) { GridSkeleton("Loading categories", Tv.safeX, CardShape.Still) }
+            if (rows.isEmpty()) return@Box TvWaiting(remote is Remote.Failed) { GridSkeleton("Loading categories", Tv.safeX, CardShape.Still, columns, captioned = false) }
             TvGridColumn(rows.map { it.key }) {
                 categories.forEachIndexed { index, line ->
                     item(key = "category:$index") {

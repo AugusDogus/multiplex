@@ -4,8 +4,12 @@ import android.app.UiModeManager
 import android.content.ComponentName
 import android.content.res.Configuration
 import android.os.Looper
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.viewModelScope
 import gg.multiplex.android.playback.PlaybackService
+import gg.multiplex.android.ui.Destination
+import gg.multiplex.android.ui.Navigator
+import gg.multiplex.android.ui.Page
 import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PlexAuth
 import gg.multiplex.core.net.Endpoints
@@ -113,6 +117,33 @@ class StartTest {
 
         assertEquals(Phase.SignIn(SignInStep.Idle), model.phase.value)
         assertTrue("was ${model.notice.value}", model.notice.value?.message.orEmpty().startsWith("This device can no longer read its saved sign-in."))
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun whatWasOpenedWhileWaitingStaysOpenOnceTheServerAnswers() {
+        val model = start { saveIdentity("test-token") }
+        val waiting = Navigator(model)
+        waiting.select(Destination.Search)
+        waiting.words.setTextAndPlaceCursorAtEnd("silo")
+        waiting.push(Page.Settings)
+        val nav = Navigator(model, Destination.Library)
+        nav.takeOver(waiting)
+        assertEquals(Triple(Destination.Search, Page.Settings, "silo"), Triple(nav.destination, nav.page, nav.words.text.toString()))
+        assertEquals("the next wait begins on Home", Triple(Destination.Home, null, ""), Triple(waiting.destination, waiting.page, waiting.words.text.toString()))
+        nav.takeOver(waiting)
+        assertEquals("nothing was opened this time", Destination.Search, nav.destination)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun aSearchTypedWithoutAServerWaitsForOne() {
+        val model = start { saveIdentity("test-token") }
+        model.search(" silo ")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(SearchState.Searching("silo"), model.search.value)
+        model.search("")
+        assertEquals(SearchState.Idle, model.search.value)
         model.viewModelScope.cancel()
     }
 }

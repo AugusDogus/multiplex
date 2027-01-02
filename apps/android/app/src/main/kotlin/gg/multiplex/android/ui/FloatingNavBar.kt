@@ -95,6 +95,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Side margin of the floating capsule, shared by the mini-player above it so their edges line up. */
 internal val FloatingNavBarMargin: Dp = 20.dp
@@ -183,7 +184,7 @@ internal fun itemAt(x: Float, width: Float, count: Int, rtl: Boolean): Int {
 internal fun FloatingNavBar(
     haze: HazeState,
     selected: Destination,
-    profile: PlexUser,
+    profile: PlexUser?,
     onSelect: (Destination) -> Unit,
     onYou: () -> Unit,
     modifier: Modifier = Modifier,
@@ -375,7 +376,7 @@ private class Taps(val onSelect: (Destination) -> Unit, val onYou: () -> Unit)
  * draws them without taps or semantics.
  */
 @Composable
-private fun Tabs(selected: Destination, profile: PlexUser, taps: Taps?, filled: Boolean, modifier: Modifier = Modifier, scale: () -> Float = { 1f }) {
+private fun Tabs(selected: Destination, profile: PlexUser?, taps: Taps?, filled: Boolean, modifier: Modifier = Modifier, scale: () -> Float = { 1f }) {
     val color = if (filled) Multiplex.palette.textPrimary else Multiplex.palette.textSecondary
     val zoom = Modifier.graphicsLayer {
         val s = scale()
@@ -396,7 +397,7 @@ private fun Tabs(selected: Destination, profile: PlexUser, taps: Taps?, filled: 
         } else {
             Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClickLabel = "Open your account", onClick = taps.onYou)
         }
-        Tab(YOU, color, Modifier.weight(1f).then(you).then(zoom)) { Avatar(profile.title, profile.thumb, NavIconSize) }
+        Tab(YOU, color, Modifier.weight(1f).then(you).then(zoom)) { Avatar(profile?.title.orEmpty(), profile?.thumb, NavIconSize) }
     }
 }
 
@@ -417,7 +418,7 @@ internal fun CappedText(content: @Composable () -> Unit) {
 
 /** The [item] under a finger, in the middle of the screen at the viewer's own text size. */
 @Composable
-private fun EnlargedItem(item: Int, profile: PlexUser) {
+private fun EnlargedItem(item: Int, profile: PlexUser?) {
     val palette = Multiplex.palette
     val spacing = Multiplex.spacing
     val destination = Destination.entries.getOrNull(item)
@@ -428,7 +429,7 @@ private fun EnlargedItem(item: Int, profile: PlexUser) {
             verticalArrangement = Arrangement.spacedBy(spacing.half),
         ) {
             if (destination == null) {
-                Avatar(profile.title, profile.thumb, EnlargedIconSize)
+                Avatar(profile?.title.orEmpty(), profile?.thumb, EnlargedIconSize)
             } else {
                 DestinationIcon(destination, filled = true, tint = palette.textPrimary, size = EnlargedIconSize)
             }

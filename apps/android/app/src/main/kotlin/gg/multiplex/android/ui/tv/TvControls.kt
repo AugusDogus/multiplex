@@ -149,7 +149,6 @@ internal fun TvTabs(tabs: List<TvTab>, selected: String, onSelect: (String) -> U
     LaunchedEffect(spot) { if (spot?.row == TABS && spot.item != selected && tabs.any { it.key == spot.item }) onSelect(spot.item) }
     Row(
         modifier
-            .widthIn(max = Multiplex.viewport.width - Tv.inset - Tv.safeX)
             .background(palette.surface1.copy(alpha = PILL_ALPHA), CircleShape)
             .horizontalScroll(rememberScrollState())
             .padding(pad),

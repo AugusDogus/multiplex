@@ -49,4 +49,25 @@ class AppPreferencesTest {
         assertTrue("chosen again since", preferences().hasChosenTracks("den", 1))
         assertFalse(preferences().hasChosenTracks("den", 2))
     }
+
+    @Test
+    fun searchesAreKeptForEachProfileUntilSigningOut() {
+        val preferences = preferences()
+        preferences.setSearches("robin", listOf("top gun", "silo"))
+        preferences.setSearches("mika", listOf("bluey"))
+        assertEquals(mapOf("robin" to listOf("top gun", "silo"), "mika" to listOf("bluey")), preferences().searches.value)
+        preferences.setSearches("mika", emptyList())
+        assertEquals(setOf("robin"), preferences().searches.value.keys)
+        preferences.forgetSearches()
+        assertEquals(emptyMap<String, List<String>>(), preferences().searches.value)
+    }
+
+    @Test
+    fun theSameSearchMovesToTheFrontAndTheOldestOfFiveGoes() {
+        val searches = listOf("five", "four", "three", "two", "one").reversed().fold(emptyList<String>()) { kept, words -> AppPreferences.remembering(words, kept) }
+        assertEquals(listOf("five", "four", "three", "two", "one"), searches)
+        assertEquals(listOf("TWO", "five", "four", "three", "one"), AppPreferences.remembering(" TWO ", searches))
+        assertEquals(listOf("six", "five", "four", "three", "two"), AppPreferences.remembering("six", searches))
+        assertEquals("nothing was searched for", searches, AppPreferences.remembering("  ", searches))
+    }
 }

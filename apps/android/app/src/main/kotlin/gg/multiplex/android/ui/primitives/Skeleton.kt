@@ -10,12 +10,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -29,10 +33,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.tokens.MultiplexAspect
 import gg.multiplex.tokens.MultiplexTokens
+import kotlin.math.ceil
 
 private const val PULSE_LOW = 0.45f
 private const val PULSE_MS = 900
@@ -75,32 +82,76 @@ fun Skeleton(modifier: Modifier = Modifier) {
     Box(modifier.graphicsLayer { alpha = pulse }.then(block))
 }
 
+/** A block in the place of one line of text in [style], exactly as tall as that line, so nothing moves when the words come. */
+@Composable
+fun SkeletonLine(style: TextStyle, modifier: Modifier = Modifier) = Box(modifier) {
+    Text("", style = style, maxLines = 1)
+    Skeleton(Modifier.matchParentSize().padding(vertical = Multiplex.spacing.quarter / 2))
+}
+
+/** The [title] and the line under it of a row. */
+@Composable
+internal fun SkeletonText(title: TextStyle, detail: TextStyle?) = Column {
+    SkeletonLine(title, Modifier.fillMaxWidth(SHORT_LINE))
+    if (detail != null) SkeletonLine(detail, Modifier.fillMaxWidth(SHORT_LINE / 2))
+}
+
+/** The fewest rows a skeleton has. */
+private const val LEAST_ROWS = 4
+
+/** How many rows, each [row] tall with its gap, run past the bottom of the window. */
+@Composable
+internal fun rowsPastEdge(row: Dp): Int = pastEdge(Multiplex.viewport.height, row)
+
+internal fun pastEdge(window: Dp, row: Dp): Int = maxOf(LEAST_ROWS, ceil(window / row).toInt() + 1)
+
+/** A stack of skeleton rows, each [row] tall, that the bottom of the window cuts off. [label] is what TalkBack says. */
+@Composable
+internal fun SkeletonStack(label: String, row: Dp, modifier: Modifier = Modifier, gap: Dp = 0.dp, content: @Composable (Int) -> Unit) {
+    val said = skeletonLabel(label)
+    Column(
+        modifier.clearAndSetSemantics { contentDescription = said }.wrapContentHeight(Alignment.Top, unbounded = true),
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) { repeat(rowsPastEdge(row + gap)) { content(it) } }
+}
+
+/** How tall the artwork of a tile is. */
+private fun artHeight(width: Dp, aspect: MultiplexAspect): Dp = width / aspect.ratio
+
 /** A poster and its two caption lines. */
 @Composable
 fun TileSkeleton(width: Dp, aspect: MultiplexAspect = MultiplexTokens.Primitive.TilePoster, modifier: Modifier = Modifier) {
-    val spacing = Multiplex.spacing
-    Column(modifier.width(width), verticalArrangement = Arrangement.spacedBy(spacing.quarter)) {
+    Column(modifier.width(width)) {
         Skeleton(Modifier.fillMaxWidth().aspectRatio(aspect.ratio))
-        Skeleton(Modifier.fillMaxWidth().height(spacing.half + spacing.quarter))
-        Skeleton(Modifier.fillMaxWidth(SHORT_LINE).height(spacing.half + spacing.quarter))
+        Spacer(Modifier.height(Multiplex.spacing.half))
+        SkeletonLine(MaterialTheme.typography.labelLarge, Modifier.fillMaxWidth())
+        SkeletonLine(MaterialTheme.typography.labelMedium, Modifier.fillMaxWidth(SHORT_LINE))
     }
 }
 
-/** A shelf's title and its first posters, running off the edge as the shelf will. [label] is what TalkBack says. */
+/** A shelf's title and its first posters, running off the edge as the shelf will. */
 @Composable
-fun ShelfSkeleton(label: String, modifier: Modifier = Modifier, titled: Boolean = true) {
+private fun ShelfSkeleton() {
     val spacing = Multiplex.spacing
     val width = posterWidth()
-    val said = skeletonLabel(label)
-    Column(
-        modifier.fillMaxWidth().padding(start = spacing.gutter).clearAndSetSemantics { contentDescription = said },
-        verticalArrangement = Arrangement.spacedBy(spacing.half),
-    ) {
-        if (titled) Skeleton(Modifier.width(width).height(spacing.gutter + spacing.quarter))
-        Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+    Column(Modifier.fillMaxWidth().padding(start = spacing.gutter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
+        SkeletonLine(MaterialTheme.typography.headlineMedium, Modifier.width(width))
+        Row(Modifier.padding(vertical = spacing.quarter).wrapContentWidth(Alignment.Start, unbounded = true), horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
             repeat((Multiplex.viewport.width / width).toInt() + 1) { TileSkeleton(width) }
         }
     }
 }
+
+/** The gap between the shelves of a page. */
+internal val shelfGap: Dp @Composable get() = Multiplex.spacing.gutter + Multiplex.spacing.half
+
+/** Shelves down past the bottom of the window. [label] is what TalkBack says. */
+@Composable
+internal fun ShelvesSkeleton(label: String, modifier: Modifier = Modifier) =
+    SkeletonStack(label, artHeight(posterWidth(), MultiplexTokens.Primitive.TilePoster), modifier, shelfGap) { ShelfSkeleton() }
+
+/** Lines of [columns] tiles, each [width] wide, that run past the bottom of the window. */
+@Composable
+internal fun tilesPastEdge(columns: Int, width: Dp, aspect: MultiplexAspect = MultiplexTokens.Primitive.TilePoster): Int = columns * rowsPastEdge(artHeight(width, aspect))
 
 private const val SHORT_LINE = 0.6f

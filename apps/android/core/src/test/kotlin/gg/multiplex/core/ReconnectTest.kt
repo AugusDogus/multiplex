@@ -132,7 +132,7 @@ class ReconnectTest {
     @Test
     fun `it says what it waits for, why, and that the viewer is still signed in`() {
         val first = Reaching("Haus", "Augie")
-        assertEquals("Connecting to Haus" to "Signed in as Augie", first.connecting to first.signedIn)
+        assertEquals("Connecting to Haus", first.connecting)
         assertEquals("Connecting to your Plex server", Reaching().connecting)
         for (why in ReachWhy.entries) {
             val card = first.copy(failure = Unreached(why), next = NextTry.Waiting(3_000))

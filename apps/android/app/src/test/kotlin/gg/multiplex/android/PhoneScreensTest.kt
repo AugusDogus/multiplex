@@ -11,12 +11,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.dp
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.PageReach
@@ -24,10 +27,14 @@ import gg.multiplex.android.ui.PageReachScope
 import gg.multiplex.android.ui.UpNextCard
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexShelf
-import gg.multiplex.android.ui.primitives.ShelfSkeleton
+import gg.multiplex.android.ui.primitives.ShelvesSkeleton
+import gg.multiplex.android.ui.primitives.pastEdge
+import gg.multiplex.android.ui.screens.AccountDrawer
 import gg.multiplex.android.ui.screens.Guide
+import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
 import gg.multiplex.android.ui.screens.PersonRow
+import gg.multiplex.android.ui.screens.RecentSearches
 import gg.multiplex.android.ui.screens.RoomPanel
 import gg.multiplex.android.ui.screens.SignInScreen
 import gg.multiplex.android.ui.screens.SongControls
@@ -36,6 +43,7 @@ import gg.multiplex.android.ui.screens.hubShelves
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.core.auth.PlexUser
+import gg.multiplex.core.auth.Subscription
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Dvr
 import gg.multiplex.core.media.Hub
@@ -105,7 +113,7 @@ class PhoneScreensTest {
     fun `a page whose server is gone keeps its skeleton, and one that failed otherwise says why`() {
         var reach by mutableStateOf(PageReach(Reaching("Den", "Augie", Unreached(ReachWhy.Server))))
         var error by mutableStateOf<PlexError>(PlexError.Network("List", "u", "refused", "Cannot reach Den."))
-        compose.setContent { MultiplexTheme { PageReachScope(reach) { Message(error, onRetry = {}) { ShelfSkeleton("Loading libraries") } } } }
+        compose.setContent { MultiplexTheme { PageReachScope(reach) { Message(error, onRetry = {}) { ShelvesSkeleton("Loading libraries") } } } }
         compose.onNodeWithContentDescription("Not here yet").assertExists()
         compose.onNodeWithText("Cannot reach Den.").assertDoesNotExist()
         assertTrue("the notice says that something is missing", reach.lacks.count > 0)
@@ -223,6 +231,54 @@ class PhoneScreensTest {
         val hubs = listOf("Top Rated", "More Top Rated").map { Hub("movie.toprated", it, items = listOf(movie("1", "Heat"))) }
         compose.setContent { MultiplexTheme { LazyColumn { hubShelves(hubs) { Text(it.title) } } } }
         hubs.forEach { compose.onNodeWithText(it.title).assertExists() }
+    }
+
+    private val robin = PlexUser(1, "u1", "robin", "Robin", email = "robin@example.invalid", subscription = Subscription(active = true), subscriptionDescription = "Lifetime Plex Pass")
+
+    @Test
+    fun `the account drawer has a row for profiles and servers only when there are more of them`() {
+        val pressed = mutableListOf<String>()
+        var profiles by mutableIntStateOf(1)
+        var server by mutableStateOf<String?>(null)
+        compose.setContent { MultiplexTheme { AccountDrawer(robin, profiles, server, { pressed += "profiles" }, { pressed += "servers" }, { pressed += "settings" }, { pressed += "out" }) } }
+        compose.onNodeWithText("Lifetime Plex Pass").assertExists()
+        compose.onNodeWithText("robin@example.invalid").assertDoesNotExist()
+        compose.onNodeWithText("Switch Profile").assertDoesNotExist()
+        compose.onNodeWithText("Server").assertDoesNotExist()
+        profiles = 3
+        server = "Den"
+        compose.onNodeWithText("3 profiles").performClick()
+        compose.onNodeWithText("Den").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithText("Sign Out").performClick()
+        assertEquals(listOf("profiles", "servers", "settings", "out"), pressed)
+    }
+
+    @Test
+    fun `a recent search is made again or removed, and all of them can go`() {
+        val pressed = mutableListOf<String>()
+        compose.setContent { MultiplexTheme { RecentSearches(listOf("top gun", "silo"), { pressed += it }, { pressed += "-$it" }, { pressed += "clear" }) } }
+        compose.onNodeWithText("silo").performClick()
+        compose.onNodeWithContentDescription("Remove top gun").performClick()
+        compose.onNodeWithText("Clear").performClick()
+        assertEquals(listOf("silo", "-top gun", "clear"), pressed)
+    }
+
+    @Test
+    fun `one library tab is open, and pressing another opens that`() {
+        var open by mutableStateOf(LibraryTab.Library)
+        compose.setContent { MultiplexTheme { LibraryTabs(open) { open = it } } }
+        compose.onNodeWithText("Library").assertIsSelected()
+        compose.onNodeWithText("Collections").performClick()
+        compose.onNodeWithText("Collections").assertIsSelected()
+        compose.onNodeWithText("Library").assertIsNotSelected()
+    }
+
+    @Test
+    fun `a skeleton runs past the bottom of any window, and has four rows at least`() {
+        assertEquals(4, pastEdge(400.dp, 300.dp))
+        assertEquals(6, pastEdge(900.dp, 200.dp))
+        assertEquals(11, pastEdge(2000.dp, 200.dp))
     }
 
     private companion object {

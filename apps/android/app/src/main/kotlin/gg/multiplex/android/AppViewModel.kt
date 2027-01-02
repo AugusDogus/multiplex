@@ -22,6 +22,7 @@ import gg.multiplex.core.account.Friend
 import gg.multiplex.core.account.HomePin
 import gg.multiplex.core.account.HomeUser
 import gg.multiplex.core.auth.PinStatus
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.UnreachableServer
@@ -185,7 +186,10 @@ sealed interface Phase {
     data class SignIn(val step: SignInStep) : Phase
 
     /** Signed in, but the server has not answered yet. The downloads of [offlineProfile] need none. */
-    data class Reaching(val state: gg.multiplex.core.reach.Reaching, val offlineProfile: String?) : Phase
+    data class Reaching(val state: gg.multiplex.core.reach.Reaching, val offlineProfile: String?, private val user: PlexUser? = null) : Phase {
+        /** Who is signed in: as Plex says by now, or by the name that this device remembers. */
+        val profile: PlexUser? get() = user ?: state.user?.let { PlexUser(0, offlineProfile.orEmpty(), it, it) }
+    }
     data class Ready(val home: Home) : Phase
 
     /** Signing in went wrong. */
@@ -744,6 +748,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Nothing of an account that is signed out stays on the device. */
     private fun forgetKept() {
         graph.answers.wipe()
+        graph.preferences.forgetSearches()
         graph.appScope.launch(Dispatchers.IO) { SingletonImageLoader.get(getApplication<Application>()).run { diskCache?.clear(); memoryCache?.clear() } }
     }
 
@@ -782,7 +787,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A room link may be for any server, so it waits for all of them.
         hurry = pendingRoomId == null,
         watchChanges = { watchChanges },
-        onSignedIn = { graph.credentials.saveIdentity(token, it.user.uuid) },
+        onSignedIn = { session ->
+            graph.credentials.saveIdentity(token, session.user.uuid)
+            (_phase.value as? Phase.Reaching)?.let { _phase.value = it.copy(offlineProfile = session.user.uuid, user = session.user) }
+        },
     )
 
     /** Opens the account, trying again until its server answers. Only a refused sign-in asks for a new one. */
@@ -800,7 +808,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 watch.starting(kept, link)
             }
             val shown = launch {
-                link.state.collect { if (kept == null) _phase.value = Phase.Reaching(it, credentials.profileUuid) else watch.show(kept, it) }
+                link.state.collect { if (kept == null) _phase.value = reaching(it) else watch.show(kept, it) }
             }
             val end = link.run()
             shown.cancel()
@@ -809,6 +817,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (kept != null && end is Attempt.Opened) isBack(kept)
         }
     }
+
+    /** Waiting, as [state] has it, by whoever is known to wait already. */
+    private fun reaching(state: Reaching) = (_phase.value as? Phase.Reaching)?.copy(state = state) ?: Phase.Reaching(state, graph.credentials.profileUuid)
 
     /** Opens on what was here last time. The server it is of, or null when nothing was kept. */
     private suspend fun openKept(token: String): String? {
@@ -979,7 +990,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadServer(session: Session, servers: List<VerifiedServer>, server: VerifiedServer) {
         // Only remembered, it has to be found first.
         if (server.accessToken.isEmpty()) return connect(session.token)
-        _phase.value = Phase.Reaching(Reaching(server.name, session.user.title), session.user.uuid)
+        _phase.value = Phase.Reaching(Reaching(server.name, session.user.title), session.user.uuid, session.user)
         when (val loaded = homeLoader.load(session, server) { watchChanges }) {
             // It is waited for like any other, and the others are offered.
             is PlexResult.Err -> connect(session.token)
@@ -1025,6 +1036,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshRooms()
         joinPendingRoom()
         openPendingLink()
+        // What was typed before there was a server to ask.
+        (_search.value as? SearchState.Searching)?.takeIf { searchJob?.isActive != true }?.let { search(it.query) }
     }
 
     // Discover Watchlist
@@ -1612,12 +1625,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun search(query: String) {
         searchJob?.cancel()
         val trimmed = query.trim()
-        val h = home
-        if (trimmed.isEmpty() || h == null) {
+        if (trimmed.isEmpty()) {
             _search.value = SearchState.Idle
             return
         }
         _search.value = SearchState.Searching(trimmed)
+        // Without a server yet it waits for one.
+        val h = home ?: return
         searchJob = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MS)
             // The current server's matches come first, then the others in account order.
@@ -1627,6 +1641,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 is PlexResult.Err -> SearchState.Failed(trimmed, found.error)
             }
         }
+    }
+
+    /** What this profile searched for last on this device, newest first. */
+    val recentSearches: StateFlow<List<String>> = combine(_phase, graph.preferences.searches) { _, all -> graph.credentials.profileUuid?.let(all::get).orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Keeps [words], which led somewhere, among the recent searches. */
+    fun rememberSearch(words: String) = setSearches { AppPreferences.remembering(words, it) }
+
+    fun forgetSearch(words: String) = setSearches { it - words }
+
+    fun forgetSearches() = setSearches { emptyList() }
+
+    private fun setSearches(change: (List<String>) -> List<String>) {
+        val profile = graph.credentials.profileUuid ?: return
+        graph.preferences.setSearches(profile, change(graph.preferences.searches.value[profile].orEmpty()))
     }
 
     fun clearSearch() {

@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.ServerShelf
+import gg.multiplex.android.ui.YOU
 import gg.multiplex.android.ui.screens.Avatar
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.account.PinnedSource
@@ -55,13 +56,13 @@ internal fun libraryPage(source: LibrarySource.OnServer): TvPage = if (source.ki
 /**
  * The menu under the profile: Search, Home, every pinned library by name, then Live TV when there
  * is any, All Libraries and Downloads. With nothing pinned it lists every library on [server], so
- * a library is always one press away.
+ * a library is always one press away. Without a server yet only the fixed ones are there.
  */
-internal fun menuItems(server: VerifiedServer, shelves: List<ServerShelf>, pins: List<PinnedSource>): List<MenuItem> {
+internal fun menuItems(server: VerifiedServer?, shelves: List<ServerShelf>, pins: List<PinnedSource>): List<MenuItem> {
     val all = ServerShelf.libraries(shelves)
     val several = shelves.size > 1
-    val listed = LibrarySource.pinned(all, pins).ifEmpty { all.filter { it.server.machineIdentifier == server.machineIdentifier && it.kind != MediaKind.LiveTv } }
-    val live = all.filter { it.kind == MediaKind.LiveTv }.let { tv -> tv.firstOrNull { it.server.machineIdentifier == server.machineIdentifier } ?: tv.firstOrNull() }
+    val listed = LibrarySource.pinned(all, pins).ifEmpty { all.filter { it.server.machineIdentifier == server?.machineIdentifier && it.kind != MediaKind.LiveTv } }
+    val live = all.filter { it.kind == MediaKind.LiveTv }.let { tv -> tv.firstOrNull { it.server.machineIdentifier == server?.machineIdentifier } ?: tv.firstOrNull() }
     return listOf(MenuItem(TvPage.Search, "Search"), MenuItem(TvPage.Home, "Home")) +
         listed.map { MenuItem(libraryPage(it), it.title, it.place.takeIf { several }) } +
         listOfNotNull(live?.let { MenuItem(libraryPage(it), it.title) }) +
@@ -93,7 +94,7 @@ private fun icon(page: TvPage): ImageVector = when (page) {
 internal fun TvMenu(
     items: List<MenuItem>,
     selected: TvPage,
-    user: PlexUser,
+    user: PlexUser?,
     /** The song playing behind the pages, which the menu leads back to. */
     nowPlaying: String?,
     open: Boolean,
@@ -118,12 +119,12 @@ internal fun TvMenu(
 }
 
 @Composable
-private fun Rail(items: List<MenuItem>, selected: TvPage, user: PlexUser, playing: Boolean) {
+private fun Rail(items: List<MenuItem>, selected: TvPage, user: PlexUser?, playing: Boolean) {
     val palette = Multiplex.palette
     // The page's own titles say where this is; the icons are only a hint of what pressing left opens.
     Box(Modifier.width(Tv.inset - Tv.gap).fillMaxHeight().clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(Tv.railItem), contentAlignment = Alignment.Center) { Avatar(user.title, user.thumb, Tv.gap + Tv.quarter) }
+            Box(Modifier.size(Tv.railItem), contentAlignment = Alignment.Center) { Avatar(user?.title.orEmpty(), user?.thumb, Tv.gap + Tv.quarter) }
             items.forEach { item ->
                 val here = item.page.key == selected.key
                 Box(Modifier.size(Tv.railItem).then(if (here) Modifier.background(palette.textPrimary.copy(alpha = Multiplex.SELECTION_ALPHA), CircleShape) else Modifier), contentAlignment = Alignment.Center) {
@@ -140,7 +141,7 @@ private fun Rail(items: List<MenuItem>, selected: TvPage, user: PlexUser, playin
 private fun MenuIcon(content: @Composable () -> Unit) = Box(Modifier.size(Tv.gap + Tv.quarter), contentAlignment = Alignment.Center) { content() }
 
 @Composable
-private fun OpenMenu(items: List<MenuItem>, selected: TvPage, user: PlexUser, nowPlaying: String?, onSelect: (TvPage) -> Unit, onProfile: () -> Unit, onNowPlaying: () -> Unit) {
+private fun OpenMenu(items: List<MenuItem>, selected: TvPage, user: PlexUser?, nowPlaying: String?, onSelect: (TvPage) -> Unit, onProfile: () -> Unit, onNowPlaying: () -> Unit) {
     val palette = Multiplex.palette
     val line = Modifier.fillMaxWidth().height(Tv.menuItem)
     Box(Modifier.width(Tv.menuWidth).fillMaxHeight().background(palette.surface1)) {
@@ -148,7 +149,7 @@ private fun OpenMenu(items: List<MenuItem>, selected: TvPage, user: PlexUser, no
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Tv.half, vertical = Tv.safeY),
             verticalArrangement = Arrangement.Center,
         ) {
-            TvRowItem(FocusSpot(PROFILE, PROFILE), user.title, onProfile, line, leading = { MenuIcon { Avatar(user.title, user.thumb, Tv.gap + Tv.quarter) } })
+            TvRowItem(FocusSpot(PROFILE, PROFILE), user?.title ?: YOU, onProfile, line, leading = { MenuIcon { Avatar(user?.title.orEmpty(), user?.thumb, Tv.gap + Tv.quarter) } })
             items.forEach { item ->
                 val here = item.page.key == selected.key
                 TvRowItem(

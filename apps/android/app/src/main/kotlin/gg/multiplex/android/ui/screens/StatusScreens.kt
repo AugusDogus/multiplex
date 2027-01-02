@@ -99,13 +99,6 @@ private fun LogoCard(content: @Composable ColumnScope.() -> Unit) {
 
 private val CardWidth = 420.dp
 
-@Composable
-fun LoadingScreen(message: String, detail: String? = null) = LogoCard {
-    Text(message, style = MaterialTheme.typography.headlineSmall, color = Multiplex.palette.textPrimary, textAlign = TextAlign.Center)
-    if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Multiplex.palette.textSecondary, textAlign = TextAlign.Center)
-    BusySpinner(Modifier.padding(top = Multiplex.spacing.half).size(Multiplex.spacing.gutter * 2))
-}
-
 internal const val FINISH_SIGN_IN = "Finish signing in on Plex"
 internal const val OPEN_SIGN_IN = "Open Plex sign-in"
 internal const val WAITING_FOR_SIGN_IN = "Waiting for Plex sign-in"
@@ -186,15 +179,11 @@ internal fun ErrorScreen(error: PlexError, onRetry: () -> Unit) = LogoCard {
 }
 
 /**
- * Signed in, but the server has not answered: what it waits for, then why and what can be done.
+ * Signed in, but the server has not answered: what it waits for, why, and what can be done.
  * Downloads need no server, so [onOffline] opens them when there are any.
  */
 @Composable
 internal fun ReachScreen(viewModel: AppViewModel, state: Reaching, choosing: Boolean, onChoosing: (Boolean) -> Unit, onOffline: (() -> Unit)?) {
-    if (!state.hasCard) {
-        LoadingScreen(state.connecting, state.signedIn)
-        return
-    }
     if (choosing) {
         ServerChoices(viewModel, state) { onChoosing(false) }
         return

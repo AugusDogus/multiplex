@@ -3,9 +3,9 @@ package gg.multiplex.android.ui.tv
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,7 +23,10 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.playback.PlaybackStatus
@@ -52,8 +55,8 @@ internal fun <T> lastFocused(focus: TvFocus, find: (FocusSpot) -> T?): T? {
     return found ?: last?.let(find)
 }
 
-/** The tabs of a page, and which is open. */
-internal data class TvTabSet(val tabs: List<TvTab>, val selected: String, val onSelect: (String) -> Unit)
+/** The tabs of a page, which is open, and the [name] of what they are of where the page does not say it. */
+internal data class TvTabSet(val tabs: List<TvTab>, val selected: String, val name: String? = null, val onSelect: (String) -> Unit)
 
 /** Where a page's title block starts: under its tabs, or near the top without any. */
 @Composable
@@ -61,7 +64,11 @@ internal fun titleTop(tabbed: Boolean): Dp = if (tabbed) Tv.safeY + Tv.tab + Tv.
 
 @Composable
 internal fun PageTabs(tabs: TvTabSet?) {
-    if (tabs != null && tabs.tabs.isNotEmpty()) TvTabs(tabs.tabs, tabs.selected, tabs.onSelect, Modifier.padding(start = Tv.inset, top = Tv.safeY + Tv.quarter))
+    if (tabs == null || tabs.tabs.isEmpty()) return
+    Row(Modifier.padding(start = Tv.inset, top = Tv.safeY + Tv.quarter, end = Tv.safeX), Arrangement.spacedBy(Tv.gap), Alignment.CenterVertically) {
+        if (tabs.name != null) Text(tabs.name, Modifier.widthIn(max = Tv.menuWidth).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Multiplex.palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        TvTabs(tabs.tabs, tabs.selected, tabs.onSelect, Modifier.weight(1f, fill = false))
+    }
 }
 
 /** Pages that open the menu on the way out to the left, and lead up to the notice if there is one. */
@@ -119,6 +126,10 @@ internal fun TvShelfPage(
     error: PlexError? = null,
     /** Whether nothing is known because the server is gone, though nothing failed. */
     isAway: Boolean = false,
+    /** What a screen reader says of the page while it loads. */
+    label: String = "Loading",
+    /** The shape of the first shelf, where that is known before it loads. */
+    lead: CardShape = CardShape.Poster,
 ) {
     val cards = shelves.orEmpty().filter { it.cards.isNotEmpty() }
     val waits = cards.isEmpty() && (isAway || isSaid(error))
@@ -147,9 +158,10 @@ internal fun TvShelfPage(
         if (stage != null) TvTitleBlock(stage, Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)), compact = tabs != null)
         // A message has the whole page to itself, and stands in the middle of it.
         val isMessage = cards.isEmpty() && shelves != null || waits && LocalTvAway.current != null
+        if (stage == null && !isMessage) TitleBlockSkeleton(Modifier.padding(start = Tv.inset, top = titleTop(tabs != null)))
         Box(Modifier.fillMaxSize().padding(top = if (isMessage) titleTop(tabs != null) else Tv.shelfTop)) {
             when {
-                shelves == null || waits -> TvWaiting(waits) { Box(Modifier.padding(top = if (isMessage) Tv.shelfTop - titleTop(tabs != null) else Dp.Hairline)) { TvShelvesSkeleton("Loading") } }
+                shelves == null || waits -> TvWaiting(waits) { Box(Modifier.padding(top = if (isMessage) Tv.shelfTop - titleTop(tabs != null) else Dp.Hairline)) { TvShelvesSkeleton(label, lead = lead) } }
                 cards.isEmpty() -> TvMessage(error?.message ?: empty, onRetry)
                 else -> TvColumn(cards.map { it.key }) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
             }
