@@ -521,7 +521,10 @@ static size_t on_now_place(const MpxApp *app) {
  * so. */
 static bool on_now_fits(const MpxLoader *ld, const MpxApp *app) {
   return ld->on_now_due && app->guide.load == MPX_LOAD_READY &&
-         !home_seen(app, on_now_place(app));
+         !home_seen(app, on_now_place(app)) &&
+         /* On a full Home the last shelf makes room, unless it is in view. */
+         (app->home_count < MPX_APP_HOME_SHELVES ||
+          app->home_row + 2u < MPX_APP_HOME_SHELVES);
 }
 
 static MpxStatus load_on_now(MpxLoader *ld, MpxPlexClient *c, MpxApp *app) {
