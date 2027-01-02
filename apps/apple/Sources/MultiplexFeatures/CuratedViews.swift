@@ -271,6 +271,7 @@ struct CategoryPage: View {
             }
             .padding(.vertical, theme.gap / 2)
         }
+        .cardsWaitWhileMoving()
         .refreshable { await model.refresh() }
         .task { await model.load(.library) }
         .onChange(of: app.readings) { Task { await model.refresh() } }

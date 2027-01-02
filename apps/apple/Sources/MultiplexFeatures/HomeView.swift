@@ -34,6 +34,7 @@ struct HomeView: View {
         }
         .scrollPosition($position)
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > theme.gap } action: { isScrolled = $1 }
+        .cardsWaitWhileMoving()
         .refreshable {
             await app.refresh()
             // Whoever pulls asks for what is new.
@@ -172,6 +173,7 @@ struct HubPage: View {
             PagedGrid(pages: pages, emptyMessage: "Nothing here yet.", loadMore: load)
                 .padding(.vertical, theme.gap / 2)
         }
+        .cardsWaitWhileMoving()
         .refreshable { await pages.refresh { await page($0, from: .server) } }
         .task(id: app.serverReturns) { if !pages.isAnswered || pages.failure != nil { await load() } }
         .navigationTitle(title)

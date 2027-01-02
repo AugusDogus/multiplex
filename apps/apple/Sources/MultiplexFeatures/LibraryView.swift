@@ -212,6 +212,7 @@ private struct SectionView: View {
         }
         .scrollPosition($scrollPosition)
         .onChange(of: model.tab) { scrollPosition.scrollTo(edge: .top) }
+        .cardsWaitWhileMoving()
         .refreshable { await model.refresh() }
         .modifier(LibraryHeader(title: section.title, detail: server.name) { LibraryTabs(model: model) })
         .task {
