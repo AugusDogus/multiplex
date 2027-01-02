@@ -73,7 +73,12 @@ struct SearchView: View {
         .searchFocused($isTyping)
         // Else an iPad's tab bar is gone while typing, and with it the way to another page.
         .searchPresentationToolbarBehavior(isCompact ? .automatic : .avoidHidingContent)
-        .onChange(of: app.router.searchPresses) { isTyping = true }
+        // Also for the press that brings the page: an iPad does not open the keyboard for it by itself.
+        .onChange(of: app.router.isSearchPressed, initial: true) { _, isPressed in
+            guard isPressed else { return }
+            app.router.isSearchPressed = false
+            isTyping = true
+        }
         .onSubmit(of: .search) { app.remember(search: query) }
         .task(id: SearchKey(query: trimmed, servers: app.servers.map(\.machineIdentifier))) {
             guard !trimmed.isEmpty else { return state = .idle }
