@@ -86,69 +86,107 @@ const notRead = (
     ),
   });
 
-/** What the account keeps on plex.tv, whichever server it browses: its pins and watchlist. */
-const loadAccount = (client: WebClient, session: Pick<Session, "token">) =>
-  Effect.all(
-    [
-      Effect.result(client.getPinnedSources(session)),
-      client.watchlist(session).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
-    ],
-    { concurrency: 2 },
-  );
+/** How long Home, with everything else there, waits for the rooms that go above it. */
+const roomsPatience = "1 second";
+
+/**
+ * What the account keeps on plex.tv, whichever server it browses, and Home shows: its pins and its
+ * rooms. The watchlist has a page of its own, so nothing waits for it.
+ */
+type OfAccount = {
+  readonly pins: Result.Result<Catalog["pinned"], { readonly message: string }>;
+  readonly rooms: Catalog["rooms"];
+};
 
 /** What was read of a server, and the words for what is missing from it. */
 export type Read<A = ServerCatalog> = { readonly catalog: A; readonly notice: Problem | null };
 
 /**
  * What a server has. Its libraries are required; Live TV and Continue Watching are optional, so a
- * hiccup there never blocks browsing.
+ * hiccup there never blocks browsing. `onHome` gets what Home shows as soon as that is there, which
+ * is long before the guide and the newest titles of every library.
  */
-export function loadServer(client: WebClient, server: VerifiedServer) {
-  return Effect.all(
-    [
-      client.libraries(server),
-      Effect.result(client.channels(server)),
-      Effect.result(client.continueWatching(server)),
-      Effect.result(client.homeHubs(server)),
-      // Without them a library shows every tab, so nothing waits long for them.
+export const loadServer = (
+  client: WebClient,
+  server: VerifiedServer,
+  onHome: (catalog: ServerCatalog) => Effect.Effect<void> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    const shelves = yield* Effect.forkChild(
+      Effect.all(
+        [Effect.result(client.continueWatching(server)), Effect.result(client.homeHubs(server))],
+        { concurrency: 2 },
+      ),
+    );
+    // Without them a library shows every tab, so nothing waits long for them.
+    const tabs = yield* Effect.forkChild(
       client.libraryPivots(server).pipe(Effect.timeoutOption("2 seconds"), Effect.result),
-    ],
-    { concurrency: 5 },
-  ).pipe(
-    Effect.map(([libraries, channels, resume, hubs, tabs]): Read => {
-      const pivots = Result.isSuccess(tabs) ? Option.getOrUndefined(tabs.success) : undefined;
-      const catalog: ServerCatalog = {
-        server,
+    );
+    const asked = yield* Effect.forkChild(Effect.result(client.channels(server)));
+    const sections = yield* client.sections(server);
+    const filled = yield* Effect.forkChild(Effect.result(client.filled(server, sections)));
+    const [resume, hubs] = yield* Fiber.join(shelves);
+    const home = {
+      server,
+      continueWatching: Result.getOrElse(resume, () => []),
+      // Without them Home falls back to what each library added last.
+      hubs: Result.getOrElse(hubs, () => []),
+    };
+    if (home.hubs.length > 0 && Result.isSuccess(resume))
+      yield* Effect.forkChild(
+        onHome({
+          ...home,
+          partial: true,
+          libraries: sections.map((section) => ({ ...section, items: [] })),
+          channels: [],
+        }),
+      );
+    const libraries = yield* Effect.fromResult(yield* Fiber.join(filled));
+    const channels = yield* Fiber.join(asked);
+    const named = yield* Fiber.join(tabs);
+    const pivots = Result.isSuccess(named) ? Option.getOrUndefined(named.success) : undefined;
+    // Say what is missing instead of failing the whole sign-in.
+    const notices = [
+      ...(Result.isFailure(channels)
+        ? [Problem.of(channels.failure, { before: "Live TV is missing right now." })]
+        : []),
+      ...(Result.isFailure(resume)
+        ? [Problem.of(resume.failure, { before: "Continue Watching is missing right now." })]
+        : []),
+    ];
+    const read: Read = {
+      catalog: {
+        ...home,
         libraries,
         channels: Result.getOrElse(channels, () => []),
-        continueWatching: Result.getOrElse(resume, () => []),
-        // Without them Home falls back to what each library added last.
-        hubs: Result.getOrElse(hubs, () => []),
         ...(pivots === undefined ? {} : { pivots }),
-      };
-      // Say what is missing instead of failing the whole sign-in.
-      const notices = [
-        ...(Result.isFailure(channels)
-          ? [Problem.of(channels.failure, { before: "Live TV is missing right now." })]
-          : []),
-        ...(Result.isFailure(resume)
-          ? [Problem.of(resume.failure, { before: "Continue Watching is missing right now." })]
-          : []),
-      ];
-      return { catalog, notice: Problem.all(notices) ?? null };
-    }),
-  );
-}
+      },
+      notice: Problem.all(notices) ?? null,
+    };
+    return read;
+  });
 
 /** {@link loadServer} with what the account keeps, neither of which waits for the other. */
 const loadCatalog = (
   client: WebClient,
   server: VerifiedServer,
-  account: ReturnType<typeof loadAccount>,
+  account: Effect.Effect<OfAccount>,
+  onHome: (catalog: Catalog) => Effect.Effect<void>,
 ) =>
-  Effect.all([loadServer(client, server), account], { concurrency: 2 }).pipe(
-    Effect.map(([read, [pins, wl]]): Read<Catalog> => {
-      const watchlist = Result.isSuccess(wl) ? Option.getOrUndefined(wl.success) : undefined;
+  Effect.all(
+    [
+      loadServer(client, server, (shelves) =>
+        account.pipe(
+          Effect.flatMap(({ pins, rooms }) =>
+            onHome({ ...shelves, rooms, pinned: Result.getOrElse(pins, () => []) }),
+          ),
+        ),
+      ),
+      account,
+    ],
+    { concurrency: 2 },
+  ).pipe(
+    Effect.map(([read, { pins, rooms }]): Read<Catalog> => {
       const notices = [
         ...(read.notice === null ? [] : [read.notice]),
         ...(Result.isFailure(pins)
@@ -164,7 +202,7 @@ const loadCatalog = (
         catalog: {
           ...read.catalog,
           pinned: Result.getOrElse(pins, () => []),
-          ...(watchlist === undefined ? {} : { watchlist }),
+          rooms,
         },
         notice: Problem.all(notices) ?? null,
       };
@@ -180,37 +218,68 @@ function load(
     readonly otherwise: string | undefined;
     readonly identityTimeoutMs?: number;
     readonly onListed?: (servers: readonly ListedServer[]) => void;
+    readonly onHome?: ((ready: Ready) => void) | undefined;
   },
 ) {
   const account = client.signIn(token).pipe(Effect.mapError(plexFailure));
-  const library = Effect.gen(function* () {
-    const saved = yield* Effect.forkChild(loadAccount(client, { token }));
-    const { server, servers, choices } = yield* client
-      .openServer({ token }, options)
-      .pipe(Effect.mapError(notOpened));
-    const everyServer = Effect.runPromise(servers);
-    const { catalog, notice } = yield* loadCatalog(client, server, Fiber.join(saved)).pipe(
-      Effect.catch((error) =>
-        choices.pipe(Effect.flatMap((all) => Effect.fail(notRead(error, server, all)))),
-      ),
-    );
-    // Usually all have answered by now; an offline one is not worth waiting for.
-    const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
-    return { catalog, notice, answered, everyServer };
-  });
+  const library = (signedIn: Fiber.Fiber<Result.Result<Session, Failure>>) =>
+    Effect.gen(function* () {
+      const pins = yield* Effect.forkChild(Effect.result(client.getPinnedSources({ token })));
+      const rooms = yield* Effect.forkChild(
+        Fiber.join(signedIn).pipe(
+          Effect.flatMap(Effect.fromResult),
+          Effect.flatMap(client.rooms.list),
+          Effect.option,
+        ),
+      );
+      const ofAccount = Effect.gen(function* () {
+        const found = yield* Fiber.join(rooms).pipe(Effect.timeoutOption(roomsPatience));
+        return {
+          pins: yield* Fiber.join(pins),
+          rooms: Option.getOrUndefined(Option.flatten(found)),
+        };
+      });
+      const { server, servers, choices } = yield* client
+        .openServer({ token }, options)
+        .pipe(Effect.mapError(notOpened));
+      const everyServer = Effect.runPromise(servers);
+      const showHome = (catalog: Catalog) =>
+        Fiber.join(signedIn).pipe(
+          Effect.map((session) => {
+            if (Result.isFailure(session)) return;
+            options.onHome?.({
+              client,
+              session: session.success,
+              servers: [server],
+              catalog,
+              visited: new Map(),
+            });
+          }),
+        );
+      const { catalog, notice } = yield* loadCatalog(client, server, ofAccount, showHome).pipe(
+        Effect.catch((error) =>
+          choices.pipe(Effect.flatMap((all) => Effect.fail(notRead(error, server, all)))),
+        ),
+      );
+      // Usually all have answered by now; an offline one is not worth waiting for.
+      const answered = yield* Effect.promise(() => Promise.race([everyServer, [server]]));
+      return { catalog, notice, answered, everyServer };
+    });
   // Both only need the token, so neither waits for the other. A failed library is held back until
   // the account has answered, which says first whether the sign-in is dead.
-  return Effect.all([account, Effect.result(library)], { concurrency: 2 }).pipe(
-    Effect.flatMap(([session, opened]) =>
-      // plex.tv may have a newer access token for a server that refuses this one.
-      (refusedByServer(opened) ? library : Effect.fromResult(opened)).pipe(
-        Effect.map(({ catalog, notice, answered, everyServer }): Opened => {
-          const ready: Ready = { client, session, servers: answered, catalog, visited: new Map() };
-          return { ready, notice, everyServer };
-        }),
-      ),
-    ),
-  );
+  return Effect.gen(function* () {
+    const signedIn = yield* Effect.forkChild(Effect.result(account));
+    const reading = yield* Effect.forkChild(Effect.result(library(signedIn)));
+    const session = yield* Effect.fromResult(yield* Fiber.join(signedIn));
+    const opened = yield* Fiber.join(reading);
+    // plex.tv may have a newer access token for a server that refuses this one.
+    const { catalog, notice, answered, everyServer } = yield* refusedByServer(opened)
+      ? library(signedIn)
+      : Effect.fromResult(opened);
+    const ready: Ready = { client, session, servers: answered, catalog, visited: new Map() };
+    const result: Opened = { ready, notice, everyServer };
+    return result;
+  });
 }
 
 /** Opens the account on its preferred server, or says why that cannot be done now. */
@@ -226,15 +295,18 @@ export async function openAccount(
     readonly signal?: AbortSignal;
     /** Hears of the account's servers as soon as plex.tv has answered. */
     readonly onListed?: (servers: readonly ListedServer[]) => void;
+    /** Hears what Home shows, before all of the server has been read. */
+    readonly onHome?: (ready: Ready) => void;
   },
 ): Promise<Outcome<Opened, Unreached>> {
   const { preferred, otherwise, tries = 0, signal = new AbortController().signal } = options;
-  const { onListed } = options;
+  const { onListed, onHome } = options;
   const result = await runCancellable(
     load(client, token, {
       preferred,
       otherwise,
       identityTimeoutMs: Reaching.identityTimeoutMs(tries),
+      onHome,
       ...(onListed === undefined ? {} : { onListed }),
     }),
     signal,

@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Skelly } from "use-skelly/react";
 import type { VerifiedServer } from "../client/discovery";
 import { type ChannelGuide, Guide, type GuideWindow, type Program } from "../client/guide";
@@ -7,7 +7,10 @@ import type { WebClient } from "../client/index";
 import type { Channel } from "../client/library";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
+import { useStored } from "./kept";
+import { theGuide } from "./pageCache";
 import { runResult } from "./run";
+import { usePageCache } from "./warm";
 import { Problem } from "../client/problem";
 import { Button } from "../components/ui/button";
 import { LoadFailed, ProblemText } from "../components/ui/problem";
@@ -34,10 +37,11 @@ function useNow() {
   return now;
 }
 
-type Listings =
+/** How the reading goes. What was read before stays on screen whatever comes of it. */
+type Reading =
   | { readonly kind: "Loading" }
   | { readonly kind: "Failed"; readonly problem: Problem }
-  | { readonly kind: "Loaded"; readonly guides: readonly ChannelGuide[] };
+  | { readonly kind: "Loaded" };
 
 /** What every channel airs over the next four hours. Choosing a channel or program tunes it. */
 export function TvGuide(props: {
@@ -49,8 +53,24 @@ export function TvGuide(props: {
   const { client, server, channels } = props;
   const now = useNow();
   const { startMs } = Guide.window(now);
-  const [listings, setListings] = useState<Listings>({ kind: "Loading" });
+  const { guide: store } = usePageCache();
+  const kept = useStored(store, theGuide);
+  const [reading, setReading] = useState<Reading>({ kind: "Loading" });
+  const guides = useMemo(
+    () =>
+      channels.map((channel): ChannelGuide => ({
+        channel,
+        programs: kept?.find((airs) => airs.channel === channel.id)?.programs ?? [],
+      })),
+    [channels, kept],
+  );
+  // One from yesterday says nothing of what is on.
+  const isKnown =
+    reading.kind === "Loaded" ||
+    guides.some(({ programs }) => Guide.airing(programs, now) !== undefined);
   const [attempt, setAttempt] = useState(0);
+  const latest = useRef(guides);
+  latest.current = guides;
   /** Plex corrects its listings as it goes, so an open guide reads them again now and then. */
   const reread = Math.floor((now - startMs) / guideAgeMs);
 
@@ -58,35 +78,34 @@ export function TvGuide(props: {
     let cancelled = false;
     void runResult(client.guide(server, channels, Guide.window(startMs))).then((result) => {
       if (cancelled) return;
-      setListings((current) => {
-        const known = current.kind === "Loaded" ? current.guides : [];
-        if (Result.isSuccess(result))
-          return {
-            kind: "Loaded",
-            guides: Guide.refreshed(known, result.success, Guide.window(startMs), Date.now()),
-          };
-        // What is on screen is still right; the next read may work.
-        return known.length > 0 ? current : { kind: "Failed", problem: Problem.of(result.failure) };
-      });
+      if (Result.isFailure(result))
+        return setReading({ kind: "Failed", problem: Problem.of(result.failure) });
+      const known = latest.current;
+      const fresh = Guide.refreshed(known, result.success, Guide.window(startMs), Date.now());
+      store.set(
+        theGuide,
+        fresh.map(({ channel, programs }) => ({ channel: channel.id, programs })),
+      );
+      setReading({ kind: "Loaded" });
     });
     return () => {
       cancelled = true;
     };
-  }, [client, server, channels, startMs, attempt, reread]);
+  }, [client, server, channels, startMs, attempt, reread, store]);
 
   return (
     <div className="flex flex-col gap-3">
-      {listings.kind === "Failed" ? (
+      {reading.kind === "Failed" && !isKnown ? (
         <LoadFailed
           what="the TV guide"
           problem={{
-            ...listings.problem,
-            text: `${listings.problem.text} You can still watch every channel.`,
+            ...reading.problem,
+            text: `${reading.problem.text} You can still watch every channel.`,
           }}
           onRetry={() => setAttempt((a) => a + 1)}
         />
       ) : null}
-      {listings.kind === "Loaded" && Guide.isEmpty(listings.guides) ? (
+      {reading.kind === "Loaded" && Guide.isEmpty(guides) ? (
         <EmptyGuide
           client={client}
           server={server}
@@ -97,12 +116,8 @@ export function TvGuide(props: {
       <GuideGrid
         window={Guide.window(startMs)}
         now={now}
-        loading={listings.kind === "Loading"}
-        guides={
-          listings.kind === "Loaded"
-            ? listings.guides
-            : channels.map((channel) => ({ channel, programs: [] }))
-        }
+        loading={reading.kind === "Loading" && !isKnown}
+        guides={guides}
         onTune={props.onTune}
       />
     </div>

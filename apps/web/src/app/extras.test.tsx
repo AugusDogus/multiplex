@@ -9,6 +9,7 @@ import type { Playlist } from "../client/playlists";
 import type { WatchlistEntry } from "../client/watchlist";
 import { canRemoveFromContinueWatching, Details, isListed } from "./Details";
 import { type Catalog, Home, ItemTile, type WatchlistState } from "./Home";
+import { WatchlistGrid } from "./WatchlistGrid";
 import { HubRows, ListBody, type OpenList } from "./LibraryView";
 import { photosAround } from "./PhotoViewer";
 import { PlayingSongProvider } from "./posterActions";
@@ -75,18 +76,15 @@ const collection: Collection = {
 
 const html = (element: ReactElement) => renderToStaticMarkup(element);
 
-const home = (watchlist: WatchlistState) =>
+const home = () =>
   html(
     <Home
       catalog={catalog()}
-      watchlist={watchlist}
       onSelect={noop}
-      onSelectWatchlist={noop}
       onPlay={noop}
       begun={begunOf(catalog())}
       onWatchTogether={noop}
       onOpenHub={noop}
-      onOpenWatchlist={noop}
     />,
   );
 
@@ -125,20 +123,26 @@ const body = (list: OpenList, overrides: Partial<Parameters<typeof ListBody>[0]>
       {...overrides}
     />,
   );
-describe("Home watchlist shelf", () => {
-  test("a known, non-empty watchlist is a Watchlist shelf of posters with years", () => {
-    const page = home(
-      known(entry("a", { year: 2025, thumb: "https://metadata-static.plex.tv/a.jpg" }), entry("b")),
+const watchlistPage = (watchlist: WatchlistState) =>
+  html(<WatchlistGrid watchlist={watchlist} onSelect={noop} />);
+
+describe("the watchlist's own page", () => {
+  test("lists posters with years", () => {
+    const shown = watchlistPage(
+      known(entry("w1", { title: "Arrival", year: 2016 }), entry("w2", { title: "Silo" })),
     );
-    expect(page).toContain(">Watchlist<");
-    expect(page).toContain('aria-label="Wanted a, 2025"');
-    expect(page).toContain('aria-label="View details for Wanted b"');
-    expect(page).toContain("https://metadata-static.plex.tv/a.jpg");
+    expect(shown).toContain("Arrival");
+    expect(shown).toContain("2016");
+    expect(shown).toContain("Silo");
   });
 
-  test("an unknown or empty watchlist shows no shelf", () => {
-    expect(home({ kind: "Unknown" })).not.toContain("Watchlist");
-    expect(home(known())).not.toContain("Watchlist");
+  test("says that it is empty, and nothing of the kind while nobody knows", () => {
+    expect(watchlistPage(known())).toContain("Your Plex watchlist is empty");
+    expect(watchlistPage({ kind: "Unknown" })).not.toContain("empty");
+  });
+
+  test("Home has no row of it", () => {
+    expect(home()).not.toContain("Watchlist");
   });
 });
 

@@ -2,6 +2,7 @@
 import { Effect, Result, Schema as S } from "effect";
 import { type BrowsePage, BrowseType, BrowseValue } from "../client/browse";
 import type { Appearances } from "../client/cast";
+import { KeptProgram, type Program } from "../client/guide";
 import { Collection, type ListRow, MediaItem, type SectionHub } from "../client/library";
 import { Playlist } from "../client/playlists";
 import { ProgressMarks } from "../client/progressMarks";
@@ -10,6 +11,12 @@ import { keep, makeClock, mapped } from "./kept";
 import { reinsert } from "./owner";
 import type { PageDisk, ServerDisk } from "./pageDisk";
 import { alwaysThere, type Reachability } from "./serverWatch";
+
+/** What one channel airs, by its number. */
+export type Airs = { readonly channel: string; readonly programs: readonly Program[] };
+const Guides = S.Array(S.Struct({ channel: S.String, programs: S.Array(KeptProgram) }));
+/** A server has one guide, whatever hour it is. */
+export const theGuide = "now";
 
 /** The rows of a long list from one place on, a page of them. */
 export type ListPage = {
@@ -222,6 +229,14 @@ export function makePageCache(
       ...shared,
       ...shelf("playlist", Playlist),
       limit: 50,
+      weigh: one,
+      map: asIs,
+    }),
+    /** What every channel airs these hours, under `theGuide`. */
+    guide: keep<readonly Airs[]>({
+      ...shared,
+      ...shelf("guide", Guides),
+      limit: 1,
       weigh: one,
       map: asIs,
     }),

@@ -15,6 +15,7 @@ import {
 import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { cn } from "~/lib/utils";
+import { HeaderPlaces, type Places } from "./HeaderPlaces";
 import { libraryIcon } from "./libraryIcon";
 import {
   isCurrentRow,
@@ -262,17 +263,26 @@ export interface LibraryHeaderProps {
   readonly picker: LibraryPickerProps;
   /** What is under way, such as opening a library on another server. */
   readonly status?: string | null;
+  /** Where else to go from here. */
+  readonly places: Places;
   /** Its tabs, which stay when the rest of this scrolls away. */
   readonly tabs: ReactNode;
 }
 
 /** The top of a library on a phone. Its name opens the other libraries. */
-export function LibraryHeader({ title, serverName, picker, status, tabs }: LibraryHeaderProps) {
+export function LibraryHeader({
+  title,
+  serverName,
+  picker,
+  status,
+  places,
+  tabs,
+}: LibraryHeaderProps) {
   const [open, setOpen] = useState(false);
 
   return (
     <>
-      <div className="shrink-0 px-4 pt-5 pb-1">
+      <div className="flex shrink-0 items-start justify-between gap-2 px-4 pt-3 pb-1">
         {title === undefined ? (
           <div className="flex flex-col">
             <Skeleton className="my-0.5 h-8 w-44" />
@@ -285,7 +295,7 @@ export function LibraryHeader({ title, serverName, picker, status, tabs }: Libra
             aria-label={`Switch library, currently ${title} on ${serverName}`}
             aria-haspopup="dialog"
             aria-expanded={open}
-            className="focus-visible:ring-ring flex max-w-full min-w-0 flex-col rounded-md text-left outline-none focus-visible:ring-2"
+            className="focus-visible:ring-ring flex min-w-0 flex-col rounded-md text-left outline-none focus-visible:ring-2"
           >
             <span className="flex max-w-full items-center gap-3">
               <span className="truncate text-3xl leading-9 font-bold tracking-tight">{title}</span>
@@ -300,6 +310,7 @@ export function LibraryHeader({ title, serverName, picker, status, tabs }: Libra
             <span className="text-muted-foreground max-w-full truncate text-sm">{serverName}</span>
           </button>
         )}
+        <HeaderPlaces {...places} />
       </div>
       {tabs === undefined ? null : (
         <div className="library-tabs surface-grain frost after:bg-border sticky top-0 z-30 shrink-0 bg-(--toolbar-background) after:absolute after:inset-x-0 after:bottom-0 after:h-px">

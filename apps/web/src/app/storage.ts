@@ -1,9 +1,10 @@
 import { Result, Schema as S } from "effect";
 import { LibraryPivots } from "../client/browse";
-import { MediaItem, MediaKind } from "../client/library";
+import { type Channel, MediaItem, MediaKind } from "../client/library";
 import { PinnedSource } from "../client/pinnedSources";
 import { CaptionSize } from "../components/ui/captionSize";
 import { PlaybackPreferences, Preferences } from "../client/playbackPreferences";
+import { Room } from "../client/together";
 import { WatchlistEntry } from "../client/watchlist";
 import { clientIdentifier } from "./clientId";
 import { Route } from "./router";
@@ -43,6 +44,25 @@ export const SessionFingerprint = {
   },
 } as const;
 
+const KeptServer = S.Struct({
+  name: S.String,
+  machineIdentifier: S.String,
+  uri: S.String,
+  local: S.Boolean,
+  relay: S.Boolean,
+});
+
+const KeptChannel: S.Codec<Channel> = S.Struct({
+  id: S.String,
+  title: S.String,
+  epgIdentifier: S.optionalKey(S.String),
+  tuning: S.optionalKey(S.Struct({ dvrKey: S.String, channelIdentifier: S.String })),
+  gridKey: S.optionalKey(S.String),
+  callSign: S.optionalKey(S.String),
+  vcn: S.optionalKey(S.String),
+  thumb: S.optionalKey(S.String),
+});
+
 /**
  * What the Home screen needs to paint before Plex answers: who is signed in, which server was
  * verified and what was on its shelves. Display data only: no token appears in it. A server either
@@ -61,13 +81,7 @@ const CachedCatalog = S.Struct({
     title: S.String,
     thumb: S.optionalKey(S.String),
   }),
-  server: S.Struct({
-    name: S.String,
-    machineIdentifier: S.String,
-    uri: S.String,
-    local: S.Boolean,
-    relay: S.Boolean,
-  }),
+  server: KeptServer,
   /** Whose token the server takes: the account's, or one of its own that is not kept here. */
   access: S.Literals(["Account", "Server"]),
   libraries: S.Array(
@@ -95,6 +109,13 @@ const CachedCatalog = S.Struct({
   pivots: S.optionalKey(LibraryPivots),
   /** Absent in snapshots saved before watchlist caching. */
   watchlist: S.optionalKey(S.Array(WatchlistEntry)),
+  /** Absent in snapshots saved before Home opened with them, as are the next two. */
+  rooms: S.optionalKey(S.Array(Room)),
+  channels: S.optionalKey(S.Array(KeptChannel)),
+  /** What was begun on other servers. They get their tokens from plex.tv at each start. */
+  begunElsewhere: S.optionalKey(
+    S.Array(S.Struct({ server: KeptServer, items: S.Array(MediaItem) })),
+  ),
 });
 type CachedCatalog = typeof CachedCatalog.Type;
 export type CatalogSnapshot = Omit<CachedCatalog, "version" | "scope" | "session">;
@@ -168,6 +189,19 @@ function write(key: string, value: string | null) {
 const chosenLimit = 500;
 const chosenTracks = (): readonly string[] =>
   (read(keys.chosenTracks) ?? "").split("\n").filter((video) => video !== "");
+
+/** The last Home of each profile that was here before the one that is signed in. */
+const otherCatalog = (profile: string) => `${keys.catalog}.${profile}`;
+function otherCatalogs(): readonly string[] {
+  try {
+    return Array.from(
+      { length: localStorage.length },
+      (_, at) => localStorage.key(at) ?? "",
+    ).filter((key) => key.startsWith(otherCatalog("")));
+  } catch {
+    return [];
+  }
+}
 
 const sameScope = (a: CatalogScope, b: CatalogScope) =>
   a.mode === "Live" ? b.mode === "Live" : b.mode === "Emulator" && a.origin === b.origin;
@@ -289,16 +323,37 @@ export const Storage = {
       return "Refused";
     }
     write(keys.catalog, json);
+    // Without room for it, those of the others give way.
+    if (read(keys.catalog) !== json) {
+      for (const key of otherCatalogs()) write(key, null);
+      write(keys.catalog, json);
+    }
     return "Saved";
   },
-  /** Sign-out, a rejected token or a profile switch: the snapshot no longer describes the truth. */
-  clearCachedCatalog: () => write(keys.catalog, null),
+  /**
+   * Another profile of the same Plex Home signs in with `session`. The last Home of the one that
+   * leaves is put away for when it is back, and that of `profile` is taken out again.
+   */
+  switchCatalog: (profile: string | undefined, session: SessionFingerprint) => {
+    const raw = read(keys.catalog);
+    const leaving = raw === null ? undefined : decodeCatalog(raw);
+    const back = profile === undefined ? null : read(otherCatalog(profile));
+    const returning = back === null ? undefined : decodeCatalog(back);
+    write(keys.catalog, null);
+    if (profile !== undefined) write(otherCatalog(profile), null);
+    if (leaving !== undefined && Result.isSuccess(leaving))
+      write(otherCatalog(leaving.success.user.uuid), JSON.stringify(leaving.success));
+    if (returning !== undefined && Result.isSuccess(returning))
+      write(keys.catalog, JSON.stringify({ ...returning.success, session }));
+  },
   /** Sign-out: the sign-in and everything that was kept for it go together. */
   forget: () => {
     write(keys.session, null);
     write(keys.server, null);
+    write(keys.library, null);
     write(keys.remembered, null);
     write(keys.catalog, null);
+    for (const key of otherCatalogs()) write(key, null);
     write(keys.unsentPlaces, null);
     write(keys.recentSearches, null);
   },

@@ -36,13 +36,14 @@ import { type Owner, owns } from "./owner";
 import type { Page } from "./page";
 import { PageDisk, pagesOwner } from "./pageDisk";
 import { PendingAuth } from "./pendingAuth";
+import { PictureStore } from "./pictureStore";
 import { PlexSignIn } from "./plexPin";
 import type { ReachActions } from "./Reach";
 import { Reaching, reconnect, type Reconnect } from "./reconnect";
 import { Route } from "./router";
 import { runCancellable, runResult } from "./run";
 import { makeServerWatch } from "./serverWatch";
-import { Storage } from "./storage";
+import { SessionFingerprint, Storage } from "./storage";
 import { UnsentPlaces } from "./unsentPlaces";
 import type { Notices } from "./useNotice";
 
@@ -65,6 +66,7 @@ const comeBackMs = 2_000;
 /** Nothing of the account stays in this browser, nor what a player that closes now has to say. */
 function forget() {
   PageDisk.wipe();
+  void PictureStore.clear();
   UnsentPlaces.of(undefined);
   Storage.forget();
 }
@@ -80,6 +82,8 @@ export function useAccount(page: Page, notices: Notices) {
   const reach = useRef<Reconnect | null>(null);
   /** Every server of the account, once the slowest has answered or timed out. */
   const everyServer = useRef<Promise<readonly VerifiedServer[]>>(Promise.resolve([]));
+  /** Settles that promise, for whoever asks before the account has opened. */
+  const named = useRef<(servers: Promise<readonly VerifiedServer[]>) => void>(() => {});
   const latest = useRef<Ready | undefined>(undefined);
   latest.current = screen.kind === "Ready" ? screen.ready : undefined;
   /** The server that the latest try opens, if one is asked for. */
@@ -130,6 +134,7 @@ export function useAccount(page: Page, notices: Notices) {
 
   /** Browse now on one server; the account's others join the list when they have answered. */
   function addServers(token: string, servers: Promise<readonly VerifiedServer[]>) {
+    named.current(servers);
     everyServer.current = servers;
     void servers.then((all) =>
       setScreen((now) =>
@@ -163,6 +168,21 @@ export function useAccount(page: Page, notices: Notices) {
         ? { ...now, ready: update(now.ready) }
         : now,
     );
+
+  const [kept] = useState(() => {
+    const keep = (part: Pick<Catalog, "rooms"> | Pick<Catalog, "begunElsewhere">) => {
+      const token = latest.current?.session.token;
+      if (token !== undefined)
+        change(token, (ready) => Ready.changeAll(ready, (catalog) => ({ ...catalog, ...part })));
+    };
+    return {
+      keepRooms: (rooms: Catalog["rooms"]) => {
+        if (JSON.stringify(latest.current?.catalog.rooms) !== JSON.stringify(rooms))
+          keep({ rooms });
+      },
+      keepBegunElsewhere: (begunElsewhere: Catalog["begunElsewhere"]) => keep({ begunElsewhere }),
+    };
+  });
 
   /** Everything Plex said, in place of whatever was on screen. */
   function show(token: string, { ready, notice, everyServer: servers }: Opened) {
@@ -224,11 +244,32 @@ export function useAccount(page: Page, notices: Notices) {
   function connect(client: WebClient, token: string, from: "Fresh" | "Cached") {
     reach.current?.stop();
     watch.stop();
+    everyServer.current = new Promise((resolve) => {
+      named.current = resolve;
+    });
     let over: "Fresh" | "Cached" | "Opened" = from;
+    /** What shows already is from today, so that nobody is told it is from last time. */
+    let isToday = false;
     /** The server whose pages show already. */
     let cached = from === "Cached" ? latest.current?.catalog.server.machineIdentifier : undefined;
     const tries = () => reach.current ?? undefined;
     if (cached !== undefined) watch.starting(cached, tries);
+    /** Shows `ready` while the rest is read. */
+    function showFirst(ready: Ready) {
+      over = "Cached";
+      cached = ready.catalog.server.machineIdentifier;
+      watch.starting(cached, tries);
+      setScreen({ kind: "Ready", ready, freshness: "Cached" });
+    }
+    /** What Home shows, of the server that it is on. A link to another one waits for that. */
+    function showHome(ready: Ready) {
+      const id = ready.catalog.server.machineIdentifier;
+      const linked = Route.server(currentRoute());
+      const last = Storage.server();
+      if (over !== "Fresh" || (linked ?? id) !== id || (last ?? id) !== id) return;
+      isToday = true;
+      showFirst(ready);
+    }
     /** The last Home of a server with a token of its own, once plex.tv has given that. */
     function showLast(servers: readonly ListedServer[]) {
       if (over !== "Fresh") return;
@@ -236,16 +277,15 @@ export function useAccount(page: Page, notices: Notices) {
       const id = last?.server.machineIdentifier;
       const listed = servers.find((server) => server.machineIdentifier === id);
       if (last === undefined || listed === undefined || !isWanted(last)) return;
-      over = "Cached";
-      cached = listed.machineIdentifier;
-      watch.starting(cached, tries);
-      const ready = CatalogCache.restore(client, token, last, listed.accessToken);
-      setScreen({ kind: "Ready", ready, freshness: "Cached" });
+      showFirst(CatalogCache.restore(client, token, last, listed.accessToken));
     }
     if (over === "Fresh") {
       // Kept before anything answers: the sign-in is good, whatever the server does.
       save(client.ctx.endpoints, token);
-      setScreen({ kind: "Reaching", client, token, state: Reaching.first });
+      const last = CatalogCache.last(client.ctx.endpoints, token);
+      if (last?.access === "Account" && isWanted(last))
+        showFirst(CatalogCache.restore(client, token, last, token));
+      else setScreen({ kind: "Reaching", client, token, state: Reaching.first });
     }
     let since = { pins: edits.pins, watchlist: edits.watchlist };
     reach.current = reconnect<Opened, Unreached>({
@@ -264,6 +304,9 @@ export function useAccount(page: Page, notices: Notices) {
           onListed: (servers) => {
             if (!signal.aborted) showLast(servers);
           },
+          onHome: (ready) => {
+            if (!signal.aborted) showHome(ready);
+          },
         });
       },
       onChange: (state) => {
@@ -274,8 +317,9 @@ export function useAccount(page: Page, notices: Notices) {
           reach.current?.stop();
           const home = latest.current?.catalog.server.machineIdentifier;
           if (home !== undefined) watch.doubt(home);
-        } else if (over === "Cached" && cached !== undefined) watch.show(cached, state);
-        else {
+        } else if (over === "Cached" && cached !== undefined) {
+          if (!isToday || state.failure !== undefined) watch.show(cached, state);
+        } else {
           // What was open over the skeleton does not come back after the card that takes its place.
           if (state.slow || state.failure !== undefined) {
             page.setOverlay(null);
@@ -437,11 +481,11 @@ export function useAccount(page: Page, notices: Notices) {
   }, []);
 
   /** Another Plex Home profile's token: sign in again as that profile, on its own servers. */
-  function openProfile(client: WebClient, token: string) {
+  function openProfile(client: WebClient, token: string, profile?: string) {
     leave();
     Storage.saveServer(null);
     Storage.saveRemembered(null);
-    Storage.clearCachedCatalog();
+    Storage.switchCatalog(profile, SessionFingerprint.of(token));
     write(Route.home, "replace");
     notices.clear();
     setMissing(null);
@@ -462,7 +506,7 @@ export function useAccount(page: Page, notices: Notices) {
       return result.failure instanceof HomePinRejected
         ? Problem.of(result.failure)
         : Problem.of(result.failure, { before: "The profile did not change." });
-    openProfile(client, result.success);
+    openProfile(client, result.success, user.uuid);
     return undefined;
   }
 
@@ -529,6 +573,9 @@ export function useAccount(page: Page, notices: Notices) {
       change(owner.token, (ready) =>
         owns(ready, owner) ? Ready.change(ready, owner.machineIdentifier, update) : ready,
       ),
+
+    /** What Home opens with next time, besides what its own server says. */
+    ...kept,
 
     /** Changes what belongs to the account, on whichever server it shows. */
     changeAccount: (token: string, update: (catalog: Catalog) => Catalog) =>

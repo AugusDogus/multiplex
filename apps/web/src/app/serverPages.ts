@@ -149,6 +149,25 @@ export function useServerPages(
   }
 
   const pages = {
+    /**
+     * A server that Home shows from last time, as soon as plex.tv has named it at this start, and
+     * the pages know of it.
+     */
+    connected: async ({ machineIdentifier, name }: VerifiedServer) => {
+      const isNamed = (s: VerifiedServer) => s.machineIdentifier === machineIdentifier;
+      const turn = page.begin();
+      page.setStatus(`Opening ${name}`);
+      await account.everyServer();
+      // The pages are drawn with it a moment later.
+      for (let tries = 0; tries < 50 && account.current()?.servers.some(isNamed) !== true; tries++)
+        await new Promise((done) => setTimeout(done, 10));
+      if (turn.isOver() || !isSignedIn()) return undefined;
+      page.setStatus(null);
+      const named = account.current()?.servers.find(isNamed);
+      if (named === undefined) notices.say("Server", linkUnreachable);
+      return named;
+    },
+
     /** Puts Home on another server, and goes there. */
     moveHome: async (machineIdentifier: string) => {
       const server = serverOf(machineIdentifier);

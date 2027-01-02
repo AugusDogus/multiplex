@@ -5,6 +5,7 @@ import type { VerifiedServer } from "../client/discovery";
 import type { WebClient } from "../client/index";
 import { Library, type MediaItem } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
+import { awaitedToken } from "./catalogCache";
 import { heroPictures, itemPosterThumb, posterSize } from "./itemPictures";
 import { makePageCache, type PageCache, type PageCaches } from "./pageCache";
 import { useImagesOf } from "./serverImages";
@@ -14,6 +15,8 @@ export type Warm = {
   readonly item: (item: MediaItem) => void;
   /** A library, by its section key. */
   readonly library: (sectionKey: string) => void;
+  /** The pictures of cards that nobody has scrolled to yet, until what it returns is called. */
+  readonly posters: (items: readonly MediaItem[]) => () => void;
 };
 
 type Elsewhere = { readonly servers: readonly VerifiedServer[]; readonly caches: PageCaches };
@@ -27,6 +30,8 @@ const BrowsingContext = createContext<Browsed | undefined>(undefined);
 
 /** How many pages are made ready at a time. A pointer that wanders on gets the next one. */
 const atOnce = 2;
+/** Few, so that what the viewer looks at comes first. */
+const postersAtOnce = 3;
 /** As many posters as a row shows on a laptop. */
 const firstPosters = 8;
 
@@ -53,6 +58,8 @@ function warmer(
   const under = new Set<string>();
   const start = (key: string, load: () => Promise<void>) => {
     if (under.has(key) || under.size >= atOnce || savesData()) return;
+    // plex.tv has not named the server yet.
+    if (server.accessToken === awaitedToken) return;
     under.add(key);
     void load().finally(() => under.delete(key));
   };
@@ -81,6 +88,20 @@ function warmer(
           picture(backdrop.path, backdrop.width, backdrop.height),
         ]);
       });
+    },
+    posters: (items) => {
+      let isOver = savesData() || server.accessToken === awaitedToken;
+      const waiting = items.values();
+      async function next(): Promise<void> {
+        const { value: item, done } = waiting.next();
+        if (isOver || done === true) return;
+        await picture(itemPosterThumb(item), posterSize.width, posterSize.height);
+        return next();
+      }
+      for (let line = 0; line < postersAtOnce; line += 1) void next();
+      return () => {
+        isOver = true;
+      };
     },
     library: (sectionKey) =>
       start(`library:${sectionKey}`, async () => {

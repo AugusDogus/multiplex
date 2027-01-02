@@ -206,6 +206,11 @@ export function LoadingShell(props: {
     onTogglePin: noop,
     onRetryServer: noop,
   };
+  const places = {
+    current: route,
+    onOpenLiveTv: noop,
+    onOpenWatchlist: () => open({ kind: "Watchlist" }),
+  };
   const last = Storage.library();
 
   return (
@@ -222,6 +227,7 @@ export function LoadingShell(props: {
           {...picker}
           serverName={props.serverName}
           pins={undefined}
+          onOpenWatchlist={places.onOpenWatchlist}
           onNavigate={navigate}
           onSettings={(to) => open({ kind: "Settings", page: to })}
         />
@@ -231,10 +237,16 @@ export function LoadingShell(props: {
               title={undefined}
               serverName={undefined}
               picker={{ ...picker, pins: [] }}
+              places={places}
               tabs={tabs}
             />
           ) : isPhone && route.kind === "Search" ? null : (
-            <AppHeader center={tabs} onSearch={openSearch} onHome={() => navigate("Home")} />
+            <AppHeader
+              center={tabs}
+              places={places}
+              onSearch={openSearch}
+              onHome={() => navigate("Home")}
+            />
           )}
           {route.kind === "Search" ? (
             <SearchPage

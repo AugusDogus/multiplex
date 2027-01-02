@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -15,10 +16,14 @@ import { Library } from "../client/library";
 import { type ImageSource, ImageSourceContext } from "../components/ui";
 import { cn } from "../lib/utils";
 import { Route } from "./router";
+import { awaitedToken } from "./catalogCache";
+import { earlyPicture, PictureStore } from "./pictureStore";
 import { runCancellable } from "./run";
 
 type Entry = {
   holders: number;
+  /** What it is kept under. */
+  readonly name: string;
   loaded: Promise<string | undefined>;
   url: string | undefined;
   bytes: number;
@@ -43,6 +48,8 @@ type ImagePool = {
   readonly renew: (machineIdentifier: string) => void;
   readonly subscribe: (listener: () => void) => () => void;
   readonly renewals: () => number;
+  /** What is on screen now or near it, by the names it is kept under. */
+  readonly shown: () => readonly string[];
   /** Lets go of everything: another account takes its place. */
   readonly clear: () => void;
 };
@@ -72,16 +79,48 @@ function imagePool(client: WebClient): ImagePool {
   function source(server: VerifiedServer, connection: string): ImageSource {
     // Servers number their pictures alike, and can even share an address.
     const keyOf = (url: string) => `${connection} ${url}`;
-    async function load(url: string, signal: AbortSignal, entry: () => Entry | undefined) {
+    /** On disk. The server can be at another address by then. */
+    const nameOf = (url: string) => {
+      const { pathname, search } = new URL(url);
+      return `${server.machineIdentifier} ${pathname}${search}`;
+    };
+    async function pictureOf(url: string, signal: AbortSignal): Promise<Blob | undefined> {
+      const name = nameOf(url);
+      const kept = earlyPicture(name) ?? (await PictureStore.get(name));
+      // plex.tv has not named the server yet. Its pictures are asked for when it has.
+      if (kept !== undefined || server.accessToken === awaitedToken) return kept;
       const result = await runCancellable(client.image(server, url), signal);
+      if (result === undefined || Result.isFailure(result)) return undefined;
+      void PictureStore.put(name, result.success);
+      return result.success;
+    }
+    /** One that was read before the app was there is on the very first frame. */
+    function takeEarly(url: string) {
+      const key = keyOf(url);
+      const picture = entries.has(key) ? undefined : earlyPicture(nameOf(url));
+      if (picture === undefined) return;
+      const made = URL.createObjectURL(picture);
+      entries.set(key, {
+        stop: new AbortController(),
+        holders: 0,
+        url: made,
+        name: nameOf(url),
+        bytes: picture.size,
+        failed: false,
+        loaded: Promise.resolve(made),
+      });
+      unused.add(key);
+    }
+    async function load(url: string, signal: AbortSignal, entry: () => Entry | undefined) {
+      const picture = await pictureOf(url, signal);
       const now = entry();
-      if (now === undefined || result === undefined) return undefined;
-      if (Result.isFailure(result)) {
+      if (now === undefined || signal.aborted) return undefined;
+      if (picture === undefined) {
         now.failed = true;
         return undefined;
       }
-      now.url = URL.createObjectURL(result.success);
-      now.bytes = result.success.size;
+      now.url = URL.createObjectURL(picture);
+      now.bytes = picture.size;
       if (now.holders === 0) {
         unused.add(keyOf(url));
         trim();
@@ -89,9 +128,13 @@ function imagePool(client: WebClient): ImagePool {
       return now.url;
     }
     return {
-      peek: (url) => entries.get(keyOf(url))?.url,
+      peek: (url) => {
+        takeEarly(url);
+        return entries.get(keyOf(url))?.url;
+      },
       acquire(url) {
         const key = keyOf(url);
+        takeEarly(url);
         const existing = entries.get(key);
         if (existing) {
           existing.holders += 1;
@@ -109,6 +152,7 @@ function imagePool(client: WebClient): ImagePool {
           stop,
           holders: 1,
           url: undefined,
+          name: nameOf(url),
           bytes: 0,
           failed: false,
           loaded: load(url, stop.signal, () => (entries.get(key) === entry ? entry : undefined)),
@@ -159,6 +203,10 @@ function imagePool(client: WebClient): ImagePool {
       return () => void listeners.delete(listener);
     },
     renewals: () => renewals,
+    shown: () =>
+      [...entries.values()].flatMap(({ holders, url, name }) =>
+        holders > 0 && url !== undefined ? [name] : [],
+      ),
     clear: () => {
       const keys = [...entries.keys()];
       for (const key of keys) drop(key);
@@ -194,6 +242,30 @@ export function useRenewImages(client: WebClient) {
     },
     [kept, client],
   );
+}
+
+/** When the pictures of a page are noted: once it has filled, and again for a slow server. */
+const settledMs = [2_000, 10_000];
+
+/** Notes what the page at `address` shows, so that a start on it has its pictures at once. */
+export function useNotedPictures(address: string | undefined) {
+  const pool = useContext(ImagePoolContext);
+  useEffect(() => {
+    if (pool === undefined || address === undefined) return;
+    const note = () => {
+      const shown = pool.shown();
+      if (shown.length > 0) void PictureStore.note(address, shown);
+    };
+    const timers = settledMs.map((ms) => setTimeout(note, ms));
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") note();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, [pool, address]);
 }
 
 /** Every `Img` and `useServerImage` below loads from `server` with its token in a header. */
@@ -238,6 +310,10 @@ export type ServerPicture =
 const none: ServerPicture = { kind: "None" };
 const loading: ServerPicture = { kind: "Loading" };
 const shownAs = (url: string): ServerPicture => ({ kind: "Shown", url });
+
+/** Plex names a picture anew whenever it looks at the title again: only the number behind it. */
+const isSamePicture = (one: string | undefined, other: string | undefined) =>
+  one !== undefined && one.replace(/\/\d+$/, "") === other?.replace(/\/\d+$/, "");
 
 /**
  * Resolves a Plex metadata path (`/library/metadata/.../thumb/...`) or external `https://` URL
@@ -284,9 +360,23 @@ export function useServerPicture(
     };
   }, [source, resolved, isExternalHttps, enabled]);
 
-  if (resolved === undefined) return none;
-  if (isExternalHttps) return shownAs(resolved);
-  return answer?.of === resolved ? answer.picture : held(resolved);
+  const now =
+    resolved === undefined
+      ? none
+      : isExternalHttps
+        ? shownAs(resolved)
+        : answer?.of === resolved
+          ? answer.picture
+          : held(resolved);
+  // The one that was there stays until the new one of the same thing has come.
+  const last = useRef<{ readonly path: string | undefined; readonly picture: ServerPicture }>(
+    undefined,
+  );
+  const stays =
+    now.kind === "Loading" && last.current !== undefined && isSamePicture(path, last.current.path);
+  const shown = stays && last.current !== undefined ? last.current.picture : now;
+  if (shown.kind === "Shown" && !stays) last.current = { path, picture: shown };
+  return shown;
 }
 
 /** The address of a picture once it is there, for places that look the same without it. */

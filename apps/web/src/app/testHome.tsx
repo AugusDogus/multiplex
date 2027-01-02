@@ -10,9 +10,7 @@ export const begunOf = ({ server, continueWatching: items }: Catalog) =>
   items.length === 0 ? null : (
     <BegunRow
       row={Begun.byTime([{ server, items }])}
-      isComing={false}
       server={server}
-      onTouch={noop}
       of={{
         client: fromPartial({}),
         caches: makePageCaches(),

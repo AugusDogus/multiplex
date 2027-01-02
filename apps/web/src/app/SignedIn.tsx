@@ -28,7 +28,7 @@ import { useAddress } from "./address";
 import { breadcrumbs } from "./breadcrumbs";
 import { Ready, titleOn } from "./catalogCache";
 import { Details, isListed } from "./Details";
-import { Dock } from "./Dock";
+import { Dock, dockedClass } from "./Dock";
 import { itemPages } from "./items";
 import { type LibraryRoute, LibraryTabs, LibraryView, ListView } from "./LibraryView";
 import { Spinner } from "./Loading";
@@ -64,7 +64,7 @@ import { cn } from "../lib/utils";
 import { runResult } from "./run";
 import { ScrollAreaProvider, useScrollPlace } from "./scrollPlace";
 import { SearchPage } from "./SearchPage";
-import { ServerImages, useRenewImages } from "./serverImages";
+import { ServerImages, useNotedPictures, useRenewImages } from "./serverImages";
 import { ServerGroups, useServerLibraries } from "./serverLibraries";
 import { useServerPages } from "./serverPages";
 import { usePaletteActions, useShortcuts } from "./shortcuts";
@@ -259,12 +259,11 @@ export function SignedIn(props: {
 
   const { page: pageActions, cardsOf } = usePageActions({
     page: {
-      onSelectWatchlist: (entry) => void items.openWatchlisted(entry),
       onOpenHub: ({ key, title }) => nav.open({ kind: "Hub", key, title }),
-      onOpenWatchlist: () => nav.open({ kind: "Watchlist" }),
       onOpenRoom: (id) => void rooms.open(id, "push"),
       onRemoveRoom: seats.remove,
     },
+    connected: elsewhere.connected,
     cards: (server) => ({
       onSelect: (item) => elsewhere.openItem(item, server),
       onPlay: (item) => void start(item, undefined, server),
@@ -328,6 +327,12 @@ export function SignedIn(props: {
       void pins.toggle(source, isPinned ? "unpin" : "pin"),
     onRetryServer: serverLibraries.retry,
   };
+  const openWatchlist = () => nav.open({ kind: "Watchlist" });
+  const liveTvOn =
+    atHome.catalog.channels.length > 0
+      ? homeId
+      : groups.find(({ content }) => content.kind === "Loaded" && content.liveTv)?.server
+          .machineIdentifier;
   /** The library a list is in: the one it was opened from, else the one its titles name. */
   const [shelves, setShelves] = useState<ReadonlyMap<string, string>>(() => new Map());
   const shelfOf = (list: string) => shelves.get(titleOn(here, list));
@@ -355,7 +360,7 @@ export function SignedIn(props: {
     stage.kind !== "Together" &&
     stage.kind !== "Opening" &&
     libraryRoute !== undefined
-      ? LibraryTabs.select(LibraryTabs.of(catalog), libraryRoute)
+      ? LibraryTabs.select(LibraryTabs.of(catalog), libraryRoute, catalog.partial)
       : undefined;
   const activeLibraryTitle = activeLibraryTab ? LibraryTabs.label(activeLibraryTab) : undefined;
   const activeSectionKey =
@@ -370,11 +375,17 @@ export function SignedIn(props: {
       ? { kind: "Section", sectionKey: activeSectionKey }
       : view;
   const current = routeOf(shownView, stage);
+  const places = {
+    current,
+    liveTvOn,
+    onOpenLiveTv: libraryPicker.onOpenLiveTv,
+    onOpenWatchlist: openWatchlist,
+  };
   const isCovered =
     stage.kind === "Playing" || stage.kind === "Listening" || stage.kind === "Photo";
-  const { scrollArea, box } = useScrollPlace(
-    isCovered ? undefined : Route.format(Route.on(routeOf(view, stage), here)),
-  );
+  const shownAddress = isCovered ? undefined : Route.format(Route.on(routeOf(view, stage), here));
+  const { scrollArea, box } = useScrollPlace(shownAddress);
+  useNotedPictures(shownAddress);
   const crumbs = breadcrumbs(page, detailed, activeLibraryTitle, catalog, nav, items);
 
   function navigate(destination: Destination) {
@@ -433,6 +444,22 @@ export function SignedIn(props: {
   /** Whether a library itself is on screen, and not something that is over it or in it. */
   const isLibrary = stage.kind === "None" && (view.kind === "Library" || view.kind === "Section");
 
+  const banner =
+    standing.kind === "Gone" ? (
+      <ReachBanner
+        key={here}
+        state={standing.reaching}
+        waiting={{ server: catalog.server.name }}
+        lacks={lacks}
+        // Another server is chosen for Home, not for a page that is on its own.
+        actions={
+          here === homeId
+            ? { kind: "Home", ...account.reachActions(client, session.token) }
+            : { kind: "Page", onTryAgain: () => watch.triesFor(here)?.again() }
+        }
+      />
+    ) : null;
+
   return (
     <ServerImages client={client} server={catalog.server}>
       <Browsing client={client} server={catalog.server} cache={cache} elsewhere={everywhere}>
@@ -448,6 +475,8 @@ export function SignedIn(props: {
                     {...accountActions}
                     current={current}
                     {...libraryPicker}
+                    liveTvOn={liveTvOn}
+                    onOpenWatchlist={openWatchlist}
                     onNavigate={navigate}
                     onSettings={(to) => nav.open({ kind: "Settings", page: to })}
                   />
@@ -462,6 +491,7 @@ export function SignedIn(props: {
                         serverName={catalog.server.name}
                         picker={{ ...libraryPicker, current }}
                         status={page.status}
+                        places={places}
                         tabs={tabs}
                       />
                     ) : isPhone && view.kind === "Search" && stage.kind === "None" ? null : (
@@ -469,31 +499,14 @@ export function SignedIn(props: {
                         breadcrumbs={crumbs}
                         // Under a collection on a phone, its name and the way back are enough.
                         center={isPhone ? undefined : tabs}
+                        places={places}
                         trailing={page.status ? <Spinner label={page.status} /> : undefined}
                         onSearch={openSearch}
                         onHome={() => navigate("Home")}
                       />
                     )}
 
-                    {standing.kind === "Gone" ? (
-                      <ReachBanner
-                        key={here}
-                        state={standing.reaching}
-                        waiting={{ server: catalog.server.name }}
-                        lacks={lacks}
-                        // Another server is chosen for Home, not for a page that is on its own.
-                        actions={
-                          here === homeId
-                            ? {
-                                kind: "Home",
-                                ...account.reachActions(client, session.token),
-                              }
-                            : { kind: "Page", onTryAgain: () => watch.triesFor(here)?.again() }
-                        }
-                      />
-                    ) : null}
-
-                    <PageNotice problem={account.missing} onDismiss={account.dismissMissing} />
+                    {lacks === "All" ? banner : null}
 
                     {/* It stays, since it is what asks for what is missing and shows it then. */}
                     <div
@@ -694,26 +707,38 @@ export function SignedIn(props: {
                               session={session}
                               revision={seats.revision}
                               catalog={atHome.catalog}
-                              watchlist={watchlist.state}
                               servers={servers}
                               of={ofServers}
                               isShown={view.kind === "Home" && stage.kind === "None"}
                               isLive={props.freshness === "Live"}
                               onLook={homeLook}
+                              onRooms={account.keepRooms}
+                              onBegunElsewhere={account.keepBegunElsewhere}
                               onOpenRoom={pageActions.onOpenRoom}
                               onRemoveRoom={pageActions.onRemoveRoom}
                               onSelect={homeCards.onSelect}
-                              onSelectWatchlist={pageActions.onSelectWatchlist}
                               onPlay={homeCards.onPlay}
                               onWatchTogether={homeCards.onWatchTogether}
                               onOpenHub={pageActions.onOpenHub}
-                              onOpenWatchlist={pageActions.onOpenWatchlist}
                             />
                           </Browsing>
                         </ServerImages>
                       )}
                     </div>
-                    <Dock notices={notices}>
+                    <Dock
+                      notices={notices}
+                      above={
+                        <>
+                          {banner === null || lacks === "All" ? null : (
+                            <div className={dockedClass}>{banner}</div>
+                          )}
+                          <PageNotice
+                            problem={account.missing}
+                            onDismiss={account.dismissMissing}
+                          />
+                        </>
+                      }
+                    >
                       <MusicPlayer
                         music={music}
                         reachOf={watch.of}
