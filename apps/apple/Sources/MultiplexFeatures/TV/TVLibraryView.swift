@@ -187,13 +187,14 @@ struct TVGridPage<Controls: View, Trailing: View, Content: View>: View {
             switch notice {
             case nil: EmptyView()
             case let .message(text):
-                // Focusable so that focus stays on the page and Back still works from it.
+                // Focusable so that focus stays on the page and Back still works from it, also when the last tile is gone.
                 Text(text)
                     .font(theme.font(.caption))
                     .foregroundStyle(theme.palette.textSecondary.color)
                     .frame(maxWidth: TVFrame.copyWidth, alignment: .leading)
                     .focusable()
                     .focusEffectDisabled()
+                    .modifier(OffersFocus())
                     .padding(.leading, TVFrame.inset)
                     .offset(y: gridTop + theme.gap)
             case let .failure(failure): failure
