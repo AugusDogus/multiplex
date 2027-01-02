@@ -80,7 +80,7 @@ internal fun homeShelves(
     val resuming = home.continueWatching.distinctBy { it.ratingKey }.map { TvCardModel.Title(server, it, CardShape.Still) }
     return (
         listOf(
-            TvShelf("rooms", WATCH_TOGETHER, rooms, captioned = true),
+            TvShelf("rooms", WATCH_TOGETHER, rooms, captioned = true, inFront = true),
             TvShelf("continue", CONTINUE_WATCHING, resuming),
             TvShelf("on-now", ON_NOW, home.liveTv?.let { onNow(it, server, nowMs, awaiting) }.orEmpty(), captioned = true),
         ) + hubShelves(home.hubs, server)

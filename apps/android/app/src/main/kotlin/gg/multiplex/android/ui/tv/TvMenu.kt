@@ -58,8 +58,8 @@ internal const val NOW_PLAYING = "now-playing"
 internal fun libraryPage(source: LibrarySource.OnServer): TvPage = if (source.kind == MediaKind.LiveTv) TvPage.LiveTv(source.server) else TvPage.Library(source)
 
 /**
- * The menu under the profile: Search, Home, every pinned library by name, then Live TV when there
- * is any, All Libraries, Watchlist and Downloads. With nothing pinned it lists every library on [server], so
+ * The menu under the profile: Search, Home, Watchlist, every pinned library by name, then Live TV when
+ * there is any, All Libraries and Downloads. With nothing pinned it lists every library on [server], so
  * a library is always one press away. Without a server yet only the fixed ones are there.
  */
 internal fun menuItems(server: VerifiedServer?, shelves: List<ServerShelf>, pins: List<PinnedSource>): List<MenuItem> {
@@ -67,10 +67,10 @@ internal fun menuItems(server: VerifiedServer?, shelves: List<ServerShelf>, pins
     val several = shelves.size > 1
     val listed = LibrarySource.pinned(all, pins).ifEmpty { all.filter { it.server.machineIdentifier == server?.machineIdentifier && it.kind != MediaKind.LiveTv } }
     val live = all.filter { it.kind == MediaKind.LiveTv }.let { tv -> tv.firstOrNull { it.server.machineIdentifier == server?.machineIdentifier } ?: tv.firstOrNull() }
-    return listOf(MenuItem(TvPage.Search, "Search"), MenuItem(TvPage.Home, "Home")) +
+    return listOf(MenuItem(TvPage.Search, "Search"), MenuItem(TvPage.Home, "Home"), MenuItem(TvPage.Watchlist, WATCHLIST)) +
         listed.map { MenuItem(libraryPage(it), it.title, it.place.takeIf { several }) } +
         listOfNotNull(live?.let { MenuItem(libraryPage(it), it.title) }) +
-        listOf(MenuItem(TvPage.AllLibraries, "All Libraries"), MenuItem(TvPage.Watchlist, WATCHLIST), MenuItem(TvPage.Downloads, "Downloads"))
+        listOf(MenuItem(TvPage.AllLibraries, "All Libraries"), MenuItem(TvPage.Downloads, "Downloads"))
 }
 
 internal fun libraryIcon(kind: MediaKind): ImageVector = when (kind) {

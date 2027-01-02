@@ -1,20 +1,30 @@
 package gg.multiplex.android.ui.tv
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -24,7 +34,11 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,8 +46,10 @@ import androidx.compose.ui.unit.Dp
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.isSaid
+import gg.multiplex.android.ui.primitives.Late
 import gg.multiplex.android.ui.primitives.rememberListAhead
 import gg.multiplex.android.ui.primitives.rememberSettled
+import gg.multiplex.android.ui.screens.roomsWaiting
 import gg.multiplex.android.ui.screens.watchlistMissing
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.media.MediaItem
@@ -137,12 +153,12 @@ internal fun TvShelfPage(
 ) {
     val list = key(focus, tabs?.selected) { rememberListAhead() }
     val fresh = remember(shelves) { shelves.orEmpty().filter { it.cards.isNotEmpty() } }
-    val cards = rememberSettled(fresh, list, key = { it.key }, stays = { it.fromServer })
+    val cards = rememberSettled(fresh, list, key = { it.key }, stays = { it.fromServer }, late = { if (it.inFront) Late.InFront else Late.Below })
     val waits = cards.isEmpty() && (isAway || isSaid(error))
     val content = when {
         shelves == null || waits -> waitingRows(waits)
         cards.isEmpty() -> MessageRows
-        else -> cards.map { it.row }
+        else -> focusRows(cards, focus.current?.row)
     }
     // On the tabs, the block keeps describing the shelf they lead down to.
     val shelf = cards.firstOrNull { it.key == focus.current?.row } ?: cards.firstOrNull()
@@ -172,6 +188,31 @@ internal fun TvShelfPage(
                 else -> TvColumn(cards.map { it.key }, state = list) { shelves(cards, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
             }
         }
+        val rooms = cards.firstOrNull()?.takeIf { it.inFront }
+        val row = focus.current?.row
+        var wereFound by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(rooms == null, row) { wereFound = rooms != null && (wereFound || row == rooms.key) }
+        if (rooms != null && row != null && row != rooms.key && !wereFound) {
+            Box(Modifier.fillMaxWidth().height(Tv.shelfTop).padding(end = Tv.safeX, bottom = Tv.half), Alignment.BottomEnd) { RoomsAbove(rooms.title, rooms.cards.size) }
+        }
+    }
+}
+
+/** Says that [count] rooms came above the shelf with focus. It never takes focus: up leads to them. */
+@Composable
+private fun RoomsAbove(title: String, count: Int) {
+    val palette = Multiplex.palette
+    Row(
+        Modifier.background(palette.surface2, Tv.panelShape).padding(horizontal = Tv.half + Tv.quarter, vertical = Tv.half).clearAndSetSemantics {
+            contentDescription = roomsWaiting(count)
+            liveRegion = LiveRegionMode.Polite
+        },
+        Arrangement.spacedBy(Tv.half),
+        Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.KeyboardArrowUp, null, Modifier.size(Tv.gap), tint = palette.textSecondary)
+        Icon(Icons.Default.Groups, null, Modifier.size(Tv.gap), tint = palette.textPrimary)
+        Text("$title  $count", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
     }
 }
 

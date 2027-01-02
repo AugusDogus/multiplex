@@ -1,19 +1,44 @@
 package gg.multiplex.android.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -28,9 +53,11 @@ import gg.multiplex.android.ui.AwayPage
 import gg.multiplex.android.ui.ItemSheet
 import gg.multiplex.android.ui.LocalNavigator
 import gg.multiplex.android.ui.LocalServer
+import gg.multiplex.android.ui.LocalTitleScroll
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
+import gg.multiplex.android.ui.primitives.Late
 import gg.multiplex.android.ui.primitives.LocalChromePadding
 import gg.multiplex.android.ui.primitives.LocalNoticeRoom
 import gg.multiplex.android.ui.primitives.MultiplexShelf
@@ -91,7 +118,8 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
     }
     val list = rememberListAhead()
     val fresh = remember(rooms.isNotEmpty(), home.continueWatching.isNotEmpty(), home.hubs) { homeRows(rooms.isNotEmpty(), home.continueWatching, home.hubs) }
-    val rows = rememberSettled(fresh, list, key = { it.key }, stays = { it.hub != null })
+    var asked by remember { mutableIntStateOf(0) }
+    val rows = rememberSettled(fresh, list, key = { it.key }, asked, stays = { it.hub != null }, late = { if (it.key == WATCH_TOGETHER) Late.NotYet else Late.Below })
     StayAtStart(list, rows.firstOrNull()?.key)
     TitleFollows(list)
     if (rows.isEmpty()) {
@@ -99,33 +127,73 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         Message("Nothing on ${home.server.name} yet. Movies and shows appear here once they are added.")
         return
     }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = list,
-        contentPadding = screenPadding(horizontal = 0.dp),
-        verticalArrangement = Arrangement.spacedBy(shelfGap),
-    ) {
-        items(rows, key = { it.key }) { row ->
-            when {
-                row.hub != null -> HubShelf(row.hub, viewModel)
-                row.key == CONTINUE_WATCHING -> ContinueWatchingShelf(home.continueWatching, viewModel)
-                else -> {
-                    // Whose faces are on the rooms.
-                    LaunchedEffect(Unit) { viewModel.loadFriends() }
-                    val friends by viewModel.friends.collectAsStateWithLifecycle()
-                    WatchTogetherShelf(
-                        rooms = rooms,
-                        active = together as? TogetherState.InRoom,
-                        media = roomMedia,
-                        request = roomRequest,
-                        you = home.session.user,
-                        friends = friends,
-                        onJoin = viewModel::joinRoom,
-                        onRemove = viewModel::removeRoom,
-                        onOpenActiveRoom = { nav.push(Page.Lobby) },
-                    )
+    Box(Modifier.semantics { isTraversalGroup = true }) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = list,
+            contentPadding = screenPadding(horizontal = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(shelfGap),
+        ) {
+            items(rows, key = { it.key }) { row ->
+                when {
+                    row.hub != null -> HubShelf(row.hub, viewModel)
+                    row.key == CONTINUE_WATCHING -> ContinueWatchingShelf(home.continueWatching, viewModel)
+                    else -> {
+                        // Whose faces are on the rooms.
+                        LaunchedEffect(Unit) { viewModel.loadFriends() }
+                        val friends by viewModel.friends.collectAsStateWithLifecycle()
+                        WatchTogetherShelf(
+                            rooms = rooms,
+                            active = together as? TogetherState.InRoom,
+                            media = roomMedia,
+                            request = roomRequest,
+                            you = home.session.user,
+                            friends = friends,
+                            onJoin = viewModel::joinRoom,
+                            onRemove = viewModel::removeRoom,
+                            onOpenActiveRoom = { nav.push(Page.Lobby) },
+                        )
+                    }
                 }
             }
+        }
+        if (rooms.isNotEmpty() && rows.none { it.key == WATCH_TOGETHER }) {
+            RoomsButton(rooms.size, Modifier.align(Alignment.TopEnd)) {
+                asked++
+                list.requestScrollToItem(0)
+            }
+        }
+    }
+}
+
+/** What a screen reader says of [count] open rooms that have no row yet. */
+internal fun roomsWaiting(count: Int): String = "$WATCH_TOGETHER, $count"
+
+private val RoomsHeight = 32.dp
+private val RoomsIcon = 20.dp
+
+/** Lies over the top of Home while the row of its [count] rooms cannot go in there without moving what is seen. It follows the bar above it. */
+@Composable
+private fun RoomsButton(count: Int, modifier: Modifier, onClick: () -> Unit) {
+    val spacing = Multiplex.spacing
+    val title = LocalTitleScroll.current
+    Surface(
+        onClick,
+        // What a finger reaches is larger than what is seen, by as much as the page is clear of the bar.
+        modifier.padding(top = LocalChromePadding.current.calculateTopPadding() - spacing.half, end = spacing.gutter).graphicsLayer { translationY = title.shift() }
+            .semantics { role = Role.Button; liveRegion = LiveRegionMode.Polite; traversalIndex = -1f },
+        shape = CircleShape,
+        color = Multiplex.palette.surface3,
+        contentColor = Multiplex.palette.textPrimary,
+        shadowElevation = spacing.half,
+    ) {
+        Row(
+            Modifier.heightIn(min = RoomsHeight).padding(horizontal = spacing.half + spacing.quarter).clearAndSetSemantics { contentDescription = roomsWaiting(count) },
+            Arrangement.spacedBy(spacing.half),
+            Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Groups, null, Modifier.size(RoomsIcon))
+            Text("$count", style = MaterialTheme.typography.labelLarge)
         }
     }
 }

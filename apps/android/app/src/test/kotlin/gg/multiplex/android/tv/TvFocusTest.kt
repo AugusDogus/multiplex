@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
+import gg.multiplex.android.ui.tv.CardShape
 import gg.multiplex.android.ui.tv.Direction
 import gg.multiplex.android.ui.tv.FocusRow
 import gg.multiplex.android.ui.tv.FocusSpot
@@ -35,6 +36,7 @@ import gg.multiplex.android.ui.tv.MenuItem
 import gg.multiplex.android.ui.tv.PanelEntry
 import gg.multiplex.android.ui.tv.ShelfTitle
 import gg.multiplex.android.ui.tv.Tv
+import gg.multiplex.android.ui.tv.TvCardModel
 import gg.multiplex.android.ui.tv.TvColumn
 import gg.multiplex.android.ui.tv.TvFocus
 import gg.multiplex.android.ui.tv.TvFocusScope
@@ -43,9 +45,12 @@ import gg.multiplex.android.ui.tv.TvMenu
 import gg.multiplex.android.ui.tv.TvPage
 import gg.multiplex.android.ui.tv.TvPanelList
 import gg.multiplex.android.ui.tv.TvRow
+import gg.multiplex.android.ui.tv.TvShelf
 import gg.multiplex.android.ui.tv.TvTheme
+import gg.multiplex.android.ui.tv.focusRows
 import gg.multiplex.android.ui.tv.focusSpot
 import gg.multiplex.core.auth.PlexUser
+import gg.multiplex.core.discovery.VerifiedServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -70,8 +75,8 @@ class TvFocusTest {
     private fun shelf(key: String, count: Int) = key to (0 until count).map { "$key$it" }
 
     @Composable
-    private fun Page(focus: TvFocus, shelves: List<Pair<String, List<String>>>, active: Boolean = true, onEdge: (Direction) -> Unit = {}) {
-        TvFocusScope(focus, shelves.map { FocusRow(it.first, it.second, start = true) }, active, Modifier.fillMaxSize(), onEdge) {
+    private fun Page(focus: TvFocus, shelves: List<Pair<String, List<String>>>, active: Boolean = true, rows: List<FocusRow> = shelves.map { FocusRow(it.first, it.second, start = true) }, onEdge: (Direction) -> Unit = {}) {
+        TvFocusScope(focus, rows, active, Modifier.fillMaxSize(), onEdge) {
             TvColumn(shelves.map { it.first }) {
                 shelves.forEach { (row, items) ->
                     item(key = row) {
@@ -186,6 +191,24 @@ class TvFocusTest {
         node("b1").assertIsFocused()
         press(Direction.Up, Direction.Up)
         node("rooms0").assertIsFocused()
+    }
+
+    @Test
+    fun `rooms that come in front take no focus and move nothing, even before the first press`() {
+        val focus = TvFocus()
+        var shelves by mutableStateOf(listOf(shelf("a", 5), shelf("b", 5)))
+        fun cards() = shelves.map { (key, items) -> TvShelf(key, key, items.map { TvCardModel.More(VerifiedServer("Den", "den", "http://den", "t", local = true, relay = false), it, it, CardShape.Still) }, inFront = key == "rooms") }
+        compose.setContent { TvTheme { Page(focus, shelves, rows = focusRows(cards(), focus.current?.row).zip(shelves) { row, (_, items) -> row.copy(items = items) }) } }
+        node("a0").assertIsFocused()
+        val rest = node("a0").getUnclippedBoundsInRoot()
+        shelves = listOf(shelf("rooms", 2)) + shelves
+        compose.waitForIdle()
+        assertOneFocus()
+        node("a0").assertIsFocused()
+        assertEquals(rest, node("a0").getUnclippedBoundsInRoot())
+        press(Direction.Up)
+        node("rooms0").assertIsFocused()
+        assertTrue("a page that opens with them starts there", focusRows(cards(), on = null).first().start)
     }
 
     @Test
