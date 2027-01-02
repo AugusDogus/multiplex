@@ -127,6 +127,78 @@ struct TVPanelRow: View {
     }
 }
 
+/// Words to type: the row shows them, and a press opens the system's keyboard. The system's own field is glass,
+/// which blurs its words on a panel once it has focus, and in an alert it draws them white on white.
+struct TVTextRow: View {
+    let prompt: String
+    @Binding var text: String
+    var isSecure = false
+    @State private var isTyping = false
+    @Environment(\.multiplexTheme) private var theme
+
+    var body: some View {
+        Button { isTyping = true } label: {
+            HStack(spacing: theme.gap / 2) {
+                Text(text.isEmpty ? prompt : isSecure ? String(repeating: "•", count: text.count) : text)
+                    .font(theme.font(.caption).weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "keyboard")
+            }
+        }
+        .buttonStyle(TVRowStyle())
+        .background(theme.palette.textPrimary.color.opacity(0.14), in: RoundedRectangle(cornerRadius: theme.sheetRadius))
+        .background { if isTyping { TVKeyboard(prompt: prompt, text: $text, isSecure: isSecure, isOpen: $isTyping) } }
+        .accessibilityLabel(prompt)
+        .accessibilityValue(isSecure ? "\(text.count) digits" : text)
+    }
+}
+
+/// The system's keyboard over the whole screen, for as long as this is there. Only a text field can open it, and that
+/// one is never seen.
+private struct TVKeyboard: UIViewRepresentable {
+    let prompt: String
+    @Binding var text: String
+    let isSecure: Bool
+    @Binding var isOpen: Bool
+
+    final class Field: UITextField {
+        /// Focus is for the row in front of it.
+        override var canBecomeFocused: Bool { false }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { becomeFirstResponder() }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        let keyboard: TVKeyboard
+        init(_ keyboard: TVKeyboard) { self.keyboard = keyboard }
+
+        func textFieldDidEndEditing(_ field: UITextField) {
+            keyboard.text = field.text ?? ""
+            keyboard.isOpen = false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> Field {
+        let field = Field()
+        field.delegate = context.coordinator
+        field.alpha = 0
+        field.isAccessibilityElement = false
+        field.placeholder = prompt
+        field.isSecureTextEntry = isSecure
+        field.keyboardType = isSecure ? .numberPad : .default
+        field.text = text
+        return field
+    }
+
+    func updateUIView(_ field: Field, context: Context) {}
+}
+
 /// The panel for whatever the router asks for.
 struct TVSheetPanel: View {
     let sheet: AppSheet
@@ -208,26 +280,30 @@ private struct TVPlaylistPanel: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        TVPanel(title: "Add to Playlist", detail: item.detailTitle) {
-            TVPanelRow(title: "New Playlist", symbol: "plus") {
-                name = item.detailTitle
-                isNaming = true
+        if isNaming {
+            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            TVPanel(title: "New Playlist", detail: "\"\(item.title)\" will be its first item.") {
+                TVTextRow(prompt: "Playlist name", text: $name)
+                TVPanelRow(title: "Create", symbol: "plus") { save { await app.createPlaylist(titled: title, with: item) } }
+                    .disabled(title.isEmpty)
+                    .opacity(title.isEmpty ? MultiplexTokens.Primitive.sheetScrimOpacity : 1)
+                TVPanelRow(title: "Cancel", symbol: "xmark") { isNaming = false }
             }
-            if let kind = PlexPlaylist.kind(for: item) {
-                ForEach(app.playlists(of: kind).filter { !$0.smart }) { playlist in
-                    TVPanelRow(title: playlist.title, detail: playlist.leafCount.map(MediaFormat.itemCount), symbol: "list.bullet") {
-                        save { await app.add(item, to: playlist) }
+            .onExitCommand { isNaming = false }
+        } else {
+            TVPanel(title: "Add to Playlist", detail: item.detailTitle) {
+                TVPanelRow(title: "New Playlist", symbol: "plus") {
+                    name = item.detailTitle
+                    isNaming = true
+                }
+                if let kind = PlexPlaylist.kind(for: item) {
+                    ForEach(app.playlists(of: kind).filter { !$0.smart }) { playlist in
+                        TVPanelRow(title: playlist.title, detail: playlist.leafCount.map(MediaFormat.itemCount), symbol: "list.bullet") {
+                            save { await app.add(item, to: playlist) }
+                        }
                     }
                 }
             }
-        }
-        .alert("New Playlist", isPresented: $isNaming) {
-            TextField("Playlist name", text: $name)
-            Button("Create") { save { await app.createPlaylist(titled: name, with: item) } }
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("\"\(item.title)\" will be its first item.")
         }
     }
 
