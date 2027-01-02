@@ -325,6 +325,8 @@ export function auth(fixture: EmulateFixture = "default", films?: Films, hasGues
     const homeId = homes.get(id);
     return homeId !== undefined && id === guestId(homeId);
   };
+  /** Whether it is an account of its own, and no profile that somebody else manages. */
+  const isOwner = (id: number) => (homes.get(id) ?? id) === id;
   function settingsFor(id: number): StoredSetting[] {
     let existing = userSettings.get(id);
     if (!existing) {
@@ -514,5 +516,5 @@ export function auth(fixture: EmulateFixture = "default", films?: Films, hasGues
     }
     return Response.json(found);
   }
-  return { pin, tokens, account, isGuest };
+  return { pin, tokens, account, isGuest, isOwner };
 }

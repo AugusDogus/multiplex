@@ -1,3 +1,4 @@
+import type { Activity } from "./activity";
 import { artworkPng, logoPng } from "./artwork";
 import {
   artworkOf,
@@ -301,7 +302,14 @@ function providers() {
   };
 }
 
-export function library(fixture: EmulateFixture = "default", films?: Films) {
+export function library(
+  fixture: EmulateFixture = "default",
+  films?: Films,
+  /** Hears who plays what. */
+  activity?: Activity,
+  /** What the server itself calls the account with this number. */
+  accountOf: (userId: number) => number = (userId) => userId,
+) {
   const tuners = new Map<string, Tuner>();
   const history = playbackHistory(fixture, films);
   const items: (ReturnType<typeof catalogFor> | Films["entries"])[number][] = [
@@ -544,7 +552,9 @@ export function library(fixture: EmulateFixture = "default", films?: Films) {
         })),
       );
     if (req.method === "GET" || req.method === "POST") {
-      const result = history.update(req, url);
+      const account = accountOf(userId);
+      const result = history.update(req, url, (key) => activity?.watched(key, account));
+      if (result?.ok && path === "/:/timeline") activity?.reported(req, url, account);
       if (result) return result;
     }
     if (req.method !== "GET" && req.method !== "HEAD") return;
