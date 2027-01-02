@@ -1,11 +1,7 @@
 package gg.multiplex.android.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +13,11 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
@@ -32,12 +30,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -61,6 +63,7 @@ import gg.multiplex.android.ServerShelf
 import gg.multiplex.android.TogetherState
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.LocalChromePadding
+import gg.multiplex.android.ui.primitives.LocalNoticeRoom
 import gg.multiplex.android.ui.primitives.MultiplexLogo
 import gg.multiplex.android.ui.primitives.PullToRefresh
 import gg.multiplex.android.ui.screens.AddToPlaylistSheet
@@ -173,7 +176,6 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
     LaunchedEffect(reach.reaching == null) { if (reach.reaching == null) choosing = false }
     val copies = downloadedItems(home, viewModel)
     val openDownloads = nav::openDownloads.takeIf { copies.isNotEmpty() && (page != null || nav.destination != Destination.Downloads) }
-    val notice = @Composable { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }
 
     CompositionLocalProvider(LocalNavigator provides nav, LocalAwayPage provides { ReachMessage(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) }) { PageReachScope(reach) {
         Box(Modifier.fillMaxSize()) {
@@ -182,9 +184,8 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
                 viewModel,
                 top = {
                     TopBar { BarContent(viewModel, home, nav, library, liveTv, liveTvs.size, shelves) }
-                    // The page begins under both, so the notice covers nothing until it is scrolled.
-                    notice()
                 },
+                notice = { ReachNotice(viewModel, onChoose = { choosing = true }, onDownloads = openDownloads) },
                 above = { edge ->
                     MiniPlayerSlot(viewModel, onOpenMusic = { nav.musicOpen = true }, onOpenVideo = { nav.playerOpen = true }.takeUnless { nav.playerOpen }, modifier = edge)
                 },
@@ -195,7 +196,7 @@ internal fun Shell(viewModel: AppViewModel, home: Home, waiting: Navigator) {
                     is Page.Category -> ServerScope(viewModel, shown.source.server) { CategoryPage(shown, viewModel) }
                     is Page.Person -> ServerScope(viewModel, shown.server) { PersonPage(shown, viewModel) }
                     Page.Lobby -> LobbyPage(viewModel, home)
-                    Page.Search -> SearchScreen(viewModel, home, notice)
+                    Page.Search -> SearchScreen(viewModel, home)
                     Page.Watchlist -> WatchlistScreen(home, viewModel)
                     null -> when (destination) {
                         Destination.Home -> PullToRefresh(LocalChromePadding.current.calculateTopPadding(), viewModel::refreshHome) { HomeScreen(home, viewModel) }
@@ -291,12 +292,12 @@ private fun HomeTitle(server: String?) {
 
 /**
  * The bars around the page that is open: [top] under the status bar, [above] the navigation bar of
- * phones, and a rail on wide screens.
+ * phones, and a rail on wide screens. A [notice] lies over the page, above all that is at the bottom.
  */
 @Composable
-private fun Frame(nav: Navigator, viewModel: AppViewModel, top: @Composable () -> Unit, above: @Composable (Modifier) -> Unit = {}, screen: @Composable (Page?, Destination) -> Unit) {
+private fun Frame(nav: Navigator, viewModel: AppViewModel, top: @Composable () -> Unit, above: @Composable (Modifier) -> Unit = {}, notice: @Composable () -> Unit = {}, screen: @Composable (Page?, Destination) -> Unit) {
     val bottomChrome = LocalBottomChrome.current
-    DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0 } }
+    DisposableEffect(bottomChrome) { onDispose { bottomChrome.shellPx = 0; bottomChrome.noticePx = 0 } }
     var topChromePx by remember { mutableIntStateOf(0) }
     val haze = rememberHazeState()
     val title = remember { TitleScroll() }
@@ -310,7 +311,9 @@ private fun Frame(nav: Navigator, viewModel: AppViewModel, top: @Composable () -
     LaunchedEffect(page?.key, nav.destination) { title.show() }
     // Measured floating chrome, so scrolling content clears it exactly on every device and font scale.
     val chrome = with(density) { PaddingValues(top = topChromePx.toDp() + spacing.half, bottom = bottomChrome.shellPx.toDp()) }
-    CompositionLocalProvider(LocalTitleScroll provides title) {
+    // The most a notice took of the page that is open. That stays once the notice goes, so the end of a list does not move then either.
+    var noticeRoomPx by remember(page?.key, nav.destination) { mutableIntStateOf(bottomChrome.noticePx) }
+    CompositionLocalProvider(LocalTitleScroll provides title, LocalNoticeRoom provides with(density) { noticeRoomPx.toDp() }) {
         Row(Modifier.fillMaxSize()) {
             if (!compact) Rail(nav, places)
             Box(Modifier.weight(1f).fillMaxSize()) {
@@ -338,29 +341,74 @@ private fun Frame(nav: Navigator, viewModel: AppViewModel, top: @Composable () -
                     above(if (compact) Modifier.padding(start = FloatingNavBarMargin, end = FloatingNavBarMargin, bottom = FloatingNavBarGap) else Modifier.navigationBarsPadding().padding(spacing.half))
                     if (compact) FloatingNavBar(haze, places, nav.place, onSelect = nav::select)
                 }
+                val system = WindowInsets.ime.union(WindowInsets.navigationBars).asPaddingValues().calculateBottomPadding()
+                Box(
+                    Modifier.align(Alignment.BottomCenter).padding(top = chrome.calculateTopPadding(), bottom = maxOf(system, chrome.calculateBottomPadding())).onSizeChanged {
+                        bottomChrome.noticePx = it.height
+                        noticeRoomPx = maxOf(noticeRoomPx, it.height)
+                    },
+                ) { notice() }
             }
         }
     }
 }
 
-/** What is on screen, as its own key: [Page.key], or the destination. */
+/** How far a page comes in from the side it is on. */
+private val PageStep = 24.dp
+
+/** A page, or a destination without one, [depth] pages deep. */
+private class Place(val page: Page?, val destination: Destination, val depth: Int) {
+    val name: String get() = page?.key ?: destination.name
+    val kind: Any get() = if (page == null) destination else page::class
+}
+
+/** The place that is on screen. */
+private class OnScreen(var place: Place)
+
+/** What the bars cover of each kind of place, in each window and size of text, as long as the app runs. */
+private val barsOver = mutableStateMapOf<List<Any>, PaddingValues>()
+
+/**
+ * What is on screen, as its own key: [Page.key], or the destination. The page before is gone in the same
+ * frame, as the top bar's words are. A page that was opened comes in a short way from the right, and the
+ * one under it from the left; the destinations lie side by side and simply change.
+ *
+ * The bars are not equally tall. The first time a kind of page is opened the one before stays for the two
+ * frames in which its bar is measured, so that it begins in its place.
+ */
 @Composable
 private fun CurrentScreen(nav: Navigator, screen: @Composable (Page?, Destination) -> Unit) {
     val saved = rememberSaveableStateHolder()
-    val fade = Multiplex.fadeSpec()
-    AnimatedContent(
-        targetState = nav.page to nav.destination,
-        contentKey = { (page, destination) -> page?.key ?: destination.name },
-        transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
-        label = "screen",
-    ) { (page, destination) ->
-        // The bars are not equally tall. A screen on its way out keeps its place under the one it had.
-        val chrome = LocalChromePadding.current
-        val isOpen = transition.targetState == EnterExitState.Visible
-        var own by remember { mutableStateOf(chrome) }
-        SideEffect { if (isOpen) own = chrome }
-        CompositionLocalProvider(LocalChromePadding provides if (isOpen) chrome else own) {
-            saved.SaveableStateProvider(page?.key ?: destination.name) { screen(page, destination) }
+    val move = Multiplex.fadeSpec()
+    val step = with(LocalDensity.current) { PageStep.toPx() }
+    val window = listOf(Multiplex.viewport, LocalDensity.current)
+    val chrome = LocalChromePadding.current
+    val measured by rememberUpdatedState(chrome)
+    val asked = Place(nav.page, nav.destination, nav.pages.size)
+    val before = remember { OnScreen(asked) }
+    val isKnown = before.place.name == asked.name || window + asked.kind in barsOver
+    LaunchedEffect(asked.name, isKnown) {
+        if (isKnown) return@LaunchedEffect
+        repeat(2) { withFrameNanos {} }
+        barsOver[window + asked.kind] = measured
+    }
+    val place = if (isKnown) asked else before.place
+    val side = remember(place.name) { if (place.destination == before.place.destination) (place.depth - before.place.depth).coerceIn(-1, 1) else 0 }
+    SideEffect { before.place = place }
+    key(place.name) {
+        val away = remember { Animatable(side.toFloat()) }
+        LaunchedEffect(Unit) { away.animateTo(0f, move) }
+        var isMeasured by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            isMeasured = true
+        }
+        val bars = window + place.kind
+        SideEffect { if (isMeasured && isKnown) barsOver[bars] = chrome }
+        CompositionLocalProvider(LocalChromePadding provides if (isMeasured && isKnown) chrome else barsOver[bars] ?: chrome) {
+            Box(Modifier.fillMaxSize().graphicsLayer { translationX = away.value * step }) {
+                saved.SaveableStateProvider(place.name) { screen(place.page, place.destination) }
+            }
         }
     }
 }

@@ -44,6 +44,10 @@ internal sealed interface TvPage {
         override val key = "libraries"
     }
 
+    data object Watchlist : TvPage {
+        override val key = "watchlist"
+    }
+
     data object Downloads : TvPage {
         override val key = "downloads"
     }

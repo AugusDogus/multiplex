@@ -7,6 +7,20 @@ import gg.multiplex.android.ui.screens.MARK_UNWATCHED
 import gg.multiplex.android.ui.screens.MARK_WATCHED
 import gg.multiplex.android.ui.screens.REMOVE_FROM_CONTINUE_WATCHING
 import gg.multiplex.android.ui.screens.WatchlistToggle
+import gg.multiplex.core.media.ItemsPage
+import gg.multiplex.core.media.KeptAnswers
+import gg.multiplex.core.media.LibraryCategory
+import gg.multiplex.core.media.Page
+import gg.multiplex.core.reach.Servers
+import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import gg.multiplex.android.ui.screens.canRemoveFromContinueWatching
 import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.deletePlaylistLabel
@@ -23,16 +37,13 @@ import gg.multiplex.core.discover.WatchlistClient
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.Hub
-import gg.multiplex.core.media.ItemsPage
 import gg.multiplex.core.media.Library
-import gg.multiplex.core.media.LibraryCategory
 import gg.multiplex.core.media.LibraryClient
 import gg.multiplex.core.media.LibraryQuery
 import gg.multiplex.core.media.LibrarySort
 import gg.multiplex.core.media.MediaCollection
 import gg.multiplex.core.media.MediaItem
 import gg.multiplex.core.media.MediaKind
-import gg.multiplex.core.media.Page
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.core.media.PlaylistType
 import gg.multiplex.core.media.Section
@@ -46,6 +57,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -512,6 +525,78 @@ class CurationUiTest {
         runCurrent()
         assertTrue(paged.state.value.done)
         assertEquals(70, paged.state.value.items.size)
+    }
+
+    @Test
+    fun `a new sort keeps the titles on screen until its own are here, and an old one is there at once`() = runTest {
+        MockWebServer().use { server ->
+            val sorted = CompletableFuture<Unit>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.url.encodedPath.endsWith("/firstCharacter")) return MockResponse.Builder().body("""{"MediaContainer":{"Directory":[{"title":"A","size":1},{"title":"Z","size":1}]}}""").build()
+                    val turned = request.url.queryParameter("sort").orEmpty().endsWith("desc")
+                    if (turned) sorted.get(5, TimeUnit.SECONDS)
+                    val name = if (turned) "Zulu" else "Alien"
+                    return MockResponse.Builder().body("""{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"$name","key":"/library/metadata/$name","type":"movie","title":"$name"}]}}""").build()
+                }
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "t", local = true, relay = false)
+            withContext(Dispatchers.Default.limitedParallelism(1)) {
+                val loads = CoroutineScope(coroutineContext + Job())
+                val browser = LibraryBrowser(den, Section("1", "movie", "Movies"), LibraryClient(http), loads)
+                fun shown() = browser.items.value.state.value.run { items.map { it.title } to total }
+                suspend fun wait(title: String) = withTimeout(5_000) { while (shown().first != listOf(title)) delay(5) }
+                wait("Alien")
+                val first = browser.query.value
+                browser.browse(first.copy(sort = first.sort.copy(descending = true)))
+                browser.loadLetters(backwards = true)
+                delay(200)
+                assertEquals("the old titles and their count stay", listOf("Alien") to 1, shown())
+                assertEquals("no letters of other titles", 0, browser.letters.value.starts.size)
+                sorted.complete(Unit)
+                wait("Zulu")
+                withTimeout(5_000) { while (browser.letters.value.starts.size != 2) delay(5) }
+                browser.browse(first)
+                assertEquals("at once", listOf("Alien") to 1, shown())
+                browser.open(LibraryCategory("/library/sections/1/all?genre=7", "Action"))
+                assertEquals("a category never opens on what is not in it", emptyList<String>(), shown().first)
+                loads.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `a season opened before shows its episodes and what to play in one go, from this device`() = runBlocking {
+        val folder = Files.createTempDirectory("answers").toFile()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val row = if (request.url.encodedPath.endsWith("/children")) """{"ratingKey":"3","key":"/library/metadata/3","type":"episode","title":"Freedom Day","Media":[{"container":"mkv","Part":[{"key":"/p/3","container":"mkv"}]}]}""" else """{"ratingKey":"2","key":"/library/metadata/2/children","type":"season","title":"Season 1","summary":"One."}"""
+                    return MockResponse.Builder().body("""{"MediaContainer":{"Metadata":[$row]}}""").build()
+                }
+            }
+            server.start()
+            val den = VerifiedServer("Den", "den", server.url("/").toString().trimEnd('/'), "secret-1", local = true, relay = false)
+            val season = MediaItem("2", "/library/metadata/2", "season", "Season 1")
+            val loads = CoroutineScope(Dispatchers.Default)
+            val client = LibraryClient(http, Servers().apply { open("anna", listOf(den)) }, KeptAnswers(folder, loads))
+            Catalog(client, loads).load(den, season)
+            withTimeout(5_000) { while (folder.walk().count { it.isFile && it.extension != "tmp" } < 2) delay(5) }
+
+            // The next start, whose server takes its time.
+            val catalog = Catalog(client, loads)
+            val seen = mutableListOf<ItemDetails>()
+            val watching = launch(Dispatchers.Unconfined) { catalog.details(den, season).collect { seen += it } }
+            catalog.load(den, season)
+            watching.cancel()
+            loads.cancel()
+            assertEquals("nothing comes piece by piece", listOf(null, listOf("Freedom Day")), seen.take(2).map { page -> page.children?.map { it.title } })
+            assertEquals("One.", seen[1].item.summary)
+            assertEquals("Freedom Day", (seen[1].target as? PlayState.Ready)?.item?.title)
+        }
+        folder.deleteRecursively()
+        Unit
     }
 
     @Test

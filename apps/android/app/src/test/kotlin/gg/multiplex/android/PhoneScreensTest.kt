@@ -22,11 +22,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -49,6 +52,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import gg.multiplex.android.playback.NowPlaying
 import gg.multiplex.android.playback.PlaybackStatus
 import gg.multiplex.android.ui.PageReach
@@ -73,6 +77,7 @@ import gg.multiplex.android.ui.screens.LibraryTabs
 import gg.multiplex.android.ui.screens.Message
 import gg.multiplex.android.ui.screens.NoDownloads
 import gg.multiplex.android.ui.screens.PersonRow
+import gg.multiplex.android.ui.screens.PlayButton
 import gg.multiplex.android.ui.screens.PosterGrid
 import gg.multiplex.android.ui.screens.RecentSearches
 import gg.multiplex.android.ui.screens.RoomPanel
@@ -81,6 +86,7 @@ import gg.multiplex.android.ui.screens.SignOutQuestion
 import gg.multiplex.android.ui.screens.SongControls
 import gg.multiplex.android.ui.screens.SongPlayer
 import gg.multiplex.android.ui.screens.hubShelves
+import gg.multiplex.android.ui.screens.keyed
 import gg.multiplex.android.ui.screens.rememberGuide
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.core.auth.PlexUser
@@ -286,9 +292,31 @@ class PhoneScreensTest {
     }
 
     @Test
+    fun `Play can be pressed before it is known what it starts, and then plays by itself`() {
+        var target by mutableStateOf<PlayState>(PlayState.Loading)
+        val played = mutableListOf<String>()
+        compose.setContent { MultiplexTheme { PlayButton(target, Modifier) { played += it.title } } }
+        compose.onNodeWithText("Play").assertIsEnabled()
+        compose.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertCountEquals(0)
+        val width = compose.onNodeWithText("Play").getUnclippedBoundsInRoot().width
+        compose.onNodeWithText("Play").performClick()
+        compose.onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)).assertCountEquals(1)
+        assertEquals("the same size with its spinner", width, compose.onNodeWithText("Play").getUnclippedBoundsInRoot().width)
+        assertEquals(emptyList<String>(), played)
+        target = PlayState.Ready(movie("1", "Heat"))
+        compose.waitForIdle()
+        assertEquals(listOf("Heat"), played)
+        target = PlayState.Ready(movie("1", "Heat").copy(year = 1995))
+        compose.waitForIdle()
+        assertEquals("once", listOf("Heat"), played)
+        compose.onNodeWithText("Play").performClick()
+        assertEquals(2, played.size)
+    }
+
+    @Test
     fun `two hubs with one identifier are both shown`() {
         val hubs = listOf("Top Rated", "More Top Rated").map { Hub("movie.toprated", it, items = listOf(movie("1", "Heat"))) }
-        compose.setContent { MultiplexTheme { LazyColumn { hubShelves(hubs) { Text(it.title) } } } }
+        compose.setContent { MultiplexTheme { LazyColumn { hubShelves(keyed(hubs)) { Text(it.title) } } } }
         hubs.forEach { compose.onNodeWithText(it.title).assertExists() }
     }
 

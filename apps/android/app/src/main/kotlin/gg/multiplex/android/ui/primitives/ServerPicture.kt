@@ -15,15 +15,25 @@ import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.compose.preferEndFirstIntrinsicSize
+import coil3.decode.DataSource
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
-import coil3.request.crossfade
+import coil3.request.transitionFactory
+import coil3.transition.CrossfadeTransition
+import coil3.transition.Transition
 import gg.multiplex.android.Pictures
 import gg.multiplex.core.media.PictureAddress
 import gg.multiplex.tokens.MultiplexTokens
 
 /** Goes up when a server answers again: what it could not send then is worth asking for once more. */
 val LocalReturns = compositionLocalOf { 0 }
+
+/** A picture that had to be fetched fades in. One from this device is simply there. */
+private val FadeFromNetwork = Transition.Factory { target, result ->
+    val isFetched = (result as? SuccessResult)?.dataSource == DataSource.NETWORK
+    (if (isFetched) CrossfadeTransition.Factory(MultiplexTokens.Motion.LiftMs) else Transition.Factory.NONE).create(target, result)
+}
 
 /**
  * The picture at [url]. While it is on its way, and when it does not come, the same one in another size
@@ -51,7 +61,7 @@ fun ServerPicture(
     val context = LocalPlatformContext.current
     val request = remember(url, attempt, context) {
         // What stands in meanwhile can have another shape, which must not decide how the picture is cropped.
-        ImageRequest.Builder(context).data(url).placeholderMemoryCacheKey(Pictures.meanwhile(url)).allowHardware(true).crossfade(MultiplexTokens.Motion.LiftMs).preferEndFirstIntrinsicSize(true).build()
+        ImageRequest.Builder(context).data(url).placeholderMemoryCacheKey(Pictures.meanwhile(url)).allowHardware(true).transitionFactory(FadeFromNetwork).preferEndFirstIntrinsicSize(true).build()
     }
     key(wanted, attempt) {
         AsyncImage(

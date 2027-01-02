@@ -41,6 +41,7 @@ import gg.multiplex.android.ui.screens.canWatchTogether
 import gg.multiplex.android.ui.screens.episodeNumber
 import gg.multiplex.android.ui.screens.hasWatchedCheck
 import gg.multiplex.android.ui.screens.itemMenu
+import gg.multiplex.android.ui.screens.rememberPlayPress
 import gg.multiplex.android.ui.screens.timeLeft
 import gg.multiplex.android.ui.theme.Multiplex
 import gg.multiplex.core.discovery.VerifiedServer
@@ -104,6 +105,7 @@ internal fun TvActions(
     val scope = rememberCoroutineScope()
     var saving by remember(item.ratingKey) { mutableStateOf(false) }
     val ready = (target as? PlayState.Ready)?.item
+    val play = rememberPlayPress(target) { nav.play(server, it, details?.queueWith(it) ?: listOf(it)) }
     Row(modifier.fillMaxWidth().padding(start = Tv.inset, end = Tv.safeX), Arrangement.spacedBy(Tv.half), Alignment.CenterVertically) {
         actions.forEach { action ->
             val spot = FocusSpot(ACTIONS, action.name)
@@ -112,8 +114,8 @@ internal fun TvActions(
                     spot,
                     if (ready != null && timeLeft(ready) != null) "Resume" else action.label,
                     Icons.Default.PlayArrow,
-                    onClick = { ready?.let { nav.play(server, it, details?.queueWith(it) ?: listOf(it)) } },
-                    busy = target is PlayState.Loading,
+                    onClick = play::press,
+                    busy = play.isWaiting,
                     // On a show, which episode this starts.
                     trailing = ready?.takeIf { it.ratingKey != item.ratingKey }?.let(::episodeNumber),
                 )

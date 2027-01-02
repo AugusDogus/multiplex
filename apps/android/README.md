@@ -65,6 +65,18 @@ cd apps/android
 - `:app:testDebugUnitTest` covers how the player applies SyncPlay steps, the glass tier gate, token aspect mapping and formatting, room deep links, track label disambiguation, the navigation bar's places and selector geometry, the top bar that goes up with the page, signing in and out, Home's row order, item menus, the library switcher and pins, paged listings, player settings, lobby copy, watched-state updates across screens, and the download manager (MockWebServer).
 - The APK lands in `app/build/outputs/apk/debug/multiplex-debug.apk`.
 
+## A fast build for your own phone
+
+A debug build is slow: Compose runs unoptimized in it, and Android compiles none of it ahead of time. To see how the app really scrolls, install the release build, signed with this computer's debug key. It goes over a debug build and keeps its sign-in, settings and downloads, and a later debug build goes over it the same way. `adb devices` lists the serial.
+
+```sh
+./gradlew :app:assembleRelease -Pmultiplex.debugKey
+adb -s <serial> install -r app/build/outputs/apk/release/multiplex-release.apk
+adb -s <serial> shell cmd package compile -m speed -f gg.multiplex.android
+```
+
+The last line compiles what the app starts and scrolls with. Without it Android does that only on some night when the phone charges, and the app stutters until then. Without the property the release build stays unsigned. `app/src/main/baseline-prof.txt` lists the app's own code for Android to compile ahead of time; without it only the libraries' is.
+
 ## Run on the Android Emulator
 
 ```sh
@@ -75,13 +87,13 @@ cd apps/android
 ./gradlew :app:installDebug -Pmultiplex.emulatorOrigin=http://10.0.2.2:32401
 ```
 
-Plain HTTP to a media server is allowed only when an emulator origin is configured and the server does not set `httpsRequired`. Against live Plex, only HTTPS candidates are tried. Debug builds ship `app/src/debug/res/xml/network_security_config.xml`, which permits cleartext only to `10.0.2.2` and `127.0.0.1`; release builds allow no cleartext at all. Saved tokens are scoped per environment (`live` or the canonical emulator origin), so switching to the emulator never sends a live Plex token. Phones and tablets sign in on Plex's own page, over the app; televisions, and any device against the emulator, show a code for `plex.tv/link`. Debug builds can skip the PIN flow with a token you already have (never commit it; the extra is dropped after use and never logged, and release builds compile this path out):
+Plain HTTP to a media server is allowed only when an emulator origin is configured and the server does not set `httpsRequired`. Against live Plex, only HTTPS candidates are tried. Debug builds ship `app/src/debug/res/xml/network_security_config.xml`, which permits cleartext only to `10.0.2.2` and `127.0.0.1`, as does a release build made with an emulator origin; other release builds allow no cleartext at all. Saved tokens are scoped per environment (`live` or the canonical emulator origin), so switching to the emulator never sends a live Plex token. Phones and tablets sign in on Plex's own page, over the app; televisions, and any device against the emulator, show a code for `plex.tv/link`. Debug builds can skip the PIN flow with a token you already have (never commit it; the extra is dropped after use and never logged, and release builds compile this path out):
 
 ```sh
 adb shell am start -n gg.multiplex.android/.MainActivity --es mpx_debug_token "$PLEX_TOKEN"
 ```
 
-After that, check Home (Watch Together, Continue Watching, Watchlist, then the server's rows), Library (the switcher and its five tabs), Search across servers, and You, which opens the account drawer over whatever is showing, with Settings behind it. Then an item page and its menu, Live TV tuning, Music background playback (notification controls and mini-player), and Watch Together (create a room from an item's menu, start it from its lobby, reopen it from its card on Home). Room links open the app directly:
+After that, check Home (Watch Together, Continue Watching, then the server's rows), Library (the switcher and its five tabs), Search across servers, and You, which opens the account drawer over whatever is showing, with Settings behind it. Then an item page and its menu, Live TV tuning, Music background playback (notification controls and mini-player), and Watch Together (create a room from an item's menu, start it from its lobby, reopen it from its card on Home). Room links open the app directly:
 
 ```sh
 adb shell am start -a android.intent.action.VIEW -d "multiplex://room/<id>"
@@ -100,7 +112,12 @@ The `https` App Link only opens without a chooser once `multiplex.gg/.well-known
 - **Downloads** live under `filesDir/downloads/<profile>/<server>/`. They have a place of their own on the navigation bar, with what is under way on top. If connection fails at launch, choose **Open Offline Downloads** to play this profile's files across servers. Progress syncs when the app reconnects. Copies from older builds without ownership metadata stay hidden.
 - **Fullscreen** hides system bars and holds phones in landscape. Tap for controls, double tap to skip 10 seconds, hold for 2x (never in a room), and swipe down or go back to keep it playing in the mini player. One settings menu has quality, speed, audio, subtitles and Auto Play, which is remembered. Leaving the app while a video plays moves it to picture-in-picture, and closing that window pauses it (only on this device in a room).
 - **Direct play decisions:** these come from `MediaCodecList` (`AndroidDecoderSupport`). Anything else is transcoded by PMS over HLS, and so is a video that fails to play as it is: once per item, converting only what failed.
-- **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client.
+- **Posters:** Coil 3 loads them with hardware bitmaps over the shared OkHttp client, and keeps up to 512 MB of them on the device. Lists and grids make one more screen ready past their edge, pictures and all.
+
+## What was here before
+
+- **Start:** `LastVisits` holds the first rows of each profile's last Home, and `KeptAnswers` all of it. `AppViewModel.openKept` reads the first rows off the main thread, and the others once they are on screen, and `MainActivity` keeps Android's launch screen until it can be drawn with its pictures. After a second without it there is a skeleton. Live TV is loaded after Home, never for it.
+- **New answers** go in where they move nothing that was seen (`ui/primitives/SettledRows.kt`): rows on screen keep their places, a late one goes in below them, and the server's order is taken on the next visit.
 
 ## When the server is away
 

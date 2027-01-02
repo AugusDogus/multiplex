@@ -235,10 +235,10 @@ class LibraryClient private constructor(private val http: PlexHttp, private val 
         pms(server, "Load hubs for library section $sectionKey", "/hubs/sections/${encode(sectionKey)}?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
             .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() } }
 
-    /** The server's Home rows (`GET /hubs`) under their Plex titles. Continue Watching has its own row, and empty hubs are dropped. */
+    /** The server's Home rows (`GET /hubs`) under their Plex titles. Continue Watching has its own row, playlists are in their libraries, and empty hubs are dropped. */
     suspend fun homeHubs(server: VerifiedServer, count: Int = SECTION_HUB_COUNT): PlexResult<List<Hub>> =
         pms(server, "Load Home on ${server.name}", "/hubs?count=${count.coerceAtLeast(1)}", HubsBody.serializer())
-            .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() && !it.isContinueWatching } }
+            .map { body -> body.hubs.filter { it.title.isNotBlank() && it.items.isNotEmpty() && !it.isContinueWatching && it.type != "playlist" } }
 
     /** One [page] of everything behind a hub's `key`. */
     suspend fun hubItems(server: VerifiedServer, key: String, page: Page): PlexResult<ItemsPage> {

@@ -32,16 +32,21 @@ import gg.multiplex.android.LibrarySource
 import gg.multiplex.android.LocalNetwork
 import gg.multiplex.android.Remote
 import gg.multiplex.android.ServerShelf
+import gg.multiplex.android.Watchlist
 import gg.multiplex.android.downloads.DownloadState
 import gg.multiplex.android.ui.primitives.BusySpinner
 import gg.multiplex.android.ui.primitives.Skeleton
 import gg.multiplex.android.ui.screens.LocalCopy
+import gg.multiplex.android.ui.screens.WATCHLIST
 import gg.multiplex.android.ui.screens.applied
 import gg.multiplex.android.ui.screens.downloadedItems
 import gg.multiplex.android.ui.screens.storedServer
 import gg.multiplex.android.ui.screens.unfinishedDownloads
+import gg.multiplex.android.ui.screens.watchlistShelf
 import gg.multiplex.android.ui.theme.Multiplex
+import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
+import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.offline.DownloadTicket
 
 private const val LIBRARIES_ACROSS = 4
@@ -133,6 +138,31 @@ private fun LibraryTile(spot: FocusSpot, source: LibrarySource.OnServer, pinned:
             Icon(libraryIcon(source.kind), null, Modifier.size(Tv.gap + Tv.quarter))
             Text(source.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (pinned) Icon(Icons.Default.PushPin, "Pinned", Modifier.size(Tv.gap - Tv.quarter), tint = LocalContentColor.current)
+        }
+    }
+}
+
+/** The Watchlist as cards. What this server has of a title only decides what its card opens. */
+internal fun watchlistCards(watchlist: List<WatchlistItem>, home: Home): List<TvCardModel> =
+    watchlist.map { TvCardModel.Listed(home.server, it, Watchlist.match(it, home.libraries)) }
+
+@Composable
+internal fun TvWatchlistPage(home: Home?, viewModel: AppViewModel, nav: TvNavigator, active: Boolean) {
+    val loaded by viewModel.watchlist.collectAsStateWithLifecycle()
+    val grid = remember(loaded, home?.libraries) { TvGridModel.of(home?.let { watchlistCards(watchlistShelf(loaded), it) }.orEmpty()) }
+    val focus = nav.focus(TvPage.Watchlist)
+    val isHere = home != null && (loaded is Remote.Loaded || loaded is Remote.Failed)
+    OnStage(grid, focus)
+    TvFocusScope(focus, grid.rows.ifEmpty { if (isHere) MessageRows else SkeletonRows }, active, Modifier.fillMaxSize(), onEdge = menuEdge(nav)) {
+        PageTitle(WATCHLIST, grid.lines.sumOf { it.cards.size }.takeIf { it > 0 }?.let(MediaFormat::itemCount))
+        Box(Modifier.fillMaxSize().padding(top = gridTop)) {
+            val failed = (loaded as? Remote.Failed)?.error
+            when {
+                !isHere -> GridSkeleton("Loading your Watchlist", Tv.safeX)
+                failed != null -> TvMessage(failed.message, viewModel::retryWatchlist)
+                grid.lines.isEmpty() -> TvMessage("Nothing on your Watchlist yet. Choose Watchlist on a movie or show to keep it here.", { nav.select(TvPage.Home) }, action = "Go to Home")
+                else -> TvGridColumn(grid.lines.map { it.key }) { gridLines(grid, { Tv.safeX }, onOpen = { nav.openCard(it, viewModel) }, onOptions = nav::openOptions) }
+            }
         }
     }
 }

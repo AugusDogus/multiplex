@@ -24,13 +24,16 @@ import gg.multiplex.core.net.errorOrNull
 import gg.multiplex.core.net.valueOrNull
 import gg.multiplex.core.reach.ServerLoss
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun <T> PlexResult<T>.toRemote(): Remote<T> = when (this) {
     is PlexResult.Ok -> Remote.Loaded(value)
@@ -81,6 +84,9 @@ class PagedItems(private val scope: CoroutineScope, private val kept: (suspend (
             val isOver = !page.hasMore || (all.size == items.size && page.missing.isEmpty())
             return copy(items = all, total = page.totalSize ?: all.size, done = isOver, missing = missing + page.missing, next = page.next, error = null)
         }
+
+        /** Whether there is anything to show by now, if only that it is empty or failed. */
+        val hasCome: Boolean get() = items.isNotEmpty() || done || error != null
 
         /** Which of [items] is at [place] in the listing, or the first after it. */
         fun indexAt(place: Int): Int = place - missing.count { it < place }
@@ -301,7 +307,12 @@ class LibraryBrowser(
     private val _query = MutableStateFlow(category?.let(::queryOf) ?: LibraryQuery(type = LibraryQuery.defaultType(section.type)))
     val query: StateFlow<LibraryQuery> = _query.asStateFlow()
 
-    private val _items = MutableStateFlow(listing(_query.value))
+    /** The listings opened so far, which are there at once when they are chosen again. */
+    private val listings = mutableMapOf(_query.value to listing(_query.value))
+    private var turning: Job? = null
+
+    /** The listing on screen. It stays until the one that [query] asks for has something to show. */
+    private val _items = MutableStateFlow(listings.getValue(_query.value))
     val items: StateFlow<PagedItems> = _items.asStateFlow()
 
     /** The alphabet of the listing on screen; empty when it is not in title order, or the server does not say. */
@@ -319,6 +330,8 @@ class LibraryBrowser(
         if (!LetterIndex.applies(forwards)) return
         scope.launch {
             val loaded = client.letters(server, section.key, forwards).valueOrNull() ?: client.kept().letters(server, section.key, forwards).valueOrNull()
+            // The titles before these are still on screen while a slow server is asked.
+            _items.first { query != _query.value || it === listings[query] }
             if (loaded != null && query == _query.value) _letters.value = loaded
         }
     }
@@ -373,6 +386,7 @@ class LibraryBrowser(
         again(_types, typesOf)
         again(_collections, collectionsOf)
         again(_categories, categoriesOf)
+        onlyShown()
         _items.value.refresh()
         loadLetters()
     }
@@ -407,23 +421,39 @@ class LibraryBrowser(
         }
     }
 
-    fun browse(query: LibraryQuery) {
+    fun browse(query: LibraryQuery) = browse(query, keepsShown = true)
+
+    /** Turns to [query]. Without [keepsShown] its skeleton shows until it is here, rather than the titles of another one. */
+    private fun browse(query: LibraryQuery, keepsShown: Boolean) {
         if (query == _query.value) return
-        _items.value.cancel()
         _query.value = query
-        _items.value = listing(query)
+        turning?.cancel()
+        val before = listings[query]
+        val next = before ?: listing(query).also { listings[query] = it }
+        before?.refresh()
+        // Not through a coroutine, which would leave what is here already to the next frame.
+        if (!keepsShown || next.state.value.hasCome) _items.value = next else turning = scope.launch {
+            next.state.first { it.hasCome }
+            _items.value = next
+        }
     }
 
     /** Opens the Library tab filtered to [category], keeping the section's own item type. */
     fun open(category: LibraryCategory) {
-        browse(queryOf(category))
+        browse(queryOf(category), keepsShown = false)
         open(LibraryTab.Library)
     }
 
     private fun queryOf(category: LibraryCategory): LibraryQuery = category.query.let { it.copy(type = it.type ?: LibraryQuery.defaultType(section.type)) }
 
+    /** Forgets the listings that are not on screen, whose titles may have changed since. */
+    private fun onlyShown() {
+        listings.values.removeAll { it !== _items.value && it !== listings[_query.value] }
+    }
+
     fun change(update: (MediaItem) -> MediaItem) {
-        _items.value.change(update)
+        onlyShown()
+        listings.values.forEach { it.change(update) }
         _hubs.update { hubs -> if (hubs is Remote.Loaded) Remote.Loaded(hubs.value.map { hub -> hub.copy(items = hub.items.map(update)) }) else hubs }
     }
 }
@@ -511,13 +541,19 @@ class Catalog(private val client: LibraryClient, private val scope: CoroutineSco
 
     /** Loads [item] in full from its server with everything its page shows. What is on screen stays until each part arrives. */
     suspend fun load(server: VerifiedServer, item: MediaItem) {
-        if (entry(server, item).value.children == null) read(client.kept(), server, item, isKept = true)
-        read(client, server, item, isKept = false)
+        val state = entry(server, item)
+        if (state.value.children == null) {
+            // All of it comes at once, so that nothing on the page moves twice.
+            val before = state.value
+            val kept = MutableStateFlow(before)
+            withContext(Dispatchers.Default) { read(client.kept(), server, item, kept, isKept = true) }
+            state.compareAndSet(before, kept.value)
+        }
+        read(client, server, item, state, isKept = false)
     }
 
     /** What was not kept says nothing: the server is asked next. */
-    private suspend fun read(client: LibraryClient, server: VerifiedServer, item: MediaItem, isKept: Boolean) {
-        val state = entry(server, item)
+    private suspend fun read(client: LibraryClient, server: VerifiedServer, item: MediaItem, state: MutableStateFlow<ItemDetails>, isKept: Boolean) {
         fun failed(error: PlexError) {
             if (!isKept) state.update { it.copy(error = error, target = if (it.target is PlayState.Loading) PlayState.Nothing else it.target) }
         }

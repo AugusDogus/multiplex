@@ -37,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -59,7 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import gg.multiplex.android.AppViewModel
 import gg.multiplex.android.ItemDetails
 import gg.multiplex.android.PlayState
@@ -94,6 +94,7 @@ import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.MediaReport
 import gg.multiplex.core.media.Playlist
 import gg.multiplex.tokens.MultiplexTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** The kind of library [item] lives in; collections and playlists belong to no one kind. */
@@ -425,16 +426,56 @@ private fun OtherActions(item: MediaItem, viewModel: AppViewModel) {
     if (item.type == Playlist.TYPE) DeletePlaylistButton(item, viewModel)
 }
 
+/** Play looks ready from the first frame. Pressed before it is known what it starts, it waits with a spinner inside and then plays. */
 @Composable
-private fun PlayButton(target: PlayState, modifier: Modifier, onPlay: (MediaItem) -> Unit) {
+internal fun PlayButton(target: PlayState, modifier: Modifier, onPlay: (MediaItem) -> Unit) {
     val ready = (target as? PlayState.Ready)?.item
-    val label = if (ready != null && timeLeft(ready) != null) "Resume" else "Play"
+    val press = rememberPlayPress(target, onPlay)
+    // It can still become Resume while the page comes in, from what is on this device, and not under the viewer's eyes.
+    var isIn by remember { mutableStateOf(false) }
+    var wasKnown by remember { mutableStateOf(false) }
+    if (ready != null && !isIn) wasKnown = true
+    LaunchedEffect(Unit) {
+        delay(MultiplexTokens.Motion.SheetMs.toLong())
+        isIn = true
+    }
+    val label = if (wasKnown && ready != null && timeLeft(ready) != null) "Resume" else "Play"
     val described = ready?.takeIf { it.type == "episode" }?.let { listOfNotNull(label, episodeNumber(it), it.title).joinToString(" ") }
-    Button(
-        onClick = { ready?.let(onPlay) },
-        enabled = ready != null,
-        modifier = modifier.heightIn(min = PlayHeight).semantics { described?.let { contentDescription = it } },
-    ) { ButtonLabel(label, Icons.Default.PlayArrow, busy = target is PlayState.Loading) }
+    Button(onClick = press::press, modifier = modifier.heightIn(min = PlayHeight).semantics { described?.let { contentDescription = it } }) {
+        ButtonLabel(label, Icons.Default.PlayArrow, busy = press.isWaiting)
+    }
+}
+
+/** A press on Play, which [isWaiting] until it is known what it starts. */
+@Stable
+internal class PlayPress {
+    var isWaiting by mutableStateOf(false)
+        private set
+    internal var target: PlayState = PlayState.Loading
+    internal var onPlay: (MediaItem) -> Unit = {}
+
+    fun press() {
+        isWaiting = true
+        settle()
+    }
+
+    internal fun settle() {
+        val now = target
+        if (!isWaiting || now is PlayState.Loading) return
+        isWaiting = false
+        if (now is PlayState.Ready) onPlay(now.item)
+    }
+}
+
+@Composable
+internal fun rememberPlayPress(target: PlayState, onPlay: (MediaItem) -> Unit): PlayPress {
+    val press = remember { PlayPress() }
+    SideEffect {
+        press.target = target
+        press.onPlay = onPlay
+    }
+    LaunchedEffect(target) { press.settle() }
+    return press
 }
 
 private val PlayHeight = 48.dp

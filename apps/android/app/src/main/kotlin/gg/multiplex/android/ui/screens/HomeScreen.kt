@@ -8,8 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,17 +32,16 @@ import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.TitleFollows
 import gg.multiplex.android.ui.isServerAway
 import gg.multiplex.android.ui.primitives.LocalChromePadding
+import gg.multiplex.android.ui.primitives.LocalNoticeRoom
 import gg.multiplex.android.ui.primitives.MultiplexShelf
-import gg.multiplex.android.ui.primitives.MultiplexTile
 import gg.multiplex.android.ui.primitives.StayAtStart
-import gg.multiplex.android.ui.primitives.posterWidth
+import gg.multiplex.android.ui.primitives.rememberListAhead
+import gg.multiplex.android.ui.primitives.rememberSettled
 import gg.multiplex.android.ui.primitives.shelfGap
 import gg.multiplex.android.ui.theme.Multiplex
-import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaFormat
 import gg.multiplex.core.media.MediaItem
-import gg.multiplex.tokens.MultiplexTokens
 import kotlinx.coroutines.delay
 
 /** How often Home looks for rooms friends opened or closed. */
@@ -52,12 +50,12 @@ private const val ROOM_REFRESH_MS = 10_000L
 const val CONTINUE_WATCHING = "Continue Watching"
 const val WATCHLIST = "Watchlist"
 
-/** Bottom content padding that clears the navigation bar, mini-player and system bar, so the last row always scrolls fully above them. */
+/** Bottom content padding that clears the navigation bar, mini-player, system bar and a notice over them, so the last row always scrolls fully above them. */
 @Composable
 internal fun bottomClearance(): Dp {
     val chrome = LocalChromePadding.current.calculateBottomPadding()
     val system = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    return maxOf(chrome, system) + Multiplex.spacing.gutter
+    return maxOf(chrome, system) + LocalNoticeRoom.current + Multiplex.spacing.gutter
 }
 
 /** The padding of every scrolling screen: clear of the top bar and of what floats at the bottom. */
@@ -65,16 +63,18 @@ internal fun bottomClearance(): Dp {
 internal fun screenPadding(horizontal: Dp = Multiplex.spacing.gutter): PaddingValues =
     PaddingValues(start = horizontal, end = horizontal, top = LocalChromePadding.current.calculateTopPadding(), bottom = bottomClearance())
 
-/** Home's row titles, top to bottom. A row with nothing in it is not there. */
-fun homeRows(hasRooms: Boolean, resuming: List<MediaItem>, watchlist: List<WatchlistItem>, hubs: List<Hub>): List<String> =
-    listOfNotNull(WATCH_TOGETHER.takeIf { hasRooms }, CONTINUE_WATCHING.takeIf { resuming.isNotEmpty() }, WATCHLIST.takeIf { watchlist.isNotEmpty() }) + hubs.map { it.title }
+/** One row of Home under its [title]: a [hub] of the server, or else one the app makes itself. */
+data class HomeRow(val key: String, val title: String, val hub: Hub? = null)
 
-/** Home, as on Web: open Watch Together rooms, Continue Watching, the Watchlist, then the server's own rows. */
+/** Home's rows, top to bottom. One with nothing in it is not there. */
+fun homeRows(hasRooms: Boolean, resuming: List<MediaItem>, hubs: List<Hub>): List<HomeRow> =
+    listOfNotNull(HomeRow(WATCH_TOGETHER, WATCH_TOGETHER).takeIf { hasRooms }, HomeRow(CONTINUE_WATCHING, CONTINUE_WATCHING).takeIf { resuming.isNotEmpty() }) +
+        keyed(hubs).map { (key, hub) -> HomeRow("hub:$key", hub.title, hub) }
+
+/** Home: open Watch Together rooms, Continue Watching, then the server's own rows. */
 @Composable
 internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
     val nav = LocalNavigator.current
-    val watchlistState by viewModel.watchlist.collectAsStateWithLifecycle()
-    val watchlist = watchlistShelf(watchlistState)
     val together by viewModel.together.collectAsStateWithLifecycle()
     val rooms = homeRooms(together)
     val roomRequest by viewModel.roomRequest.collectAsStateWithLifecycle()
@@ -89,10 +89,10 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
             }
         }
     }
-    val rows = homeRows(rooms.isNotEmpty(), home.continueWatching, watchlist, home.hubs)
-    val list = rememberLazyListState()
-    // A room or the Watchlist can arrive later, above everything else.
-    StayAtStart(list, rows.firstOrNull())
+    val list = rememberListAhead()
+    val fresh = remember(rooms.isNotEmpty(), home.continueWatching.isNotEmpty(), home.hubs) { homeRows(rooms.isNotEmpty(), home.continueWatching, home.hubs) }
+    val rows = rememberSettled(fresh, list, key = { it.key }, stays = { it.hub != null })
+    StayAtStart(list, rows.firstOrNull()?.key)
     TitleFollows(list)
     if (rows.isEmpty()) {
         if (isServerAway()) return AwayPage { Shelves("Loading ${home.server.name}") }
@@ -105,52 +105,45 @@ internal fun HomeScreen(home: Home, viewModel: AppViewModel) {
         contentPadding = screenPadding(horizontal = 0.dp),
         verticalArrangement = Arrangement.spacedBy(shelfGap),
     ) {
-        if (rooms.isNotEmpty()) {
-            item(key = "watch-together") {
-                // Whose faces are on the rooms.
-                LaunchedEffect(Unit) { viewModel.loadFriends() }
-                val friends by viewModel.friends.collectAsStateWithLifecycle()
-                WatchTogetherShelf(
-                    rooms = rooms,
-                    active = together as? TogetherState.InRoom,
-                    media = roomMedia,
-                    request = roomRequest,
-                    you = home.session.user,
-                    friends = friends,
-                    onJoin = viewModel::joinRoom,
-                    onRemove = viewModel::removeRoom,
-                    onOpenActiveRoom = { nav.push(Page.Lobby) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
-        if (home.continueWatching.isNotEmpty()) {
-            item(key = "continue") { ContinueWatchingShelf(home.continueWatching, viewModel) }
-        }
-        if (watchlist.isNotEmpty()) {
-            item(key = "watchlist") {
-                val width = posterWidth()
-                MultiplexShelf(WATCHLIST, watchlist, key = { it.ratingKey }) { entry ->
-                    val owned = remember(entry, home.libraries) { Watchlist.match(entry, home.libraries) }
-                    if (owned != null) return@MultiplexShelf ItemTile(owned, viewModel)
-                    MultiplexTile(
-                        entry.title,
-                        entry.thumb,
-                        MultiplexTokens.Primitive.TilePoster,
-                        width,
-                        onClick = { viewModel.notify(watchlistMissing(entry, home.server.name)) },
-                        lines = listOfNotNull(entry.year?.toString()),
+        items(rows, key = { it.key }) { row ->
+            when {
+                row.hub != null -> HubShelf(row.hub, viewModel)
+                row.key == CONTINUE_WATCHING -> ContinueWatchingShelf(home.continueWatching, viewModel)
+                else -> {
+                    // Whose faces are on the rooms.
+                    LaunchedEffect(Unit) { viewModel.loadFriends() }
+                    val friends by viewModel.friends.collectAsStateWithLifecycle()
+                    WatchTogetherShelf(
+                        rooms = rooms,
+                        active = together as? TogetherState.InRoom,
+                        media = roomMedia,
+                        request = roomRequest,
+                        you = home.session.user,
+                        friends = friends,
+                        onJoin = viewModel::joinRoom,
+                        onRemove = viewModel::removeRoom,
+                        onOpenActiveRoom = { nav.push(Page.Lobby) },
                     )
                 }
             }
         }
-        hubShelves(home.hubs) { HubShelf(it, viewModel) }
     }
 }
 
-/** [hubs] as rows of this list. A server can send the same identifier twice, and a row's key must be its own. */
-internal fun LazyListScope.hubShelves(hubs: List<Hub>, shelf: @Composable (Hub) -> Unit) =
-    itemsIndexed(hubs, key = { index, hub -> "${hub.hubIdentifier ?: hub.title}#$index" }) { _, hub -> shelf(hub) }
+/** [hubs], each with a key of its own that stays the same when others come or go. A server can send the same identifier twice. */
+internal fun keyed(hubs: List<Hub>): List<Pair<String, Hub>> {
+    val times = mutableMapOf<String, Int>()
+    return hubs.map { hub ->
+        val name = hub.hubIdentifier ?: hub.title
+        val time = (times[name] ?: 0) + 1
+        times[name] = time
+        "$name#$time" to hub
+    }
+}
+
+/** [hubs] as rows of this list. */
+internal fun LazyListScope.hubShelves(hubs: List<Pair<String, Hub>>, shelf: @Composable (Hub) -> Unit) =
+    items(hubs, key = { (key, _) -> key }) { (_, hub) -> shelf(hub) }
 
 /** A server row under its Plex title, which opens the full grid when there is more to see. */
 @Composable

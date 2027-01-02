@@ -11,13 +11,18 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,9 +30,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import gg.multiplex.android.ui.MultiplexApp
+import gg.multiplex.android.ui.isStartSlow
 import gg.multiplex.android.ui.theme.MultiplexTheme
 import gg.multiplex.android.ui.tv.TvApp
 import gg.multiplex.android.ui.tv.TvTheme
@@ -148,8 +155,41 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch { viewModel.noticeRequests.collect { noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS) } }
         }
         setContent {
+            NoteOpened()
             if (television) TvTheme { TvApp(viewModel) } else MultiplexTheme { MultiplexApp(viewModel) }
         }
+        holdLaunchScreen()
+    }
+
+    /** Whether there is something to show by now. */
+    private var isOpened = false
+
+    @Composable
+    private fun NoteOpened() {
+        val phase by viewModel.phase.collectAsStateWithLifecycle()
+        // A start that takes long shows its skeleton.
+        val isSlow = isStartSlow()
+        SideEffect { isOpened = isOpened || phase != Phase.Starting || isSlow }
+    }
+
+    /** Android's launch screen stays until what was here last time can take its place, with its pictures. */
+    private fun holdLaunchScreen() {
+        val pictures = (application as MultiplexApplication).picturesOnTheWay
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            /** When it was first laid out. Only then are the bars over it measured, and its pictures asked for from another thread. */
+            private var laidOutAt: Long? = null
+            private var passes = 0
+
+            override fun onPreDraw(): Boolean {
+                if (!isOpened) return false
+                val now = SystemClock.uptimeMillis()
+                val waited = now - (laidOutAt ?: now.also { laidOutAt = it })
+                if (++passes <= PASSES || !pictures.isNone && waited < PICTURES_MS) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     private fun askForLocalNetwork() {
@@ -227,6 +267,13 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_TOKEN_EXTRA = "mpx_debug_token"
         private const val LOCAL_NETWORK = Manifest.permission.ACCESS_LOCAL_NETWORK
         private const val OPEN_DOWNLOADS = "gg.multiplex.android.OPEN_DOWNLOADS"
+
+        /** How long a start waits for what was kept before it shows a skeleton. */
+        const val LAUNCH_MS = 1_000L
+
+        /** The longest Android's launch screen waits for pictures. One this device does not have fails at once. */
+        private const val PICTURES_MS = 1_000L
+        private const val PASSES = 2
 
         /** Android's own line between phones and tablets. */
         private const val TABLET_WIDTH_DP = 600

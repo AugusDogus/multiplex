@@ -11,8 +11,10 @@ import gg.multiplex.android.ui.Destination
 import gg.multiplex.android.ui.Navigator
 import gg.multiplex.android.ui.Page
 import gg.multiplex.android.ui.screens.Drawer
+import gg.multiplex.core.account.SidebarPins
 import gg.multiplex.core.auth.Pin
 import gg.multiplex.core.auth.PlexAuth
+import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.discovery.VerifiedServer
 import gg.multiplex.core.media.LibraryCategory
@@ -21,6 +23,7 @@ import gg.multiplex.core.media.MediaKind
 import gg.multiplex.core.media.Section
 import gg.multiplex.core.net.Endpoints
 import gg.multiplex.core.net.PlexHttp
+import gg.multiplex.core.reach.LastVisit
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -29,6 +32,7 @@ import java.net.SocketAddress
 import java.net.URI
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -113,6 +117,38 @@ class StartTest {
 
         assertTrue("was ${model.phase.value}", model.phase.value is Phase.Reaching)
         assertEquals("test-token", app.graph.credentials.token)
+        model.viewModelScope.cancel()
+    }
+
+    @Test
+    fun liveTvKeepsItsPlaceWhenItsServerIsLateOrFailsOnce() {
+        val den = VerifiedServer("Den", "den", "https://den.test", "", local = true, relay = false, owned = true)
+        val anna = PlexUser(1, "anna", "anna", "Anna")
+        CredentialStore(app, Endpoints.Live).saveIdentity("test-token", "anna")
+        app.graph.lastVisits.save(LastVisit(anna, den, listOf(den), SidebarPins.Empty), token = "test-token")
+        app.graph.answers.keep("anna", "den", "/library/sections", """{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Movies"}]}}""", secret = "test-token")
+        AppPreferences(app, Endpoints.Live).liveTv = setOf(LiveTvServer("anna", "den"))
+        val model = start()
+        fun waitFor(what: String, isSo: () -> Boolean) {
+            val end = System.nanoTime() + 5_000_000_000
+            while (!isSo() && System.nanoTime() < end) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue(what, isSo())
+        }
+        fun hasPlace() = model.hasLiveTv.value && ServerShelf.libraries(model.shelves.value).any { it.kind == MediaKind.LiveTv }
+        assertTrue("before anything is read", model.hasLiveTv.value)
+        waitFor("Home opens on what was kept, was ${model.phase.value}") { model.phase.value is Phase.Ready }
+        assertTrue("with the place of Live TV", hasPlace())
+
+        // Nothing answers on this network.
+        var guide: Result<LiveTv?>? = null
+        model.viewModelScope.launch { guide = Result.success(model.liveTv(den)) }
+        waitFor("the guide was given up") { guide != null }
+        assertNull(guide?.getOrNull())
+        assertTrue("still there", hasPlace())
+        assertEquals("and on the next start", setOf(LiveTvServer("anna", "den")), app.graph.preferences.liveTv)
         model.viewModelScope.cancel()
     }
 

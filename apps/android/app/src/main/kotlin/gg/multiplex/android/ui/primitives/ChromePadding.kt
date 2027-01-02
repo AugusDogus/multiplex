@@ -2,6 +2,7 @@ package gg.multiplex.android.ui.primitives
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.unit.dp
 
 /**
  * Space the floating chrome covers on the current screen: the top bar (server, search, profile)
@@ -10,3 +11,6 @@ import androidx.compose.runtime.compositionLocalOf
  * the Haze glass.
  */
 val LocalChromePadding = compositionLocalOf { PaddingValues() }
+
+/** What a page that scrolls has to spare at its end for a notice that lies over it. Only that end moves for it, so nothing in sight does. */
+val LocalNoticeRoom = compositionLocalOf { 0.dp }

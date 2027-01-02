@@ -135,7 +135,7 @@ class UiStateParityTest {
             SIGN_IN,
             WAITING_FOR_SIGN_IN,
         ),
-        "home" to homeRows(hasRooms = true, home.continueWatching, emptyList(), home.hubs) + MediaFacts.cardLines(episode) + MediaFacts.chips(episode) + OFFLINE,
+        "home" to homeRows(hasRooms = true, home.continueWatching, home.hubs).map { it.title } + MediaFacts.cardLines(episode) + MediaFacts.chips(episode) + OFFLINE,
         "libraries" to LibraryTab.entries.map { it.label } + LibrarySource.of(den, home.libraries.map { it.section }, hasLiveTv = true).flatMap { listOf(it.title, it.place) },
         "rooms-empty" to (0..2).map(::createRoomLabel),
         "rooms-active" to lobbyHints() + ParticipantStatus.entries.map { it.label } + room.title + COPY_ROOM_LINK,

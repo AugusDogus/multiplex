@@ -8,14 +8,15 @@ import gg.multiplex.android.playback.TrackMenu
 import gg.multiplex.android.playback.TrackRequest
 import gg.multiplex.android.playback.TrackOption
 import gg.multiplex.android.playback.TrackType
+import gg.multiplex.android.ui.primitives.settled
 import gg.multiplex.android.ui.primitives.tileTitle
 import gg.multiplex.android.ui.screens.PlayerSettings
 import gg.multiplex.android.ui.screens.SettingsPane
 import gg.multiplex.android.ui.screens.homeRows
+import gg.multiplex.android.ui.screens.keyed
 import gg.multiplex.android.ui.screens.profileLabel
 import gg.multiplex.android.ui.screens.qualityLabel
 import gg.multiplex.core.account.HomeUser
-import gg.multiplex.core.discover.WatchlistItem
 import gg.multiplex.core.media.Hub
 import gg.multiplex.core.media.MediaInfo
 import gg.multiplex.core.media.MediaItem
@@ -31,6 +32,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -77,15 +79,35 @@ class FeatureUnitTest {
     // Navigation
 
     @Test
-    fun `Home has rooms, Continue Watching and the Watchlist above the server's rows, and nothing empty`() {
+    fun `Home has rooms and Continue Watching above the server's rows, and nothing empty`() {
         val movie = MediaItem(ratingKey = "1", key = "/library/metadata/1", type = "movie", title = "Heat")
-        val entry = WatchlistItem("2", "movie", "Ronin")
         val hubs = listOf(Hub("home.movies.recent", "Recently Added Movies", items = listOf(movie)), Hub("home.television.recent", "Recently Added TV", items = listOf(movie)))
         assertEquals(
-            listOf("Watch Together", "Continue Watching", "Watchlist", "Recently Added Movies", "Recently Added TV"),
-            homeRows(hasRooms = true, listOf(movie), listOf(entry), hubs),
+            listOf("Watch Together", "Continue Watching", "Recently Added Movies", "Recently Added TV"),
+            homeRows(hasRooms = true, listOf(movie), hubs).map { it.title },
         )
-        assertEquals(listOf("Recently Added Movies", "Recently Added TV"), homeRows(hasRooms = false, emptyList(), emptyList(), hubs))
+        assertEquals(listOf("Recently Added Movies", "Recently Added TV"), homeRows(hasRooms = false, emptyList(), hubs).map { it.title })
+    }
+
+    @Test
+    fun `a row that comes late moves nothing that was seen, and takes its place on the next visit`() {
+        fun rows(vararg names: String) = names.toList()
+        val shown = rows("continue", "popular", "films", "shows")
+        val fresh = rows("rooms", "continue", "new", "popular", "films", "shows")
+        assertEquals("the first two are on screen", rows("continue", "popular", "rooms", "new", "films", "shows"), settled(shown, fresh, seen = 1, key = { it }))
+        assertEquals("nothing was seen yet", fresh, settled(shown, fresh, seen = -1, key = { it }))
+        assertEquals("one that is gone leaves no hole while it is looked at", rows("continue", "popular", "shows"), settled(shown, rows("continue", "shows"), seen = 1, key = { it }))
+        assertEquals("unless there is nothing left in it", rows("popular", "shows"), settled(shown, rows("popular", "shows"), seen = 1, key = { it }, stays = { it != "continue" }))
+        val newer = settled(listOf("films" to 1, "shows" to 1), listOf("shows" to 2, "films" to 2), seen = 1, key = { it.first })
+        assertEquals("what is in them is brought up to date in place", listOf("films" to 2, "shows" to 2), newer)
+        val films = Hub("films", "Films")
+        assertSame("what is the same is not drawn again", films, settled(listOf(films), listOf(films.copy()), seen = 0, key = { it.title }).single())
+    }
+
+    @Test
+    fun `a row keeps its key when another comes in front of it`() {
+        val films = Hub("films", "Films")
+        assertEquals(keyed(listOf(films, films.copy(title = "More"))).map { it.first }, keyed(listOf(Hub("new", "New"), films, films.copy(title = "More"))).drop(1).map { it.first })
     }
 
     @Test

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -99,6 +98,7 @@ fun MultiplexTile(
                     },
                 )
                 .clip(shape)
+                .background(Multiplex.palette.surface3)
                 .hoverable(interaction)
                 .combinedClickable(
                     interactionSource = interaction,
@@ -109,7 +109,6 @@ fun MultiplexTile(
                     onClick = onClick,
                 ),
         ) {
-            Surface(color = Multiplex.palette.surface3, modifier = Modifier.matchParentSize()) {}
             MultiplexArtwork(url, aspect, contentDescription = title, modifier = Modifier.matchParentSize())
             overlay?.invoke(this)
             badge?.let { Box(Modifier.align(Alignment.TopStart)) { it() } }

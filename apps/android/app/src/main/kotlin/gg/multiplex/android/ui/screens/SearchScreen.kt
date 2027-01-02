@@ -97,6 +97,7 @@ import gg.multiplex.android.ui.ServerScope
 import gg.multiplex.android.ui.floatingGlass
 import gg.multiplex.android.ui.isSaid
 import gg.multiplex.android.ui.primitives.LocalImages
+import gg.multiplex.android.ui.primitives.LocalNoticeRoom
 import gg.multiplex.android.ui.primitives.LocalReturns
 import gg.multiplex.android.ui.primitives.MultiplexArtwork
 import gg.multiplex.android.ui.primitives.Skeleton
@@ -133,7 +134,7 @@ private const val SERVER_FRACTION = 0.3f
  * anything is typed there is what was searched for last, and the categories of [home]'s libraries.
  */
 @Composable
-internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composable () -> Unit = {}) {
+internal fun SearchScreen(viewModel: AppViewModel, home: Home?) {
     val nav = LocalNavigator.current
     val state by viewModel.search.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
@@ -160,7 +161,6 @@ internal fun SearchScreen(viewModel: AppViewModel, home: Home?, notice: @Composa
             nav.wantsToType = false
         }
         SearchField(words, nav::back, done, Modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).floatingGlass(it, CircleShape, FIELD_DENSITY).focusRequester(focus))
-        notice()
     }) { room ->
         when (val s = state) {
             SearchState.Idle -> BeforeSearch(viewModel, home, room) { words.setTextAndPlaceCursorAtEnd(it); keyboard?.hide() }
@@ -208,7 +208,7 @@ private fun UnderField(field: @Composable ColumnScope.(HazeState) -> Unit, conte
     val haze = rememberHazeState()
     val canvas = Multiplex.palette.canvas
     val closed = bottomClearance()
-    val gap = Multiplex.spacing.gutter
+    val gap = LocalNoticeRoom.current + Multiplex.spacing.gutter
     val keyboard = WindowInsets.ime.asPaddingValues()
     val clock = with(LocalDensity.current) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     Scaffold(

@@ -15,7 +15,7 @@ Coordinates are the 1920x1080 reference; other tiers scale by logical height and
 
 ## Menu
 
-Top to bottom: the profile (switches profile or server), Search, Home, every pinned library by name, Live TV when the server has it, All Libraries, Downloads where the platform can download. Settings and sign out live under the profile.
+Top to bottom: the profile (switches profile or server), Search, Home, every pinned library by name, Live TV when the server has it, All Libraries, Watchlist, Downloads where the platform can download. Settings and sign out live under the profile.
 
 Libraries are first-class: a library is always one press from the open menu. With nothing pinned, list every library on the current server. With several servers, show the server under the library name.
 
@@ -24,7 +24,8 @@ Not in Multiplex: Discover, On Demand, Plex's own free channels, Trending, Activ
 ## Pages
 
 - **Start.** Signed in and waiting for the server, the app is there at once: its rail, and Home taking shape in it, with focus where Home will have it. No card, no spinner, and no word about the server or who is signed in; for a screen reader the skeleton says what it waits for. The menu is real. Whatever is opened meanwhile, a library, Search or Live TV, shows its own skeleton, and stays open when the server answers. What arrives takes the place of its skeleton, and nothing around it moves. Consoles remember the libraries from the last time, so that the rail is whole from the first frame. A server that does not answer is said as under Sign-in, and once it does the page that was open comes back. An open menu or panel is not taken away for that.
-- **Home.** Open Watch Together rooms first (still cards with who is in them), Continue Watching, Watchlist, Live TV on now, then the server's own hubs. Empty shelves are left out.
+- **Home.** Open Watch Together rooms first (still cards with who is in them), Continue Watching, Live TV on now, then the server's own hubs, without its playlists. Empty shelves are left out. What was here last time is there from the first frame, and a shelf that comes later than the others goes in below what is seen, and into its own place the next time.
+- **Watchlist.** A grid of the account's Watchlist, each title by the picture Plex has of it, which stays when it turns out that the server has the title. Pressing one opens it, or says that it is not in the libraries of this server.
 - **Library.** Tabs: Recommended, Library, Collections, Playlists, Categories (only those that have content). Recommended is shelves. Library is a grid (`gridColumns`, or `gridColumnsSd` on Tier 4) with filter and sort chips (the server's own filters: All, then those that are on or off, then Genre, Year and the others with their value or Any; they add up), the item count, and a letter strip on the right, on a quiet dark ground of its own since the backdrop reaches it, that jumps through the alphabet when sorted by title. The strip is one control: it starts at the current letter, Up and Down step through it, and a jump loads only what it lands on.
 - **All Libraries.** Under the name of each server its libraries, four across, two on SD: symbol, name, and a pin on those in the menu. Live TV comes after them.
 - **Collection.** A title block with how many titles there are and how long they take ("2 items · 18m"; no length when shows or albums are among them, since a show gives that of one episode), then Play or Resume and More, over a grid of the titles. An album of photos is the same page. Play starts the first title that plays, or the chapter a spoken book is at. A collection of shows has no Play, and focus begins on its first show. A list in which every track is 20 minutes or longer says only how long it is.

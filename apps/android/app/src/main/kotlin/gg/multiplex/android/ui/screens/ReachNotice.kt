@@ -1,12 +1,15 @@
 package gg.multiplex.android.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -56,8 +60,10 @@ internal const val OPEN_DOWNLOADS = "Open Offline Downloads"
 
 /**
  * Over whatever page is open while its server is gone: what it waits for, why, and what can be done.
- * It goes by itself. [onChoose] picks another server, and [onDownloads] opens what needs none.
+ * It lies on the page, which stays where it is, and goes by itself. [onChoose] picks another server,
+ * and [onDownloads] opens what needs none.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReachNotice(viewModel: AppViewModel, onChoose: () -> Unit, onDownloads: (() -> Unit)?, modifier: Modifier = Modifier) {
     val reach = LocalPageReach.current
@@ -74,15 +80,23 @@ internal fun ReachNotice(viewModel: AppViewModel, onChoose: () -> Unit, onDownlo
     val now by rememberClock()
     val homeBlocked by viewModel.homeBlocked.collectAsStateWithLifecycle()
     val isTight = Multiplex.largeText || Multiplex.viewport.height < LowScreen
-    var isOpen by rememberSaveable { mutableStateOf(!isTight) }
-    Box(modifier.fillMaxWidth().padding(horizontal = spacing.gutter, vertical = spacing.half)) {
-        Column(
-            Modifier.widthIn(max = NoticeWidth).fillMaxWidth().background(palette.surface3, Multiplex.tileShape).padding(start = spacing.half + spacing.quarter, bottom = spacing.half),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
+    var isOpened by rememberSaveable { mutableStateOf(!isTight) }
+    // The keyboard leaves no room for all of it.
+    val isTyping = WindowInsets.isImeVisible
+    val isOpen = isOpened && !isTyping
+    Surface(
+        modifier.padding(horizontal = spacing.gutter, vertical = spacing.half).widthIn(max = NoticeWidth).fillMaxWidth(),
+        shape = Multiplex.tileShape,
+        color = palette.surface3,
+        contentColor = palette.textPrimary,
+        border = BorderStroke(1.dp, palette.surface4),
+        shadowElevation = spacing.half,
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = spacing.half + spacing.quarter, bottom = spacing.half)) {
+            Row(Modifier.heightIn(min = MenuTarget), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.half)) {
                 Icon(Icons.Default.CloudOff, null, tint = palette.warning)
                 Text(state.title, Modifier.weight(1f).semantics { heading(); liveRegion = LiveRegionMode.Polite }, style = type.titleSmall, color = palette.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                IconButton(onClick = { isOpen = !isOpen }) { Icon(if (isOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (isOpen) "Show less" else "Show more", tint = palette.textSecondary) }
+                if (!isTyping) IconButton(onClick = { isOpened = !isOpened }) { Icon(if (isOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, if (isOpen) "Show less" else "Show more", tint = palette.textSecondary) }
             }
             Column(Modifier.padding(end = spacing.half + spacing.quarter), verticalArrangement = Arrangement.spacedBy(spacing.half)) {
                 if (isOpen) {

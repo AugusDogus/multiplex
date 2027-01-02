@@ -50,6 +50,7 @@ import gg.multiplex.android.ui.OFFLINE
 import gg.multiplex.android.ui.PageReachScope
 import gg.multiplex.android.ui.PictureScope
 import gg.multiplex.android.ui.WhileInFront
+import gg.multiplex.android.ui.isStartSlow
 import gg.multiplex.android.ui.primitives.Notice
 import gg.multiplex.android.ui.primitives.NoticeTimeout
 import gg.multiplex.android.ui.rememberPageReach
@@ -73,7 +74,7 @@ internal fun TvApp(viewModel: AppViewModel) {
     CompositionLocalProvider(LocalPhotoOrigin provides viewModel.photoOrigin) {
         PictureScope(viewModel) { Box(Modifier.fillMaxSize().background(Multiplex.palette.canvas)) {
             when (val p = phase) {
-                Phase.Starting -> TvWaitingShell(viewModel, waiting, "Starting Multiplex", user = null)
+                Phase.Starting -> if (isStartSlow()) TvWaitingShell(viewModel, waiting, "Starting Multiplex", user = null)
                 is Phase.SignIn -> {
                     LaunchedEffect(Unit) {
                         askWho = true
@@ -357,6 +358,7 @@ private fun WaitingPage(viewModel: AppViewModel, nav: TvNavigator, label: String
         when (val page = nav.page) {
             TvPage.Search -> TvSearchPage(home = null, viewModel, nav, isActive)
             TvPage.AllLibraries -> TvAllLibrariesPage(viewModel, nav, isActive)
+            TvPage.Watchlist -> TvWatchlistPage(home = null, viewModel, nav, isActive)
             TvPage.Downloads -> TvDownloadsPage(home = null, viewModel, nav, isActive)
             else -> TvShelfPage(nav.focus(page), isActive, shelves = null, nav, viewModel, label = label, lead = CardShape.Still)
         }
@@ -371,8 +373,12 @@ private const val TUNE_SETTLE_MS = 2_000L
 private fun CurrentPage(viewModel: AppViewModel, home: Home, nav: TvNavigator, active: Boolean) {
     val saved = rememberSaveableStateHolder()
     val page = nav.page
+    // The first page takes the place of the launch screen or of its own skeleton, and is simply there.
+    val visited = remember { mutableSetOf<String>() }
+    val isFirst = visited.isEmpty()
+    SideEffect { visited += page.key }
     key(page.key) {
-        val shown = remember { Animatable(0f) }
+        val shown = remember { Animatable(if (isFirst) 1f else 0f) }
         val fade = Multiplex.fadeSpec()
         LaunchedEffect(Unit) { shown.animateTo(1f, fade) }
         saved.SaveableStateProvider(page.key) {
@@ -383,6 +389,7 @@ private fun CurrentPage(viewModel: AppViewModel, home: Home, nav: TvNavigator, a
                     is TvPage.Library -> TvLibraryPage(page, viewModel, nav, active)
                     is TvPage.LiveTv -> TvLiveTvPage(page, viewModel, nav, active)
                     TvPage.AllLibraries -> TvAllLibrariesPage(viewModel, nav, active)
+                    TvPage.Watchlist -> TvWatchlistPage(home, viewModel, nav, active)
                     TvPage.Downloads -> TvDownloadsPage(home, viewModel, nav, active)
                     is TvPage.Item -> TvItemPage(page, viewModel, nav, active)
                     is TvPage.Grid -> TvGridPage(page, viewModel, nav, active)

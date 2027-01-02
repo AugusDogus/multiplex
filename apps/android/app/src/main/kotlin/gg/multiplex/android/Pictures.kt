@@ -1,14 +1,18 @@
 package gg.multiplex.android
 
 import android.content.SharedPreferences
+import coil3.EventListener
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.CachePolicy
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import gg.multiplex.core.media.PictureAddress
 import gg.multiplex.core.reach.Servers
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -66,5 +70,25 @@ class Pictures(private val servers: Servers, private val saved: SharedPreference
 
         /** Something to draw while the picture at [address] is on its way. */
         fun meanwhile(address: String?): String? = address?.let(PictureAddress::parse)?.let { shown[it.picture] }
+    }
+}
+
+/** Counts the pictures that are on their way to the screen. */
+class PictureCount : EventListener() {
+    private val open = AtomicInteger()
+    val isNone: Boolean get() = open.get() <= 0
+
+    override fun onStart(request: ImageRequest) {
+        open.incrementAndGet()
+    }
+
+    override fun onCancel(request: ImageRequest) = ended()
+
+    override fun onError(request: ImageRequest, result: ErrorResult) = ended()
+
+    override fun onSuccess(request: ImageRequest, result: SuccessResult) = ended()
+
+    private fun ended() {
+        open.decrementAndGet()
     }
 }

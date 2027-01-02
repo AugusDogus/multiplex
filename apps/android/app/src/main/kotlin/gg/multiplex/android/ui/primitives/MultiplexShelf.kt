@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
@@ -43,6 +42,17 @@ internal fun StayAtStart(state: LazyListState, first: Any?) = StayAtStart(first,
 @Composable
 internal fun StayAtStart(state: LazyGridState, first: Any?) = StayAtStart(first, { state.requestScrollToItem(0) }) { before ->
     state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 || state.layoutInfo.visibleItemsInfo.any { it.key == before && it.offset.y == 0 }
+}
+
+/** Goes to the start once the grid shows another [list] of titles, rather than to wherever its first title is in that one. */
+@Composable
+internal fun StartWith(list: Any?, state: LazyGridState) {
+    var before by remember { mutableStateOf(list) }
+    DisposableEffect(list) {
+        if (before !== list) state.requestScrollToItem(0)
+        before = list
+        onDispose {}
+    }
 }
 
 @Composable
@@ -96,7 +106,7 @@ fun <T> MultiplexShelf(
                 }
             }
         }
-        val row = rememberLazyListState()
+        val row = rememberListAhead()
         StayAtStart(row, key(items.first()))
         LazyRow(
             state = row,

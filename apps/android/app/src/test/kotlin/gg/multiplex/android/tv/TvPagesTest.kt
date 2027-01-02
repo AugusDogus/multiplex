@@ -62,6 +62,7 @@ import gg.multiplex.android.ui.tv.playerButtons
 import gg.multiplex.android.ui.tv.playerRows
 import gg.multiplex.android.ui.tv.promptItems
 import gg.multiplex.android.ui.tv.searchShelves
+import gg.multiplex.android.ui.tv.watchlistCards
 import gg.multiplex.core.auth.PlexUser
 import gg.multiplex.core.auth.Session
 import gg.multiplex.core.discover.WatchlistItem
@@ -158,7 +159,7 @@ class TvPagesTest {
         val shelves = listOf(shelf(den, movies, anime), shelf(cabin, Section("9", "movie", "Classics")))
         val pinned = listOf(shelves[1], shelves[0]).map { (it.libraries as Remote.Loaded).value.first() }
         val items = menuItems(den, shelves, pinned.mapNotNull { it.pin })
-        assertEquals(listOf("Search", "Home", "Classics", "Movies", "All Libraries", "Downloads"), items.map { it.label })
+        assertEquals(listOf("Search", "Home", "Classics", "Movies", "All Libraries", "Watchlist", "Downloads"), items.map { it.label })
         assertEquals(listOf("Cabin", "Den"), items.subList(2, 4).map { it.detail })
         assertFalse("no tuner, no Live TV", items.any { it.page is TvPage.LiveTv })
     }
@@ -196,8 +197,8 @@ class TvPagesTest {
         hubs = listOf(Hub("home.movies.recent", "Recently Added Movies", items = listOf(movie), key = "/hub", more = true)),
     )
 
-    private fun shelves(home: Home, together: TogetherState = TogetherState.Lobby(listOf(Room("r1", "Heat"))), watchlist: List<WatchlistItem> = listOf(WatchlistItem("w1", "movie", "Ronin"))) =
-        homeShelves(home, together, emptyMap(), null, watchlist, nowMs = 1_800_000, awaiting = null)
+    private fun shelves(home: Home, together: TogetherState = TogetherState.Lobby(listOf(Room("r1", "Heat")))) =
+        homeShelves(home, together, emptyMap(), null, nowMs = 1_800_000, awaiting = null)
 
     @Test
     fun `Home leads with the contract's shelves in order, then the server's own`() {
@@ -207,7 +208,7 @@ class TvPagesTest {
     @Test
     fun `empty shelves are left out`() {
         val bare = home.copy(continueWatching = emptyList(), liveTv = null, hubs = emptyList())
-        assertTrue(shelves(bare, TogetherState.Lobby(emptyList()), emptyList()).isEmpty())
+        assertTrue(shelves(bare, TogetherState.Lobby(emptyList())).isEmpty())
     }
 
     @Test
@@ -222,10 +223,14 @@ class TvPagesTest {
     }
 
     @Test
-    fun `a Watchlist title on this server opens it, and one that is not says so`() {
-        val cards = shelves(home, watchlist = listOf(WatchlistItem("abc", "movie", "Heat", guid = "plex://movie/abc"), WatchlistItem("w1", "movie", "Ronin"))).first { it.title == "Watchlist" }.cards
-        assertTrue(cards[0] is TvCardModel.Title)
-        assertEquals(listOf("Not on Den"), cards[1].stage?.facts)
+    fun `a Watchlist title keeps its picture and its place once it is found on this server`() {
+        val list = listOf(WatchlistItem("abc", "movie", "Heat", guid = "plex://movie/abc", thumb = "https://plex/heat"), WatchlistItem("w1", "movie", "Ronin"))
+        fun cards(libraries: List<Library>) = watchlistCards(list, home.copy(libraries = libraries))
+        val before = cards(emptyList())
+        val found = cards(home.libraries)
+        assertEquals(before.map { it.key to it.image }, found.map { it.key to it.image })
+        assertEquals("https://plex/heat", found.first().image)
+        assertEquals(listOf(movie, null), found.map { (it as? TvCardModel.Listed)?.owned })
     }
 
     // Titles
