@@ -399,7 +399,11 @@ struct OffersFocus: ViewModifier {
     /// The choice that is in effect, where a list of choices opens.
     var isChosen = false
     /// Not view state: scrolling must not redraw every tile.
-    private final class Place { var origin: CGPoint? }
+    private final class Place {
+        var origin: CGPoint?
+        /// A grid keeps tiles it scrolled away, which still say where they were last.
+        var isShown = false
+    }
 
     @State private var place = Place()
     @FocusState private var isFocused: Bool
@@ -409,6 +413,8 @@ struct OffersFocus: ViewModifier {
         content
             .focused($isFocused)
             .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { [place] in place.origin = $0 }
+            .onAppear { place.isShown = true }
+            .onDisappear { place.isShown = false }
             .onChange(of: isFocused) { _, now in
                 let id = ObjectIdentifier(place)
                 if now {
@@ -419,7 +425,7 @@ struct OffersFocus: ViewModifier {
                 }
             }
             .onChange(of: stage?.focusRequests) {
-                guard let stage, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
+                guard let stage, place.isShown, let origin = place.origin, origin.x >= 0, origin.y >= 0 else { return }
                 stage.offer(.init(origin: origin, wasLast: stage.lastFocused == ObjectIdentifier(place), isChosen: isChosen) { isFocused = true })
             }
     }
