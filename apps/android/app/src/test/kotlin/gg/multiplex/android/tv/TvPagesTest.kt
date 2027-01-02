@@ -147,11 +147,11 @@ class TvPagesTest {
     // Menu
 
     @Test
-    fun `the menu is Search, Home, the libraries, then the contract's trailing entries`() {
+    fun `the menu is Search, Home, Watchlist, the libraries, then the contract's trailing entries`() {
         val items = menuItems(den, listOf(shelf(den, movies, anime, live = true)), pins = emptyList())
         assertEquals(labels("menuLeading") + listOf("Movies", "Anime") + labels("menuTrailing"), items.map { it.label })
         assertTrue(labels("bannedDestinations").none { banned -> items.any { it.label == banned } })
-        assertNull("one server needs no naming", items[2].detail)
+        assertNull("one server needs no naming", items[3].detail)
     }
 
     @Test
@@ -159,8 +159,8 @@ class TvPagesTest {
         val shelves = listOf(shelf(den, movies, anime), shelf(cabin, Section("9", "movie", "Classics")))
         val pinned = listOf(shelves[1], shelves[0]).map { (it.libraries as Remote.Loaded).value.first() }
         val items = menuItems(den, shelves, pinned.mapNotNull { it.pin })
-        assertEquals(listOf("Search", "Home", "Classics", "Movies", "All Libraries", "Watchlist", "Downloads"), items.map { it.label })
-        assertEquals(listOf("Cabin", "Den"), items.subList(2, 4).map { it.detail })
+        assertEquals(listOf("Search", "Home", "Watchlist", "Classics", "Movies", "All Libraries", "Downloads"), items.map { it.label })
+        assertEquals(listOf("Cabin", "Den"), items.subList(3, 5).map { it.detail })
         assertFalse("no tuner, no Live TV", items.any { it.page is TvPage.LiveTv })
     }
 
