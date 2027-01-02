@@ -113,7 +113,13 @@ static inline void mpx_console_remember_viewer(MpxConsoleAppState *s) {
   const bool asked = app->guide.load != MPX_LOAD_WANTED;
   const bool menu = app->menu_changed && online && asked &&
                     app->libraries_load == MPX_LOAD_READY;
-  const bool home = app->home_changed && online &&
+  /* A card takes up to a second, in which the app stands still and would miss a
+   * press. Home changes after every film, so it goes along with the menu, or waits
+   * until the controller has been left alone. */
+  const bool quiet = storage->roomy || menu ||
+                     (!app->music_on &&
+                      app->now_ms - app->used_ms >= MPX_CONSOLE_CARD_REST_MS);
+  const bool home = app->home_changed && quiet && online &&
                     (asked || s->loader.channels_retry_ms != 0u) &&
                     app->home_load == MPX_LOAD_READY;
   if (!app->recents_changed && !menu && !home) {
