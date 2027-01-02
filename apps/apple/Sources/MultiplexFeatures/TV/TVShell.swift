@@ -4,7 +4,7 @@ import MultiplexDesign
 import MultiplexDesignTokens
 import SwiftUI
 
-/// The signed-in Apple TV app: the system sidebar with the profile, Search, Home, the pinned
+/// The signed-in Apple TV app: the system sidebar with the profile, Search, Home, the Watchlist, the pinned
 /// libraries, Live TV, All Libraries and Downloads, over each entry's own pages.
 public struct TVShell: View {
     @State private var photo: UIImage?
@@ -97,6 +97,9 @@ public struct TVShell: View {
         }
         Tab("Home", systemImage: "house.fill", value: TVDestination.home) {
             stack(.home) { TVHomeView() }
+        }
+        Tab(AppleScreenCopy.watchlist, systemImage: "bookmark.fill", value: TVDestination.watchlist) {
+            stack(.watchlist) { TVWatchlistPage() }
         }
     }
 
@@ -194,6 +197,7 @@ public struct TVShell: View {
 /// A page opened under a sidebar entry.
 private struct TVRoutePage: View {
     let route: AppRoute
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         switch route {
@@ -203,6 +207,8 @@ private struct TVRoutePage: View {
         case let .curated(list): TVCuratedPage(list: list)
         case let .person(person): TVPersonPage(person: person)
         case .lobby: TVLobbyView()
+        case .watchlist: TVWatchlistPage()
+        case let .category(section, category): TVCategoryPage(section: section, category: category, app: app)
         case let .library(ref): TVLibraryRoot(ref: ref)
         }
     }

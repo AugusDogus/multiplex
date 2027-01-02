@@ -287,6 +287,7 @@ struct TVItemTile: View {
     var captioned = false
     /// The page already says what this belongs to, so a season is "Season 2" rather than its show.
     var namesItself = false
+    var place = MediaMenu.Place.card
     var source: VerifiedServer?
     /// Replaces opening the item.
     var action: (() -> Void)?
@@ -310,7 +311,7 @@ struct TVItemTile: View {
         }
         .contextMenu {
             if let item, source == nil || source == app.server {
-                MediaItemMenu(app: app, item: item)
+                MediaItemMenu(app: app, item: item, place: place)
             }
         }
     }
@@ -372,9 +373,19 @@ private struct TVSeeAllTile: View {
 struct TVHubShelf: View {
     let hub: SearchHub
     @Environment(AppModel.self) private var app
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         TVShelf(hub.title, items: hub.items, onSeeAll: seeAll) { TVItemTile(item: $0, shape: .hub(for: $0)) }
+            .task(id: pictures) { await PictureStore.shared.fetchAhead(pictures) }
+    }
+
+    /// All of the row, also what is past the edge.
+    private var pictures: [URL] {
+        hub.items.compactMap { item in
+            let shape = MultiplexTile.Shape.hub(for: item)
+            return app.artwork(ItemTile.artworkPath(for: item, shape: shape), width: TVFrame.tileWidth(for: shape) * displayScale, aspect: shape.aspect)
+        }
     }
 
     private var seeAll: (() -> Void)? {

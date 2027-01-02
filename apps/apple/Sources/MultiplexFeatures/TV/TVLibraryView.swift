@@ -63,7 +63,7 @@ struct TVLibraryView: View {
             }
         case .categories:
             grid(model, model.categories, id: \.key, picture: \.picturePath, columns: 3) { category in
-                TVCategoryTile(category: category) { model.open(category) }
+                TVCategoryTile(category: category) { app.router.push(.category(model.section, category)) }
             }
         }
     }
@@ -87,6 +87,24 @@ struct TVLibraryView: View {
             case let .loaded(values): ForEach(values, id: id, content: tile)
             }
         }
+    }
+}
+
+/// What a library has in one category. The library itself stays as it was left.
+struct TVCategoryPage: View {
+    let category: LibraryCategory
+    @State private var model: LibraryModel
+    @Environment(AppModel.self) private var app
+
+    init(section: LibrarySection, category: LibraryCategory, app: AppModel) {
+        self.category = category
+        _model = State(initialValue: LibraryModel(section: section, app: app, category: category))
+    }
+
+    var body: some View {
+        TVLibraryGrid(model: model, category: category.title)
+            .task { await model.load(.library) }
+            .onChange(of: app.readings) { Task { await model.refresh() } }
     }
 }
 
@@ -230,6 +248,8 @@ struct TVSkeletonCells: View {
 /// Every item of the library, filtered and sorted, with a strip that jumps through the alphabet.
 private struct TVLibraryGrid: View {
     let model: LibraryModel
+    /// For a page that is a filter itself, and so offers no other.
+    var category: String?
     @State private var lastIndex = 0
     @Environment(AppModel.self) private var app
     @FocusState private var focused: Int?
@@ -239,8 +259,8 @@ private struct TVLibraryGrid: View {
         let first = slots.places.first.flatMap(slots.item(at:))
         let shape = first.map(MultiplexTile.Shape.hub(for:)) ?? .poster
         ScrollViewReader { scroller in
-            TVGridPage(isLoading: slots.total == nil && notice == nil, notice: notice, resting: first.map { app.spotlight(for: $0) }) {
-                TVLibraryControls(model: model)
+            TVGridPage(title: category, isLoading: slots.total == nil && notice == nil, notice: notice, resting: first.map { app.spotlight(for: $0) }) {
+                TVLibraryControls(model: model, hasFilters: category == nil)
             } trailing: {
                 if model.letters.count > 1 {
                     TVLetterStrip(letters: model.letters, current: LibraryLetter.at(lastIndex, in: model.letters)) { letter in
@@ -335,12 +355,13 @@ private struct TVLetterStrip: View {
 /// Type, filter, sort and count, from what the server offers for this library.
 private struct TVLibraryControls: View {
     let model: LibraryModel
+    let hasFilters: Bool
     @Environment(\.multiplexTheme) private var theme
 
     var body: some View {
         let type = model.activeType
         HStack(spacing: theme.gap / 2) {
-            if model.types.count > 1 {
+            if hasFilters, model.types.count > 1 {
                 Menu(type?.title ?? "Type") {
                     ForEach(model.types) { option in
                         Toggle(option.title, isOn: choice(option.number == model.query.typeNumber) {
@@ -350,7 +371,7 @@ private struct TVLibraryControls: View {
                     }
                 }
             }
-            if let type, !type.filters.isEmpty {
+            if hasFilters, let type, !type.filters.isEmpty {
                 Menu(model.query.isFiltered ? "Filtered" : "All") { filters(type) }
             }
             if let type, !type.sorts.isEmpty { sorts(type) }

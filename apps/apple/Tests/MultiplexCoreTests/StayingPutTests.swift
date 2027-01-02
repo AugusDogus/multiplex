@@ -113,6 +113,7 @@ struct MediaMenuTests {
         // Its season's page lists it, so both would lead to where the viewer is.
         let listed = MediaMenu.entries(for: try episode(), in: .inParent, .init())
         #expect(!listed.contains(.goToShow("201")) && !listed.contains(.goToSeason("202")) && !listed.isEmpty)
+        #expect(MediaMenu.entries(for: try episode(), in: .chosenInParent, .init()) == [.addToPlaylist, .download])
     }
 
     @Test func aWatchedSeasonStillHasSomethingToOffer() throws {

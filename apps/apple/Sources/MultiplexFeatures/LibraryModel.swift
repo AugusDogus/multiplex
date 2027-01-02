@@ -84,14 +84,6 @@ final class LibraryModel {
         Task { await loadPage() }
     }
 
-    #if os(tvOS)
-    /// Shows the Library tab filtered to a category.
-    func open(_ category: LibraryCategory) {
-        tab = .library
-        setQuery(LibraryQuery(category: category, sectionType: section.type))
-    }
-    #endif
-
     /// Loads what `tab` shows, unless the server has sent it already.
     func load(_ tab: LibraryTab) async {
         switch tab {

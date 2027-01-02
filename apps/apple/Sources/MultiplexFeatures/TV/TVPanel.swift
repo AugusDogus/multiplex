@@ -322,6 +322,8 @@ private struct TVPlaylistPanel: View {
 private struct TVInfoPanel: View {
     let item: MediaItem
     @State private var full: MediaItem?
+    /// The kinds of tracks that are unfolded, by version, file and kind.
+    @State private var open: Set<[String]> = []
     @Environment(AppModel.self) private var app
     @Environment(\.multiplexTheme) private var theme
 
@@ -333,7 +335,17 @@ private struct TVInfoPanel: View {
                 facts(version.label, version.facts)
                 ForEach(version.files) { file in
                     facts("File", file.facts)
-                    ForEach(file.streams) { facts("\($0.kind): \($0.title)", $0.facts) }
+                    ForEach(file.groups) { group in
+                        let place = ["\(version.id)", "\(file.id)", group.kind.rawValue]
+                        if group.folds {
+                            TVPanelRow(title: group.kind.rawValue, detail: group.summary, symbol: open.contains(place) ? "chevron.down" : "chevron.right") {
+                                open.formSymmetricDifference([place])
+                            }
+                        }
+                        if !group.folds || open.contains(place) {
+                            ForEach(group.tracks) { facts("\($0.kind): \($0.title)", $0.facts) }
+                        }
+                    }
                 }
             }
         }

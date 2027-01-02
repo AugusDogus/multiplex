@@ -25,7 +25,7 @@ struct MediaItemMenu: View {
         // The side panel also holds the whole summary, which the page cuts at three lines.
         facts.hasInfo = facts.hasInfo || item.summary?.isEmpty == false
         // A remote steps through every row, so the ones an item's own page has as buttons beside this menu are left out.
-        if place == .ownPage { facts.isOnWatchlist = nil }
+        if place == .ownPage || place == .chosenInParent { facts.isOnWatchlist = nil }
         #endif
         return MediaMenu.entries(for: item, in: place, facts)
     }
