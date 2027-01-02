@@ -52,6 +52,30 @@ test("a library that cannot be read says once that the server is gone, and fills
   await until(() => page().includes("Afterglow"), "the library is not read again");
 });
 
+test("without any network the card says just that, once, and can be folded", async () => {
+  await openHome();
+  servers.haus.mode = 503;
+  await act(async () => app.account?.watch.doubt("multiplex-local-pms"));
+  await until(isGone("Haus"), "nothing says that Haus is gone");
+  const network = async (on: boolean) => {
+    Object.defineProperty(navigator, "onLine", { value: on, configurable: true });
+    await act(async () => window.dispatchEvent(new Event(on ? "online" : "offline")));
+  };
+  try {
+    await network(false);
+    expect(banner()).toBe("You are offlineYou are seeing what was here last time.");
+    expect(document.body.textContent).not.toContain("Offline, waiting");
+    await click('[data-reach] [aria-label="Show less"]');
+    expect(banner()).toBe("You are offline");
+    await click('[data-reach] [aria-label="Show more"]');
+    expect(banner()).toContain("what was here last time");
+  } finally {
+    servers.haus.mode = "Up";
+    await network(true);
+  }
+  await until(() => banner() === undefined, "the card does not go");
+});
+
 test("what was read before stays under the banner, and is read again by itself", async () => {
   await openHome();
   await click(movies);

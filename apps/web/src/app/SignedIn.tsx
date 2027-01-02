@@ -54,6 +54,7 @@ import { playing } from "./playing";
 import { PlayingSongProvider, PosterActionsProvider } from "./posterActions";
 import { useProgress } from "./progress";
 import { useRecentSearches } from "./recentSearches";
+import { keepSite } from "./keepSite";
 import { ReachBanner } from "./Reach";
 import { roomPages } from "./roomPages";
 import { HomeWithRooms, Rooms } from "./Rooms";
@@ -142,6 +143,10 @@ export function SignedIn(props: {
   useEffect(() => {
     if (isLive) sendPlaces.current(here);
   }, [isLive, here]);
+  // Not before the first page is there, which needs the network more.
+  useEffect(() => {
+    if (isLive) keepSite();
+  }, [isLive]);
   const homeId = homeServer.machineIdentifier;
   useEffect(() => watch.leaveUnwatched(), [watch, here, homeId]);
   const standing = useSyncExternalStore(watch.subscribe, () => watch.standing(here));
@@ -451,6 +456,8 @@ export function SignedIn(props: {
   /** Whether a library itself is on screen, and not something that is over it or in it. */
   const isLibrary = stage.kind === "None" && (view.kind === "Library" || view.kind === "Section");
 
+  const saysGone =
+    standing.kind === "Gone" && (standing.reaching.failure !== undefined || standing.reaching.slow);
   const banner =
     standing.kind === "Gone" ? (
       <ReachBanner
@@ -474,7 +481,8 @@ export function SignedIn(props: {
           <PosterActionsProvider value={posterActions}>
             <PlayingSongProvider value={music.isPlaying}>
               <PageTitle name={modal.kind === "Palette" ? PageName.search : stageName} />
-              <OfflineBanner />
+              {/* The card over the page says it too, where that can be seen. */}
+              {saysGone && !isCovered ? null : <OfflineBanner />}
               <div className="web-shell h-svh max-w-screen overflow-hidden overscroll-none">
                 {/* The player and a photo cover the page, which nobody can use until they close. */}
                 <SidebarProvider className="h-full min-h-0 overflow-hidden" inert={isCovered}>

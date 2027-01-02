@@ -19,6 +19,10 @@ export function Privacy() {
               says: "Your name, your server’s name and address, and the titles last shown, so the page is there at once next time. Signing out deletes it.",
             },
             {
+              name: "The files of this site",
+              says: "So that the app opens without a connection. Nothing of yours is in them. They stay after you sign out.",
+            },
+            {
               name: "A random ID",
               says: "Plex uses it to list this browser as one device. It stays after you sign out.",
             },

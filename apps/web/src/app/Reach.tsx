@@ -1,5 +1,14 @@
 import { Result } from "effect";
-import { Command, LogOut, RotateCw, Server, Users } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  CloudOff,
+  Command,
+  LogOut,
+  RotateCw,
+  Server,
+  Users,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import type { ServerChoice } from "../client/errors";
 import type { HomeUser } from "../client/home";
@@ -13,7 +22,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
-import { problemCard } from "../components/ui/problem";
+import { useOnline } from "../components/v1/OfflineBanner";
 import { cn } from "../lib/utils";
 import { Spinner } from "./Loading";
 import { PageTitle } from "./PageTitle";
@@ -60,6 +69,8 @@ export const ReachWords = {
     waiting.user === undefined
       ? "You are still signed in."
       : `You are still signed in as ${waiting.user}.`,
+  /** Without any network there is nobody else to blame. */
+  offline: "You are offline",
   /** What there is to see of a page meanwhile. */
   shown: (lacks: boolean) =>
     lacks
@@ -378,40 +389,71 @@ export function ReachBanner(props: {
   readonly actions: BannerActions;
 }) {
   const { state, waiting, actions } = props;
+  const [isFolded, setFolded] = useState(false);
+  const online = useOnline();
   if (state.failure === undefined && !state.slow) return null;
   const isAlone = props.lacks === "All";
+  const isOpen = isAlone || !isFolded;
+  const title = online ? ReachWords.title(state, waiting) : ReachWords.offline;
+  const shown = ReachWords.shown(props.lacks !== undefined);
   return (
     <div
       data-reach=""
       className={
         isAlone
           ? "flex flex-1 flex-col items-center justify-center gap-6 px-6 pt-10 pb-28 text-center text-sm md:pb-10"
-          : cn(problemCard, "flex-col py-3 pr-4 lg:flex-row lg:items-center")
+          : "bg-popover text-popover-foreground flex flex-col gap-3 rounded-xl border py-2 pr-2 pl-4 text-sm"
       }
     >
-      <div
-        className={cn("flex min-w-0 flex-col", isAlone ? "max-w-md items-center gap-2" : "gap-0.5")}
-      >
-        <span
-          role="alert"
-          className={isAlone ? "text-xl font-semibold tracking-tight text-balance" : "font-medium"}
-        >
-          {ReachWords.title(state, waiting)}
-        </span>
-        <span className="text-muted-foreground text-pretty">
-          {ReachWords.reason(state)} {ReachWords.shown(props.lacks !== undefined)}
-        </span>
-        <span className="text-muted-foreground">
-          <NextTry state={state} />
-        </span>
+      <div className={cn("flex flex-col", isAlone ? "max-w-md items-center gap-2" : "gap-0.5")}>
+        <div className="flex items-center gap-2">
+          {isAlone ? null : (
+            <CloudOff aria-hidden="true" className="text-warning size-4 shrink-0" />
+          )}
+          <span
+            role="alert"
+            className={
+              isAlone
+                ? "text-xl font-semibold tracking-tight text-balance"
+                : "min-w-0 flex-1 font-medium"
+            }
+          >
+            {title}
+          </span>
+          {isAlone ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-expanded={isOpen}
+              aria-label={isOpen ? "Show less" : "Show more"}
+              onClick={() => setFolded(isOpen)}
+            >
+              {isOpen ? <ChevronDown /> : <ChevronUp />}
+            </Button>
+          )}
+        </div>
+        {isOpen ? (
+          <span className="text-muted-foreground pr-2 text-pretty">
+            {online ? `${ReachWords.reason(state)} ${shown}` : shown}
+          </span>
+        ) : null}
+        {/* The network tells by itself when it is back. */}
+        {isOpen && online ? (
+          <span className="text-muted-foreground">
+            <NextTry state={state} />
+          </span>
+        ) : null}
       </div>
-      <div className={cn("flex shrink-0 flex-wrap gap-2", isAlone && "justify-center")}>
-        {actions.kind === "Home" ? (
-          <BannerWays state={state} actions={actions} />
-        ) : (
-          <TryAgain state={state} onTryAgain={actions.onTryAgain} />
-        )}
-      </div>
+      {isOpen && online ? (
+        <div className={cn("flex flex-wrap gap-2", isAlone ? "justify-center" : "pb-1")}>
+          {actions.kind === "Home" ? (
+            <BannerWays state={state} actions={actions} />
+          ) : (
+            <TryAgain state={state} onTryAgain={actions.onTryAgain} />
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

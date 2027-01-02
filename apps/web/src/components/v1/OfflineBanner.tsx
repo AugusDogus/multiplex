@@ -10,14 +10,17 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** Says so while the device has no network. */
-export function OfflineBanner() {
-  const online = useSyncExternalStore(
+/** Whether the device has a network at all, as far as the browser knows. */
+export const useOnline = () =>
+  useSyncExternalStore(
     subscribe,
     () => navigator.onLine,
     () => true,
   );
-  if (online) return null;
+
+/** Says so while the device has no network. */
+export function OfflineBanner() {
+  if (useOnline()) return null;
   return (
     <div
       role="status"

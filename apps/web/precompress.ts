@@ -3,10 +3,12 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import { LinkPreview } from "./linkPreview";
+import { writeSiteWorker } from "./src/worker/build";
 
 /**
- * The last step of the build. Writes the pages that `serve.ts` answers shared links with, then a `.br` and a `.gz` next to every text file in the build, for `serve.ts` to send as they
- * are. Done once here at the highest setting, so serving costs nothing.
+ * The last step of the build. Writes the pages that `serve.ts` answers shared links with and the
+ * service worker, then a `.br` and a `.gz` next to every text file in the build, for `serve.ts` to
+ * send as they are. Done once here at the highest setting, so serving costs nothing.
  */
 const dist = resolve(import.meta.dir, "dist");
 
@@ -18,6 +20,8 @@ await Promise.all(
     writeFile(resolve(dist, LinkPreview.file(preview)), LinkPreview.into(page, preview, site)),
   ),
 );
+
+await writeSiteWorker(dist);
 
 const files = await readdir(dist, { recursive: true });
 await Promise.all(
